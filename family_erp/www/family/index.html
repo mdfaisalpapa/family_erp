@@ -1699,6 +1699,37 @@
       gap: 1.25rem;
     }
     .ie-pie-col { min-width: 0; }
+    .ie-pie-tabs {
+      display: flex;
+      gap: 0.45rem;
+      margin-bottom: 0.85rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.55rem;
+    }
+    .ie-pie-tab-btn {
+      padding: 0.38rem 0.9rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft, #f8fafc);
+      color: var(--text-muted);
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .ie-pie-tab-btn:hover { background: var(--bg-hover, #f1f5f9); color: var(--text-main); }
+    .ie-pie-tab-btn.active[data-pie-tab="income"] {
+      background: rgba(5, 150, 105, 0.12);
+      border-color: #059669;
+      color: var(--success-text);
+    }
+    .ie-pie-tab-btn.active[data-pie-tab="expense"] {
+      background: rgba(225, 29, 72, 0.12);
+      border-color: #e11d48;
+      color: var(--danger-text);
+    }
+    .ie-pie-panel[hidden] { display: none; }
+
     .ie-pie-subtitle {
       font-size: 0.86rem;
       font-weight: 700;
@@ -1779,6 +1810,96 @@
     .pie-slice-btn:hover { opacity: 0.82; }
 
     /* Dismissible Category Filter Chip in Transactions */
+    .acct-link-btn {
+      background: none;
+      border: 0;
+      padding: 0;
+      margin: 0;
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      text-align: left;
+      display: inline;
+      max-width: 100%;
+    }
+    .acct-link-btn:hover {
+      color: var(--primary);
+      text-decoration: underline;
+    }
+    .acct-drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.42);
+      z-index: 1050;
+      display: none;
+      justify-content: flex-end;
+      align-items: stretch;
+    }
+    .acct-drawer-backdrop.open { display: flex; }
+    .acct-drawer {
+      width: min(440px, 100vw);
+      background: #fff;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      box-shadow: -8px 0 28px rgba(15, 23, 42, 0.16);
+      overflow: hidden;
+    }
+    .acct-drawer-head {
+      padding: 1rem 1.15rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+    .acct-drawer-summary {
+      padding: 0.9rem 1.15rem;
+      background: var(--bg-soft, #f8fafc);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .acct-drawer-actions {
+      padding: 0.75rem 1.15rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+    }
+    .acct-drawer-body {
+      padding: 0.85rem 1.15rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .acct-row.is-focused-acct {
+      background: rgba(37, 99, 235, 0.08);
+      outline: 2px solid var(--primary);
+      border-radius: 8px;
+      padding-left: 0.45rem;
+      padding-right: 0.45rem;
+    }
+    .chart-collapse-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft, #f8fafc);
+      color: var(--text-muted);
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .chart-collapse-btn:hover { background: var(--bg-hover, #f1f5f9); color: var(--text-main); }
+    .chart-collapse-chevron { display: inline-block; transition: transform 0.18s ease; font-size: 0.7rem; }
+    .chart-collapse-btn[aria-expanded="false"] .chart-collapse-chevron { transform: rotate(-90deg); }
+    .chart-collapse-body.is-collapsed { display: none; }
     .tx-active-filters {
       display: flex;
       flex-wrap: wrap;
@@ -2114,9 +2235,12 @@
           <div class="panel-card" data-card="weekly_chart">
             <div class="panel-header">
               <h3 class="panel-title">Weekly Spending</h3>
+              <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="dash-week-bars-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
             </div>
-            <div class="week-bars" id="dash-week-bars">
-              <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
+            <div class="chart-collapse-body" id="dash-week-bars-body">
+              <div class="week-bars" id="dash-week-bars">
+                <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
+              </div>
             </div>
           </div>
 
@@ -2189,15 +2313,19 @@
     <!-- Tab: Transactions -->
     <div id="tab-transactions" class="tab-content">
       <div class="panel-card" id="tx-monthly-trend-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
           <h3 class="panel-title">12-Month Cash Flow (Income, Expenditure &amp; Surplus)</h3>
-          <div class="trend-legend">
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
+          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <div class="trend-legend">
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
+            </div>
+            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="tx-monthly-trend-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
           </div>
         </div>
+        <div class="chart-collapse-body" id="tx-monthly-trend-body">
         <div class="trend-detail-strip" id="tx-trend-detail-strip">
           <strong id="tx-trend-det-month">-</strong>
           <div class="trend-detail-metrics">
@@ -2210,6 +2338,7 @@
           <div style="color: var(--text-muted); font-size: 0.85rem;">Loading 12-month trend...</div>
         </div>
         <div class="trend-hint">Tap any bar or figure to filter that month&rsquo;s transactions</div>
+        </div>
       </div>
 
       <div class="panel-card" id="tx-pie-charts-card" style="margin-bottom: 1.15rem;">
@@ -2219,17 +2348,22 @@
             <span class="pie-period-badge" id="tx-pie-period-badge">-</span>
             <button type="button" class="btn btn-outline pie-all-btn" id="tx-pie-all-btn" data-reset-period="all" onclick="resetPiePeriodToAll()">All Period</button>
           </div>
-          <span style="font-size: 0.75rem; color: var(--text-muted);">Tap a slice or category to filter</span>
+          <div style="display: flex; align-items: center; gap: 0.65rem;">
+            <span style="font-size: 0.75rem; color: var(--text-muted);">Tap a slice or category to filter</span>
+            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="tx-pie-charts-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
+          </div>
         </div>
-        <div class="ie-pie-grid">
-          <div class="ie-pie-col">
-            <h4 class="ie-pie-subtitle" style="color: var(--success-text);">Income by Category</h4>
+        <div class="chart-collapse-body" id="tx-pie-charts-body">
+          <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
+            <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="tx" data-pie-tab="income" onclick="switchPieChartTab('tx', 'income')">Income</button>
+            <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="tx" data-pie-tab="expense" onclick="switchPieChartTab('tx', 'expense')">Expenditure</button>
+          </div>
+          <div class="ie-pie-panel" data-pie-scope="tx" data-pie-panel="income">
             <div id="tx-income-pie">
               <div style="color: var(--text-muted); font-size: 0.84rem;">Loading income breakdown...</div>
             </div>
           </div>
-          <div class="ie-pie-col">
-            <h4 class="ie-pie-subtitle" style="color: var(--danger-text);">Expenditure by Category</h4>
+          <div class="ie-pie-panel" data-pie-scope="tx" data-pie-panel="expense" hidden>
             <div id="tx-expense-pie">
               <div style="color: var(--text-muted); font-size: 0.84rem;">Loading expenditure breakdown...</div>
             </div>
@@ -2574,15 +2708,19 @@
       </section>
 
       <div class="panel-card" id="dash-monthly-trend-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
           <h3 class="panel-title">12-Month Cash Flow (Income, Expenditure &amp; Surplus)</h3>
-          <div class="trend-legend">
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
-            <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
+          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <div class="trend-legend">
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
+            </div>
+            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="dash-monthly-trend-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
           </div>
         </div>
+        <div class="chart-collapse-body" id="dash-monthly-trend-body">
         <div class="trend-detail-strip" id="trend-detail-strip">
           <strong id="trend-det-month">-</strong>
           <div class="trend-detail-metrics">
@@ -2595,6 +2733,7 @@
           <div style="color: var(--text-muted); font-size: 0.85rem;">Loading 12-month trend...</div>
         </div>
         <div class="trend-hint">Tap any bar or figure to view that month&rsquo;s transactions</div>
+        </div>
       </div>
 
       <div class="panel-card" id="ie-pie-charts-card" style="margin-bottom: 1.15rem;">
@@ -2604,17 +2743,22 @@
             <span class="pie-period-badge" id="ie-pie-period-badge">-</span>
             <button type="button" class="btn btn-outline pie-all-btn" id="ie-pie-all-btn" data-reset-period="all" onclick="resetPiePeriodToAll()">All Period</button>
           </div>
-          <span style="font-size: 0.75rem; color: var(--text-muted);">Tap a slice or category to view transactions</span>
+          <div style="display: flex; align-items: center; gap: 0.65rem;">
+            <span style="font-size: 0.75rem; color: var(--text-muted);">Tap a slice or category to view transactions</span>
+            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="ie-pie-charts-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
+          </div>
         </div>
-        <div class="ie-pie-grid">
-          <div class="ie-pie-col">
-            <h4 class="ie-pie-subtitle" style="color: var(--success-text);">Income by Category</h4>
+        <div class="chart-collapse-body" id="ie-pie-charts-body">
+          <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
+            <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="ie" data-pie-tab="income" onclick="switchPieChartTab('ie', 'income')">Income</button>
+            <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="ie" data-pie-tab="expense" onclick="switchPieChartTab('ie', 'expense')">Expenditure</button>
+          </div>
+          <div class="ie-pie-panel" data-pie-scope="ie" data-pie-panel="income">
             <div id="ie-income-pie">
               <div style="color: var(--text-muted); font-size: 0.84rem;">Loading income breakdown...</div>
             </div>
           </div>
-          <div class="ie-pie-col">
-            <h4 class="ie-pie-subtitle" style="color: var(--danger-text);">Expenditure by Category</h4>
+          <div class="ie-pie-panel" data-pie-scope="ie" data-pie-panel="expense" hidden>
             <div id="ie-expense-pie">
               <div style="color: var(--text-muted); font-size: 0.84rem;">Loading expenditure breakdown...</div>
             </div>
@@ -3083,6 +3227,38 @@
       <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
         <button type="button" class="btn btn-outline" onclick="closeVoiceModal()">Close</button>
         <button type="button" class="btn btn-primary" onclick="applyVoicePhrase()">Parse &amp; Fill Transaction</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Account Quick-View Drawer -->
+  <div id="acct-quick-drawer" class="acct-drawer-backdrop" onclick="if (event.target === this) closeBankAccountDrawer()" role="dialog" aria-modal="true" aria-labelledby="aqd-title">
+    <div class="acct-drawer">
+      <div class="acct-drawer-head">
+        <div style="min-width: 0;">
+          <div style="font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 700;">Account Quick View</div>
+          <h3 id="aqd-title" style="margin: 0.15rem 0 0 0; font-size: 1.08rem; font-weight: 700; word-break: break-word;">-</h3>
+          <div id="aqd-group" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem;">-</div>
+        </div>
+        <button type="button" class="icon-btn" onclick="closeBankAccountDrawer()" aria-label="Close account quick view" style="font-size: 1.1rem; line-height: 1;">&times;</button>
+      </div>
+      <div class="acct-drawer-summary">
+        <div>
+          <div style="font-size: 0.74rem; color: var(--text-muted);">Current Balance</div>
+          <div id="aqd-balance" style="font-size: 1.3rem; font-weight: 800; color: var(--text-main);">-</div>
+        </div>
+        <div id="aqd-meta" style="font-size: 0.76rem; color: var(--text-muted); text-align: right;"></div>
+      </div>
+      <div class="acct-drawer-actions">
+        <button type="button" class="btn btn-primary" id="aqd-filter-tx-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Filter Transactions</button>
+        <button type="button" class="btn btn-outline" id="aqd-open-overview-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Open in Accounts &amp; Budgets</button>
+        <button type="button" class="btn btn-outline" id="aqd-adjust-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; display: none;">Adjust</button>
+      </div>
+      <div class="acct-drawer-body">
+        <div style="font-size: 0.78rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 0.55rem;">Recent Transactions</div>
+        <div id="aqd-tx-list">
+          <div style="color: var(--text-muted); font-size: 0.84rem;">Loading...</div>
+        </div>
       </div>
     </div>
   </div>
@@ -3644,8 +3820,62 @@
       });
 
       loadTransactions(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+
+    const CHART_COLLAPSE_STORAGE_KEY = 'family_erp_collapsed_charts';
+
+    function _getCollapsedChartIds() {
+      try {
+        const raw = localStorage.getItem(CHART_COLLAPSE_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function _setChartCollapsedState(btn, body, collapsed) {
+      if (!btn || !body) return;
+      body.classList.toggle('is-collapsed', collapsed);
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      const lbl = btn.querySelector('.chart-collapse-label');
+      if (lbl) lbl.textContent = collapsed ? 'Show' : 'Hide';
+    }
+
+    function toggleChartSection(btn) {
+      if (!btn) return;
+      const targetId = btn.getAttribute('aria-controls');
+      const body = targetId ? document.getElementById(targetId) : null;
+      if (!body) return;
+
+      const willCollapse = !body.classList.contains('is-collapsed');
+      _setChartCollapsedState(btn, body, willCollapse);
+
+      try {
+        const ids = new Set(_getCollapsedChartIds());
+        if (willCollapse) ids.add(targetId);
+        else ids.delete(targetId);
+        localStorage.setItem(CHART_COLLAPSE_STORAGE_KEY, JSON.stringify([...ids]));
+      } catch (e) {}
+
+      if (!willCollapse) {
+        if ((targetId === 'tx-monthly-trend-body' || targetId === 'dash-monthly-trend-body') && monthlyTrendCache.length) {
+          renderMonthlyTrend(monthlyTrendCache);
+        }
+        window.dispatchEvent(new Event('resize'));
+      }
+    }
+
+    (function initChartToggles() {
+      const collapsedIds = new Set(_getCollapsedChartIds());
+      document.querySelectorAll('.chart-collapse-btn').forEach(btn => {
+        const targetId = btn.getAttribute('aria-controls');
+        const body = targetId ? document.getElementById(targetId) : null;
+        if (body && collapsedIds.has(targetId)) {
+          _setChartCollapsedState(btn, body, true);
+        }
+      });
+    })();
 
     function renderMonthlyTrend(items) {
       const containers = ['dash-monthly-trend', 'tx-monthly-trend']
@@ -3866,6 +4096,19 @@
       el.innerHTML = '<div class="ie-pie-wrap">' + svgHtml + legendHtml + '</div>';
     }
 
+    function switchPieChartTab(scope, tabKey) {
+      if (!scope || !tabKey) return;
+      document.querySelectorAll('.ie-pie-tab-btn[data-pie-scope="' + scope + '"]').forEach(btn => {
+        const isActive = btn.dataset.pieTab === tabKey;
+        btn.classList.toggle('active', isActive);
+        btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      });
+      document.querySelectorAll('.ie-pie-panel[data-pie-scope="' + scope + '"]').forEach(panel => {
+        panel.hidden = panel.dataset.piePanel !== tabKey;
+      });
+      window.dispatchEvent(new Event('resize'));
+    }
+
     function renderIeCategoryPies(incomeCats, expenseCats, periodLabel, activeMonth) {
       activePieMonth = activeMonth || '';
       const displayPeriod = periodLabel || 'All Period';
@@ -3941,7 +4184,6 @@
 
       renderTxActiveFilters();
       loadTransactions(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function renderTopCategories(cats) {
@@ -3955,6 +4197,112 @@
           '<div class="cat-track"><div class="cat-fill" style="width:' + pct + '%;"></div></div>' +
         '</div>';
       }).join('');
+    }
+
+    function _acctLinkHtml(acctId, acctLabel, stopProp) {
+      const label = escHtml(acctLabel || acctId || '-');
+      if (!acctId) return label;
+      const onClick = (stopProp ? 'event.stopPropagation(); ' : '') + 'openBankAccount(this.dataset.acct)';
+      return '<button type="button" class="acct-link-btn" data-acct="' + escHtml(acctId) + '" onclick="' + onClick + '">' + label + '</button>';
+    }
+
+    function closeBankAccountDrawer() {
+      const drawer = document.getElementById('acct-quick-drawer');
+      if (drawer) drawer.classList.remove('open');
+    }
+
+    async function openAccountInOverview(accountName) {
+      if (!accountName) return;
+      closeBankAccountDrawer();
+      showTab('accounts-budgets');
+      const searchEl = document.getElementById('acct-overview-search');
+      if (searchEl) searchEl.value = '';
+
+      if (!accountsOverviewCache.length) {
+        await loadAccountsOverview();
+      } else {
+        renderAccountsOverview();
+      }
+
+      const listEl = document.getElementById('acct-overview-list');
+      if (!listEl) return;
+      listEl.querySelectorAll('.acct-row.is-focused-acct').forEach(r => r.classList.remove('is-focused-acct'));
+      const targetRow = Array.from(listEl.querySelectorAll('.acct-row')).find(r => r.dataset.acct === accountName);
+      if (targetRow) {
+        targetRow.classList.add('is-focused-acct');
+        targetRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        const focusTarget = targetRow.querySelector('.acct-link-btn, button');
+        if (focusTarget) focusTarget.focus({ preventScroll: true });
+      }
+    }
+
+    async function openBankAccount(accountName) {
+      if (!accountName) return;
+      const modal = document.getElementById('tx-detail-modal');
+      if (modal) modal.classList.remove('open');
+
+      const drawer = document.getElementById('acct-quick-drawer');
+      if (!drawer) return openAccountInOverview(accountName);
+
+      const acctInfo = (accountsOverviewCache || []).find(a => a.name === accountName)
+        || (dashAccountsCache || []).find(a => a.name === accountName);
+      const label = (acctInfo && acctInfo.account_name) ? acctInfo.account_name : accountName;
+      const group = (acctInfo && acctInfo.group_label) ? acctInfo.group_label : '';
+      const balText = acctInfo ? fmtInr(acctInfo.balance) : '-';
+
+      document.getElementById('aqd-title').textContent = label;
+      document.getElementById('aqd-group').textContent = group || accountName;
+      document.getElementById('aqd-balance').textContent = balText;
+      document.getElementById('aqd-meta').textContent = (acctInfo && acctInfo.tx_count != null) ? (acctInfo.tx_count + ' entries') : '';
+
+      const filterBtn = document.getElementById('aqd-filter-tx-btn');
+      if (filterBtn) {
+        filterBtn.onclick = () => {
+          closeBankAccountDrawer();
+          drillDownCategoryTransactions(accountName, label, '', '');
+        };
+      }
+      const overviewBtn = document.getElementById('aqd-open-overview-btn');
+      if (overviewBtn) {
+        overviewBtn.onclick = () => openAccountInOverview(accountName);
+      }
+      const adjBtn = document.getElementById('aqd-adjust-btn');
+      if (adjBtn) {
+        adjBtn.style.display = CAN_WRITE ? 'inline-flex' : 'none';
+        adjBtn.onclick = () => {
+          closeBankAccountDrawer();
+          openAdjustModal(accountName);
+        };
+      }
+
+      const listEl = document.getElementById('aqd-tx-list');
+      listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Loading transactions...</div>';
+      drawer.classList.add('open');
+
+      try {
+        const res = await fetch(apiUrl('get_transactions', { account: accountName, limit: 15, offset: 0 }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const items = (json.message && json.message.items) ? json.message.items : [];
+        if (!items.length) {
+          listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No recent transactions for this account.</div>';
+          return;
+        }
+        listEl.innerHTML = items.map(tx => {
+          txCacheByVoucher[tx.name] = tx;
+          return '<div class="recent-tx-row clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="closeBankAccountDrawer(); openTxDetailModal(this.dataset.voucher)">' +
+            '<div style="min-width:0;flex:1;">' +
+              '<div style="font-weight:600;font-size:0.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
+              '<div style="font-size:0.73rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(fmtDate(tx.posting_date)) + (tx.description ? ' &bull; ' + escHtml(tx.description) : '') + '</div>' +
+            '</div>' +
+            '<div style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;">' +
+              txBadgeHtml(tx.type || tx.tx_type) +
+              '<strong class="tx-amt" style="font-size:0.86rem;">' + fmtInr(tx.amount) + '</strong>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      } catch (e) {
+        listEl.innerHTML = '<div style="color:var(--danger-text);font-size:0.84rem;">Failed to load transactions.</div>';
+      }
     }
 
     function filterDashboardAccounts() {
@@ -3977,8 +4325,8 @@
       }
       el.innerHTML = keyAccounts.map(a => {
         const pinMark = pinnedSet.has(a.name) ? '&#128204; ' : '';
-        return '<div class="acct-row">' +
-          '<div style="min-width:0;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + pinMark + escHtml(a.account_name) + '</div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
+        return '<div class="acct-row" data-acct="' + escHtml(a.name) + '">' +
+          '<div style="min-width:0;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)">' + pinMark + escHtml(a.account_name) + '</button></div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
           '<div class="acct-bal" style="font-weight:700; white-space:nowrap;">' + fmtInr(a.balance) + '</div>' +
         '</div>';
       }).join('');
@@ -4011,7 +4359,7 @@
           txCacheByVoucher[tx.name] = tx;
           return '<div class="recent-tx-row clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
             '<div style="min-width:0;flex:1;">' +
-              '<div style="font-weight:600;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
+              '<div style="font-weight:600;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
               '<div style="font-size:0.74rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(fmtDate(tx.posting_date)) + (tx.description ? ' &bull; ' + escHtml(tx.description) : '') + '</div>' +
             '</div>' +
             '<div style="display:flex;align-items:center;gap:0.45rem;flex-shrink:0;">' +
@@ -4066,7 +4414,7 @@
                   txBadgeHtml(tx.type || tx.tx_type) +
                   '<span style="font-size:0.8rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + ' &bull; ' + escHtml(tx.name) + attBadge + '</span>' +
                 '</div>' +
-                '<div style="font-weight:600;font-size:0.9rem;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
+                '<div style="font-weight:600;font-size:0.9rem;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
                 (tx.description ? '<div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.15rem;">' + escHtml(tx.description) + '</div>' : '') +
                 renderTxTagPills(tx.name, tx.tags || []) +
               '</div>' +
@@ -4135,8 +4483,8 @@
       document.getElementById('txd-date').textContent = fmtDate(tx.posting_date);
       document.getElementById('txd-voucher').textContent = tx.voucher || tx.name;
       document.getElementById('txd-amount').textContent = fmtInr(tx.amount);
-      document.getElementById('txd-from').textContent = (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : '');
-      document.getElementById('txd-to').textContent = (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : '');
+      document.getElementById('txd-from').innerHTML = _acctLinkHtml(tx.from_account, (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : ''), false);
+      document.getElementById('txd-to').innerHTML = _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false);
       document.getElementById('txd-desc').textContent = tx.description || '-';
 
       const tagsEl = document.getElementById('txd-tags');
@@ -5037,9 +5385,9 @@
         const adjBtn = CAN_WRITE
           ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="openAdjustModal(this.dataset.acct)">Adjust</button>'
           : '';
-        return '<div class="acct-row" style="flex-wrap:wrap;">' +
+        return '<div class="acct-row" data-acct="' + escHtml(a.name) + '" style="flex-wrap:wrap;">' +
           '<div style="flex:1 1 200px;">' +
-            '<div><strong>' + escHtml(a.account_name) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
+            '<div><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" onclick="drillDownCategoryTransactions(this.dataset.acct, this.dataset.label, \'\', \'\')"><strong>' + escHtml(a.account_name) + '</strong></button><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">' + a.tx_count + ' entries' + (a.last_date ? ' &bull; Last: ' + escHtml(fmtDate(a.last_date)) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.45rem;">' +
