@@ -1,0 +1,189 @@
+{
+ "actions": [],
+ "autoname": "hash",
+ "creation": "2026-12-02 08:12:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "rule_name",
+  "is_active",
+  "tx_type",
+  "amount",
+  "from_account",
+  "to_account",
+  "family_company",
+  "family_tx_type",
+  "description",
+  "tags",
+  "section_break_schedule",
+  "frequency",
+  "start_date",
+  "end_date",
+  "next_run_date",
+  "last_run_date",
+  "last_created_doctype",
+  "last_created_docname"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "rule_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Rule Name",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Is Active"
+  },
+  {
+   "default": "Expense",
+   "fieldname": "tx_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Transaction Type",
+   "options": "Expense\nIncome\nTransfer\nFamily",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "fieldname": "from_account",
+   "fieldtype": "Link",
+   "label": "From Account",
+   "options": "Account",
+   "reqd": 1
+  },
+  {
+   "fieldname": "to_account",
+   "fieldtype": "Link",
+   "label": "To Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "family_company",
+   "fieldtype": "Link",
+   "label": "Family Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "family_tx_type",
+   "fieldtype": "Select",
+   "label": "Family Transaction Type",
+   "options": "\nExpense Paid on Behalf\nSettlement Received\nAdvance Given"
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  },
+  {
+   "fieldname": "tags",
+   "fieldtype": "Data",
+   "label": "Tags"
+  },
+  {
+   "fieldname": "section_break_schedule",
+   "fieldtype": "Section Break",
+   "label": "Schedule"
+  },
+  {
+   "default": "Monthly",
+   "fieldname": "frequency",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Frequency",
+   "options": "Daily\nWeekly\nMonthly\nYearly",
+   "reqd": 1
+  },
+  {
+   "default": "Today",
+   "fieldname": "start_date",
+   "fieldtype": "Date",
+   "label": "Start Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "end_date",
+   "fieldtype": "Date",
+   "label": "End Date"
+  },
+  {
+   "fieldname": "next_run_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Next Run Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "last_run_date",
+   "fieldtype": "Date",
+   "label": "Last Run Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_created_doctype",
+   "fieldtype": "Data",
+   "label": "Last Created DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_created_docname",
+   "fieldtype": "Data",
+   "label": "Last Created Document",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-02 08:12:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Family Recurring Rule",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "role": "Family Portal User",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Family Viewer"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

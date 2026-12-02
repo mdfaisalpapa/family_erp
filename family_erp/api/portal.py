@@ -2067,3 +2067,251 @@ def test_automation_rule(rule_name, limit=25):
 		"matched_count": len(matches),
 		"matches": matches,
 	}
+
+
+# --- Recurring Rules ---
+
+RECURRING_RULE_FIELDS = [
+	"name",
+	"company",
+	"rule_name",
+	"is_active",
+	"tx_type",
+	"amount",
+	"from_account",
+	"to_account",
+	"family_company",
+	"family_tx_type",
+	"description",
+	"tags",
+	"frequency",
+	"start_date",
+	"end_date",
+	"next_run_date",
+	"last_run_date",
+	"last_created_doctype",
+	"last_created_docname",
+]
+
+RECURRING_EDITABLE_FIELDS = {
+	"rule_name",
+	"tx_type",
+	"amount",
+	"from_account",
+	"to_account",
+	"family_company",
+	"family_tx_type",
+	"description",
+	"tags",
+	"frequency",
+	"end_date",
+	"next_run_date",
+	"is_active",
+}
+
+
+def _serialize_recurring_rule(row):
+	return {
+		"name": row.get("name"),
+		"company": row.get("company"),
+		"rule_name": row.get("rule_name") or "",
+		"is_active": cint(row.get("is_active")),
+		"tx_type": row.get("tx_type") or "Expense",
+		"amount": flt(row.get("amount")),
+		"from_account": row.get("from_account") or "",
+		"to_account": row.get("to_account") or "",
+		"family_company": row.get("family_company") or "",
+		"family_tx_type": row.get("family_tx_type") or "",
+		"description": row.get("description") or "",
+		"tags": _parse_csv_list(row.get("tags")),
+		"frequency": row.get("frequency") or "Monthly",
+		"start_date": str(row.get("start_date")) if row.get("start_date") else "",
+		"end_date": str(row.get("end_date")) if row.get("end_date") else "",
+		"next_run_date": str(row.get("next_run_date")) if row.get("next_run_date") else "",
+		"last_run_date": str(row.get("last_run_date")) if row.get("last_run_date") else "",
+		"last_created_doctype": row.get("last_created_doctype") or "",
+		"last_created_docname": row.get("last_created_docname") or "",
+	}
+
+
+def _validate_recurring_payload(company, tx_type, amount, from_account, to_account, family_company):
+	if flt(amount) <= 0:
+		frappe.throw(_("Amount must be greater than zero."))
+
+	_validate_account_belongs_to(from_account, company, "From Account")
+	if tx_type == "Family":
+		settings = frappe.get_single("Family Accounting Settings")
+		if company != settings.primary_company:
+			frappe.throw(
+				_("Inter-company Family Rules can only be created from {0}.").format(
+					settings.primary_company
+				),
+				frappe.PermissionError,
+			)
+		mapped = [m.family_company for m in settings.company_mappings if m.family_company]
+		if not family_company or family_company not in mapped:
+			frappe.throw(_("Invalid Family Company '{0}'.").format(family_company or ""))
+		if to_account:
+			_validate_account_belongs_to(to_account, family_company, "Counterparty Account")
+	else:
+		if not to_account:
+			frappe.throw(_("To Account is required."))
+		_validate_account_belongs_to(to_account, company, "To Account")
+		if from_account == to_account:
+			frappe.throw(_("From Account and To Account cannot be the same."))
+
+
+@frappe.whitelist()
+def list_recurring_rules():
+	"""Returns all Family Recurring Rule records for the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	rows = frappe.get_all(
+		"Family Recurring Rule",
+		filters={"company": company},
+		fields=RECURRING_RULE_FIELDS,
+		order_by="is_active desc, next_run_date asc, rule_name asc",
+	)
+	return {
+		"items": [_serialize_recurring_rule(r) for r in rows],
+		"can_write": can_write,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def create_recurring_rule(
+	rule_name,
+	tx_type,
+	amount,
+	from_account,
+	frequency,
+	start_date,
+	to_account=None,
+	family_company=None,
+	family_tx_type=None,
+	description=None,
+	tags=None,
+	end_date=None,
+	is_active=1,
+):
+	"""Creates a Family Recurring Rule strictly scoped to the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	rule_name = (rule_name or "").strip()
+	if not rule_name:
+		frappe.throw(_("Rule Name is required."))
+
+	tx_type = _normalize_tx_type(tx_type)
+	if tx_type not in ("Expense", "Income", "Transfer", "Family"):
+		frappe.throw(_("Invalid transaction type: {0}").format(tx_type))
+
+	if frequency not in ("Daily", "Weekly", "Monthly", "Yearly"):
+		frappe.throw(_("Invalid frequency: {0}").format(frequency))
+
+	_validate_recurring_payload(company, tx_type, amount, from_account, to_account, family_company)
+
+	start_str = str(getdate(start_date))
+	end_str = str(getdate(end_date)) if end_date else None
+
+	doc = frappe.new_doc("Family Recurring Rule")
+	doc.company = company
+	doc.rule_name = rule_name
+	doc.is_active = cint(is_active)
+	doc.tx_type = tx_type
+	doc.amount = flt(amount)
+	doc.from_account = from_account
+	doc.to_account = to_account or None
+	doc.family_company = family_company or None
+	doc.family_tx_type = family_tx_type or None
+	doc.description = (description or "").strip()
+	doc.tags = ", ".join(_parse_csv_list(tags))
+	doc.frequency = frequency
+	doc.start_date = start_str
+	doc.end_date = end_str
+	doc.next_run_date = start_str
+	doc.flags.ignore_permissions = True
+	doc.insert()
+	frappe.db.commit()
+
+	return _serialize_recurring_rule(doc.as_dict())
+
+
+@frappe.whitelist(methods=["POST"])
+def update_recurring_rule(name, **kwargs):
+	"""Updates allowed fields on a Family Recurring Rule belonging to the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	if not name or not frappe.db.exists("Family Recurring Rule", name):
+		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
+
+	doc = frappe.get_doc("Family Recurring Rule", name)
+	if doc.company != company:
+		frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+
+	for key, val in kwargs.items():
+		if key not in RECURRING_EDITABLE_FIELDS:
+			continue
+		if key == "rule_name":
+			val = (val or "").strip()
+			if not val:
+				frappe.throw(_("Rule Name is required."))
+		elif key == "tx_type":
+			val = _normalize_tx_type(val)
+			if val not in ("Expense", "Income", "Transfer", "Family"):
+				frappe.throw(_("Invalid transaction type: {0}").format(val))
+		elif key == "frequency":
+			if val not in ("Daily", "Weekly", "Monthly", "Yearly"):
+				frappe.throw(_("Invalid frequency: {0}").format(val))
+		elif key == "amount":
+			val = flt(val)
+		elif key == "is_active":
+			val = cint(val)
+		elif key == "tags":
+			val = ", ".join(_parse_csv_list(val))
+		elif key == "description":
+			val = (val or "").strip()
+		elif key in ("end_date", "next_run_date"):
+			val = str(getdate(val)) if val else None
+		elif key in ("to_account", "family_company", "family_tx_type"):
+			val = val or None
+		doc.set(key, val)
+
+	_validate_recurring_payload(
+		company,
+		doc.tx_type,
+		doc.amount,
+		doc.from_account,
+		doc.to_account,
+		doc.family_company,
+	)
+
+	doc.flags.ignore_permissions = True
+	doc.save()
+	frappe.db.commit()
+
+	return _serialize_recurring_rule(doc.as_dict())
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_recurring_rule(name, is_active=None):
+	"""Toggles or sets is_active on a Family Recurring Rule belonging to the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	if not name or not frappe.db.exists("Family Recurring Rule", name):
+		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
+
+	doc = frappe.get_doc("Family Recurring Rule", name)
+	if doc.company != company:
+		frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+
+	doc.is_active = (0 if cint(doc.is_active) else 1) if is_active is None else cint(is_active)
+	doc.flags.ignore_permissions = True
+	doc.save()
+	frappe.db.commit()
+
+	return _serialize_recurring_rule(doc.as_dict())

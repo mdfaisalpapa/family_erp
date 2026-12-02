@@ -170,23 +170,11 @@ after_install = "family_erp.setup.install.after_install"
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
-# 	"all": [
-# 		"family_erp.tasks.all"
-# 	],
-# 	"daily": [
-# 		"family_erp.tasks.daily"
-# 	],
-# 	"hourly": [
-# 		"family_erp.tasks.hourly"
-# 	],
-# 	"weekly": [
-# 		"family_erp.tasks.weekly"
-# 	],
-# 	"monthly": [
-# 		"family_erp.tasks.monthly"
-# 	],
-# }
+scheduler_events = {
+	"daily": [
+		"family_erp.recurring.run_daily_recurring_transactions"
+	],
+}
 
 # Testing
 # -------
