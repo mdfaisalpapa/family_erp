@@ -975,7 +975,7 @@
       }
     }
     @media print {
-      .mobile-bottom-nav, .modal-backdrop, .portal-toast, #tab-dashboard, #tab-transactions {
+      .mobile-bottom-nav, .modal-backdrop, .portal-toast, #tab-dashboard, #tab-accounts, #tab-budget {
         display: none !important;
       }
     }
@@ -1077,7 +1077,7 @@
       cursor: pointer;
     }
     @media print {
-      #tab-accounts-budgets, #tab-settings, #adjust-balance-modal, #budget-modal, #rule-dryrun-modal, #tx-detail-modal { display: none !important; }
+      #tab-accounts, #tab-budget, #settings-modal, #adjust-balance-modal, #budget-modal, #rule-dryrun-modal, #tx-detail-modal { display: none !important; }
     }
 
     /* Clean Bookkeeping Redesign */
@@ -1826,6 +1826,52 @@
       color: var(--primary);
       text-decoration: underline;
     }
+    .settings-modal-card {
+      max-width: 920px;
+      width: 95vw;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      padding: 0;
+      overflow: hidden;
+    }
+    .settings-modal-head {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+    }
+    .settings-modal-tabs {
+      display: flex;
+      gap: 0.45rem;
+      padding: 0.7rem 1.25rem;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-soft, #f8fafc);
+      flex-wrap: wrap;
+    }
+    .settings-tab-btn {
+      padding: 0.36rem 0.85rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .settings-tab-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .settings-modal-body {
+      padding: 1.15rem 1.25rem;
+      overflow-y: auto;
+      flex: 1;
+    }
+    .settings-panel[hidden] { display: none; }
     .acct-drawer-backdrop {
       position: fixed;
       inset: 0;
@@ -2175,19 +2221,22 @@
         </button>
         {% endif %}
 
+        <button type="button" class="icon-btn" onclick="openSettingsModal('preferences')" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+
         <button type="button" class="icon-btn danger" onclick="doLogout()" title="Logout" aria-label="Logout">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- Primary 5-Tab Navigation -->
+    <!-- Primary 4-Tab Navigation -->
     <nav class="tabs-nav">
       <button class="tab-btn active" data-tab="dashboard" onclick="showTab('dashboard', this)">Home</button>
-      <button class="tab-btn" data-tab="transactions" onclick="showTab('transactions', this)">Transactions</button>
-      <button class="tab-btn" data-tab="accounts-budgets" onclick="showTab('accounts-budgets', this)">Accounts &amp; Budgets</button>
+      <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
+      <button class="tab-btn" data-tab="budget" onclick="showTab('budget', this)">Budget</button>
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
-      <button class="tab-btn" data-tab="more" onclick="showTab('more', this)">More</button>
     </nav>
 
     <!-- Tab: Home (Pico-inspired Bookkeeping Overview) -->
@@ -2225,7 +2274,7 @@
           <div class="panel-card" data-card="accounts_snapshot">
             <div class="panel-header">
               <h3 class="panel-title">Key Accounts</h3>
-              <button type="button" class="view-all-link" onclick="showTab('accounts-budgets')">View all &rarr;</button>
+              <button type="button" class="view-all-link" onclick="showTab('accounts')">View all &rarr;</button>
             </div>
             <div class="acct-list" id="dash-accounts" style="max-height: none;">
               <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
@@ -2257,7 +2306,7 @@
           <div class="panel-card" data-card="recent_transactions">
             <div class="panel-header">
               <h3 class="panel-title">Recent Transactions</h3>
-              <button type="button" class="view-all-link" onclick="showTab('transactions')">View all &rarr;</button>
+              <button type="button" class="view-all-link" onclick="document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })">Filter &amp; Explore &rarr;</button>
             </div>
             <div id="dash-recent-tx">
               <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
@@ -2276,7 +2325,7 @@
           <div class="panel-card" data-card="budgets">
             <div class="panel-header">
               <h3 class="panel-title">Budgets</h3>
-              <button type="button" class="view-all-link" onclick="showTab('accounts-budgets')">Manage &rarr;</button>
+              <button type="button" class="view-all-link" onclick="showTab('budget')">Manage &rarr;</button>
             </div>
             <div class="cat-list" id="dash-budgets">
               <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
@@ -2308,10 +2357,9 @@
           </div>
         </div>
       </details>
-    </div>
 
-    <!-- Tab: Transactions -->
-    <div id="tab-transactions" class="tab-content">
+      <!-- Transactions Feed & Chart Drill-Downs (folded into Home) -->
+      <section id="home-transactions-section" style="margin-top: 1.25rem;">
       <div class="panel-card" id="tx-monthly-trend-card" style="margin-bottom: 1.15rem;">
         <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
           <h3 class="panel-title">12-Month Cash Flow (Income, Expenditure &amp; Surplus)</h3>
@@ -2401,34 +2449,41 @@
       <div style="text-align: center; margin-top: 1rem;">
         <button type="button" id="tx-load-more" class="btn btn-outline" style="display: none;" onclick="loadTransactions(true)">Load More</button>
       </div>
+      </section>
     </div>
 
-    <!-- Tab: Accounts & Budgets -->
-    <div id="tab-accounts-budgets" class="tab-content">
-      <div class="dash-grid">
-        <div class="panel-card">
-          <div class="panel-header">
-            <h3 class="panel-title">Accounts Overview</h3>
-            <input type="search" id="acct-overview-search" class="date-input" placeholder="Search accounts..." oninput="renderAccountsOverview()" style="max-width: 175px;">
-          </div>
-          <div class="acct-list" id="acct-overview-list" style="max-height: 540px;">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading accounts...</div>
+    <!-- Tab: Accounts -->
+    <div id="tab-accounts" class="tab-content">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title">Accounts Overview</h3>
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <select id="acct-overview-type-filter" class="company-select" onchange="renderAccountsOverview()" aria-label="Filter by account type" style="max-width: 170px;">
+              <option value="">All Types</option>
+            </select>
+            <input type="search" id="acct-overview-search" class="date-input" placeholder="Search accounts..." oninput="renderAccountsOverview()" style="max-width: 210px;">
           </div>
         </div>
+        <div class="acct-list" id="acct-overview-list" style="max-height: 620px;">
+          <div style="color: var(--text-muted); font-size: 0.85rem;">Loading accounts...</div>
+        </div>
+      </div>
+    </div>
 
-        <div class="panel-card">
-          <div class="panel-header" style="flex-wrap: wrap;">
-            <h3 class="panel-title">Budgets</h3>
-            <div style="display: flex; gap: 0.45rem; align-items: center;">
-              <input type="month" id="budget-month-picker" class="date-input" onchange="loadBudgets()">
-              {% if can_write %}
-              <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openBudgetModal()">+ New Budget</button>
-              {% endif %}
-            </div>
+    <!-- Tab: Budget -->
+    <div id="tab-budget" class="tab-content">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap;">
+          <h3 class="panel-title">Budgets</h3>
+          <div style="display: flex; gap: 0.45rem; align-items: center;">
+            <input type="month" id="budget-month-picker" class="date-input" onchange="loadBudgets()">
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openBudgetModal()">+ New Budget</button>
+            {% endif %}
           </div>
-          <div class="cat-list" id="budgets-list">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading budgets...</div>
-          </div>
+        </div>
+        <div class="cat-list" id="budgets-list">
+          <div style="color: var(--text-muted); font-size: 0.85rem;">Loading budgets...</div>
         </div>
       </div>
     </div>
@@ -2933,31 +2988,39 @@
 
     </div>
 
-    <!-- Tab: More (Sub-tabs: Templates & Tags, Settings) -->
-    <div id="tab-more" class="tab-content">
-      <div class="sub-tabs-bar">
-        <div class="sub-pill-group">
-          <button type="button" class="sub-pill active" data-subtab="templates" onclick="showSubTab('more', 'templates', this)">Templates &amp; Tags</button>
-          <button type="button" class="sub-pill" data-subtab="settings" onclick="showSubTab('more', 'settings', this)">Settings</button>
-        </div>
+    {% endif %}
+  </div>
+
+  <div id="portal-toast" class="portal-toast"></div>
+
+  <!-- Settings Modal (Templates, Tags, Recurring Rules, Settings) -->
+  <div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this) closeSettingsModal()" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-card settings-modal-card">
+      <div class="settings-modal-head">
+        <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
+        <button type="button" class="icon-btn" onclick="closeSettingsModal()" aria-label="Close settings" style="font-size: 1.15rem; line-height: 1;">&times;</button>
       </div>
-    <!-- Tab: Templates & Tags -->
-    <div id="tab-templates" class="sub-panel active">
-      <div class="dash-grid">
-        <div class="panel-card">
-          <div class="panel-header">
+      <div class="settings-modal-tabs" role="tablist">
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="templates" onclick="switchSettingsTab('templates')">Templates</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="recurring" onclick="switchSettingsTab('recurring')">Recurring Rules</button>
+        <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">Settings</button>
+      </div>
+      <div class="settings-modal-body">
+        <div class="settings-panel" data-settings-panel="templates" hidden>
+          <div class="panel-header" style="margin-bottom: 0.75rem;">
             <h3 class="panel-title">Transaction Templates</h3>
             {% if can_write %}
             <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openTemplateModal()">+ New Template</button>
             {% endif %}
           </div>
-          <div class="acct-list" id="templates-list" style="max-height: 520px;">
+          <div class="acct-list" id="templates-list" style="max-height: 460px;">
             <div style="color: var(--text-muted); font-size: 0.85rem;">Loading templates...</div>
           </div>
         </div>
 
-        <div class="panel-card">
-          <div class="panel-header">
+        <div class="settings-panel" data-settings-panel="tags" hidden>
+          <div class="panel-header" style="margin-bottom: 0.75rem;">
             <h3 class="panel-title">Tags &amp; To-Do Rules</h3>
           </div>
           {% if can_write %}
@@ -2976,83 +3039,146 @@
             <div style="color: var(--text-muted); font-size: 0.85rem;">Loading tags...</div>
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- Tab: Settings -->
-    <div id="tab-settings" class="sub-panel">
-      <div class="panel-card" style="max-width: 720px;">
-        <div class="panel-header">
-          <h3 class="panel-title">Portal Preferences</h3>
+        <div class="settings-panel" data-settings-panel="recurring" hidden>
+          <div class="panel-header" style="margin-bottom: 0.75rem;">
+            <h3 class="panel-title">Recurring Transaction Rules</h3>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="toggleRecurringForm()">+ New Rule</button>
+            {% endif %}
+          </div>
+          {% if can_write %}
+          <form id="recurring-rule-form" onsubmit="submitRecurringRuleForm(event)" style="display: none; background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin-bottom: 0.9rem;">
+            <input type="hidden" id="rec-edit-name" value="">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem;">
+              <div class="form-field" style="margin:0;">
+                <label for="rec-rule-name">Rule Name *</label>
+                <input type="text" id="rec-rule-name" class="form-control" required placeholder="e.g. Monthly Rent">
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-tx-type">Type *</label>
+                <select id="rec-tx-type" class="form-control" onchange="syncRecurringFormAccounts()">
+                  <option value="Expense">Expense</option>
+                  <option value="Income">Income</option>
+                  <option value="Transfer">Transfer</option>
+                  <option value="Family">Family</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-amount">Amount *</label>
+                <input type="number" step="0.01" min="0.01" id="rec-amount" class="form-control" required>
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-frequency">Frequency *</label>
+                <select id="rec-frequency" class="form-control">
+                  <option value="Daily">Daily</option>
+                  <option value="Weekly">Weekly</option>
+                  <option value="Monthly" selected>Monthly</option>
+                  <option value="Yearly">Yearly</option>
+                </select>
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-start-date">Start Date *</label>
+                <input type="date" id="rec-start-date" class="form-control" required>
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-end-date">End Date</label>
+                <input type="date" id="rec-end-date" class="form-control">
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-from-account">From Account *</label>
+                <select id="rec-from-account" class="form-control" required></select>
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-to-account">To Account</label>
+                <select id="rec-to-account" class="form-control"></select>
+              </div>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem; margin-top: 0.6rem;">
+              <div class="form-field" style="margin:0;">
+                <label for="rec-description">Description</label>
+                <input type="text" id="rec-description" class="form-control" placeholder="Optional narration">
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-tags">Tags (comma-separated)</label>
+                <input type="text" id="rec-tags" class="form-control" placeholder="e.g. Bills, Fixed">
+              </div>
+            </div>
+            <div style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.75rem;">
+              <button type="button" class="btn btn-outline" onclick="toggleRecurringForm(false)">Cancel</button>
+              <button type="submit" id="rec-save-btn" class="btn btn-primary">Save Rule</button>
+            </div>
+          </form>
+          {% endif %}
+          <div class="acct-list" id="recurring-rules-list" style="max-height: 460px;">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Open Recurring Rules to load...</div>
+          </div>
         </div>
-        <form id="preferences-form" onsubmit="submitPreferencesForm(event)">
-          <div class="form-field">
-            <label for="pref-quick-amounts">Quick-Amount Chips (comma-separated numbers)</label>
-            <input type="text" id="pref-quick-amounts" class="form-control" placeholder="100,250,500,1000,2000,5000">
+
+        <div class="settings-panel" data-settings-panel="preferences">
+          <div class="panel-card" style="margin-bottom: 1rem;">
+            <div class="panel-header">
+              <h3 class="panel-title">Portal Preferences</h3>
+            </div>
+            <form id="preferences-form" onsubmit="submitPreferencesForm(event)">
+              <div class="form-field">
+                <label for="pref-quick-amounts">Quick-Amount Chips (comma-separated numbers)</label>
+                <input type="text" id="pref-quick-amounts" class="form-control" placeholder="100,250,500,1000,2000,5000">
+              </div>
+              <div class="form-field">
+                <label for="pref-default-from">Default From Account (for New Transaction modal)</label>
+                <select id="pref-default-from" class="form-control">
+                  <option value="">None (use first account)</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label>Dashboard Card Visibility</label>
+                <div class="chk-grid" id="pref-cards-grid">
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="weekly_chart" checked> Weekly Expense Chart</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="calendar" checked> Monthly Calendar</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="top_categories" checked> Top Categories</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="accounts_snapshot" checked> Key Accounts</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="recent_transactions" checked> Recent Transactions</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="todo_list" checked> To-Do Transactions</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="tag_totals" checked> Tag Totals</label>
+                  <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="budgets" checked> Budgets Progress</label>
+                </div>
+              </div>
+              <div style="display: flex; justify-content: flex-end; margin-top: 1rem;">
+                <button type="submit" id="pref-save-btn" class="btn btn-primary">Save Preferences</button>
+              </div>
+            </form>
           </div>
 
-          <div class="form-field">
-            <label for="pref-default-from">Default From Account (for New Transaction modal)</label>
-            <select id="pref-default-from" class="form-control">
-              <option value="">None (use first account)</option>
-            </select>
-          </div>
-
-          <div class="form-field">
-            <label>Dashboard Card Visibility</label>
-            <div class="chk-grid" id="pref-cards-grid">
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="weekly_chart" checked> Weekly Expense Chart</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="calendar" checked> Monthly Calendar</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="top_categories" checked> Top Categories</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="accounts_snapshot" checked> Key Accounts</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="recent_transactions" checked> Recent Transactions</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="todo_list" checked> To-Do Transactions</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="tag_totals" checked> Tag Totals</label>
-              <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="budgets" checked> Budgets Progress</label>
+          <div class="panel-card" id="settings-rules-card">
+            <div class="panel-header" style="flex-wrap: wrap; gap: 0.55rem;">
+              <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                <h3 class="panel-title">Automation Rules</h3>
+                <span class="pie-period-badge" id="rules-summary-badge">Loading...</span>
+              </div>
+              <div class="rules-toolbar" style="margin-bottom: 0;">
+                <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
+                <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
+              </div>
+            </div>
+            <div id="rules-groups-container" class="rules-group-list">
+              <div style="color: var(--text-muted); font-size: 0.85rem;">Open Settings to load automation rules...</div>
             </div>
           </div>
-
-          <div style="display: flex; justify-content: flex-end; margin-top: 1rem;">
-            <button type="submit" id="pref-save-btn" class="btn btn-primary">Save Preferences</button>
-          </div>
-        </form>
-      </div>
-
-      <div class="panel-card" id="settings-rules-card" style="margin-top: 1.25rem;">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.55rem;">
-          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-            <h3 class="panel-title">Automation Rules</h3>
-            <span class="pie-period-badge" id="rules-summary-badge">Loading...</span>
-          </div>
-          <div class="rules-toolbar" style="margin-bottom: 0;">
-            <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
-            <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
-          </div>
-        </div>
-        <div id="rules-groups-container" class="rules-group-list">
-          <div style="color: var(--text-muted); font-size: 0.85rem;">Open Settings to load automation rules...</div>
         </div>
       </div>
     </div>
-
-    </div>
-
-    {% endif %}
   </div>
 
-  <div id="portal-toast" class="portal-toast"></div>
-
-  <!-- Mobile Sticky Bottom Navigation -->
+  <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs) -->
   <nav class="mobile-bottom-nav">
     <button type="button" class="mobile-nav-btn active" data-tab="dashboard" onclick="showTab('dashboard')">Home</button>
-    <button type="button" class="mobile-nav-btn" data-tab="transactions" onclick="showTab('transactions')">Txns</button>
+    <button type="button" class="mobile-nav-btn" data-tab="accounts" onclick="showTab('accounts')">Accounts</button>
     {% if can_write %}
     <button type="button" class="mobile-fab" onclick="openTxModal()" title="New Transaction">+</button>
-    {% else %}
-    <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
     {% endif %}
-    <button type="button" class="mobile-nav-btn" data-tab="accounts-budgets" onclick="showTab('accounts-budgets')">Accounts</button>
-    <button type="button" class="mobile-nav-btn" data-tab="more" onclick="showTab('more')">More</button>
+    <button type="button" class="mobile-nav-btn" data-tab="budget" onclick="showTab('budget')">Budget</button>
+    <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
   </nav>
 
   {% if can_write %}
@@ -3530,7 +3656,153 @@
     }
 
     const REPORT_SUBTABS = new Set(['statement', 'balance-sheet', 'income-expense', 'properties']);
-    const MORE_SUBTABS = new Set(['templates', 'settings']);
+    const SETTINGS_SUBTABS = new Set(['templates', 'tags', 'recurring', 'preferences', 'settings']);
+    let recurringRulesCache = [];
+    let recurringLoadedOnce = false;
+
+    function openSettingsModal(initialTab) {
+      const modal = document.getElementById('settings-modal');
+      if (!modal) return;
+      modal.classList.add('open');
+      const key = (initialTab === 'settings' || !initialTab) ? 'preferences' : initialTab;
+      switchSettingsTab(key);
+    }
+
+    function closeSettingsModal() {
+      const modal = document.getElementById('settings-modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function switchSettingsTab(tabKey) {
+      document.querySelectorAll('.settings-tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.settingsTab === tabKey);
+      });
+      document.querySelectorAll('.settings-panel').forEach(p => {
+        p.hidden = p.dataset.settingsPanel !== tabKey;
+      });
+      if (tabKey === 'preferences' && !rulesLoadedOnce) {
+        loadAutomationRules();
+      }
+      if (tabKey === 'recurring' && !recurringLoadedOnce) {
+        loadRecurringRules();
+      }
+    }
+
+    function toggleRecurringForm(forceState) {
+      const form = document.getElementById('recurring-rule-form');
+      if (!form) return;
+      const show = (typeof forceState === 'boolean') ? forceState : (form.style.display === 'none');
+      form.style.display = show ? 'block' : 'none';
+      if (show && !document.getElementById('rec-edit-name').value) {
+        form.reset();
+        const todayIso = new Date().toISOString().slice(0, 10);
+        document.getElementById('rec-start-date').value = todayIso;
+        syncRecurringFormAccounts();
+      }
+      if (!show) {
+        document.getElementById('rec-edit-name').value = '';
+      }
+    }
+
+    function syncRecurringFormAccounts() {
+      const fromSel = document.getElementById('rec-from-account');
+      const toSel = document.getElementById('rec-to-account');
+      if (!fromSel || !toSel) return;
+      _fillAllCompanyAccountOptions(fromSel, fromSel.value || '');
+      _fillAllCompanyAccountOptions(toSel, toSel.value || '');
+    }
+
+    async function loadRecurringRules() {
+      const listEl = document.getElementById('recurring-rules-list');
+      if (!listEl) return;
+      try {
+        const res = await fetch(apiUrl('list_recurring_rules'), { credentials: 'same-origin' });
+        const json = await res.json();
+        recurringRulesCache = (json.message && json.message.items) ? json.message.items : [];
+        recurringLoadedOnce = true;
+        renderRecurringRules();
+      } catch (e) {
+        listEl.innerHTML = '<div style="color:var(--danger-text);font-size:0.84rem;">Failed to load recurring rules.</div>';
+      }
+    }
+
+    function renderRecurringRules() {
+      const listEl = document.getElementById('recurring-rules-list');
+      if (!listEl) return;
+      if (!recurringRulesCache.length) {
+        listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">No recurring rules configured yet.</div>';
+        return;
+      }
+      listEl.innerHTML = recurringRulesCache.map(r => {
+        const statusBadge = r.is_active
+          ? '<span class="tx-badge status-pill-ok">Active</span>'
+          : '<span class="tx-badge">Paused</span>';
+        const toggleBtn = CAN_WRITE
+          ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;" data-name="' + escHtml(r.name) + '" onclick="toggleRecurringRuleStatus(this.dataset.name)">' + (r.is_active ? 'Pause' : 'Resume') + '</button>'
+          : '';
+        return '<div class="acct-row" style="flex-wrap:wrap;">' +
+          '<div style="flex:1 1 220px;">' +
+            '<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>' + escHtml(r.rule_name) + '</strong> ' + txBadgeHtml(r.tx_type) + ' ' + statusBadge + '</div>' +
+            '<div style="font-size:0.74rem;color:var(--text-muted);">' + escHtml(r.frequency) + ' &bull; Next: ' + escHtml(r.next_run_date ? fmtDate(r.next_run_date) : '-') + (r.last_run_date ? ' &bull; Last: ' + escHtml(fmtDate(r.last_run_date)) : '') + '</div>' +
+          '</div>' +
+          '<div style="display:flex;align-items:center;gap:0.45rem;">' +
+            '<strong>' + fmtInr(r.amount) + '</strong>' +
+            toggleBtn +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+
+    async function submitRecurringRuleForm(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('rec-save-btn');
+      if (btn) btn.disabled = true;
+      try {
+        const payload = {
+          rule_name: document.getElementById('rec-rule-name').value.trim(),
+          tx_type: document.getElementById('rec-tx-type').value,
+          amount: parseFloat(document.getElementById('rec-amount').value),
+          frequency: document.getElementById('rec-frequency').value,
+          start_date: document.getElementById('rec-start-date').value,
+          end_date: document.getElementById('rec-end-date').value || null,
+          from_account: document.getElementById('rec-from-account').value,
+          to_account: document.getElementById('rec-to-account').value || null,
+          description: document.getElementById('rec-description').value.trim(),
+          tags: document.getElementById('rec-tags').value.trim(),
+          company: PORTAL_COMPANY
+        };
+        const res = await fetch('/api/method/family_erp.api.portal.create_recurring_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json._server_messages || json.exception || 'Failed to save rule');
+        showToast('Recurring rule saved', 'success');
+        toggleRecurringForm(false);
+        await loadRecurringRules();
+      } catch (e) {
+        showToast(e.message || 'Error saving recurring rule', 'error');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function toggleRecurringRuleStatus(name) {
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.toggle_recurring_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ name: name, company: PORTAL_COMPANY })
+        });
+        if (!res.ok) throw new Error('Failed to toggle rule');
+        await loadRecurringRules();
+      } catch (e) {
+        showToast(e.message || 'Error toggling rule', 'error');
+      }
+    }
 
     function showSubTab(parentTabId, subTabId, pillBtn) {
       const parentEl = document.getElementById('tab-' + parentTabId);
@@ -3544,20 +3816,22 @@
       if (subTabId === 'income-expense' && !monthlyTrendCache.length) {
         loadDashboard();
       }
-      if (subTabId === 'settings' && !rulesLoadedOnce) {
-        loadAutomationRules();
-      }
     }
 
     function showTab(tabId, btn) {
+      if (SETTINGS_SUBTABS.has(tabId)) {
+        openSettingsModal(tabId);
+        return;
+      }
       let primaryId = tabId;
       let subId = null;
       if (REPORT_SUBTABS.has(tabId)) {
         primaryId = 'reports';
         subId = tabId;
-      } else if (MORE_SUBTABS.has(tabId)) {
-        primaryId = 'more';
-        subId = tabId;
+      } else if (tabId === 'transactions') {
+        primaryId = 'dashboard';
+      } else if (tabId === 'accounts-budgets') {
+        primaryId = 'accounts';
       }
 
       document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -3573,9 +3847,6 @@
 
       if (subId) {
         showSubTab(primaryId, subId);
-      }
-      if (primaryId === 'transactions' && !monthlyTrendCache.length) {
-        loadDashboard();
       }
     }
 
@@ -3807,7 +4078,7 @@
       const todayLocal = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
       const toDate = monthEnd > todayLocal ? todayLocal : monthEnd;
 
-      showTab('transactions');
+      showTab('dashboard');
       const fromEl = document.getElementById('tx-from-date');
       const toEl = document.getElementById('tx-to-date');
       if (fromEl) fromEl.value = fromDate;
@@ -4176,7 +4447,7 @@
         if (toEl) toEl.value = '';
       }
 
-      showTab('transactions');
+      showTab('dashboard');
       document.querySelectorAll('#tx-type-pills .pill-btn').forEach(b => {
         if ((b.dataset.type || '') === txTypeFilter) b.classList.add('active');
         else b.classList.remove('active');
@@ -4214,9 +4485,11 @@
     async function openAccountInOverview(accountName) {
       if (!accountName) return;
       closeBankAccountDrawer();
-      showTab('accounts-budgets');
+      showTab('accounts');
       const searchEl = document.getElementById('acct-overview-search');
       if (searchEl) searchEl.value = '';
+      const typeEl = document.getElementById('acct-overview-type-filter');
+      if (typeEl) typeEl.value = '';
 
       if (!accountsOverviewCache.length) {
         await loadAccountsOverview();
@@ -4264,6 +4537,8 @@
       }
       const overviewBtn = document.getElementById('aqd-open-overview-btn');
       if (overviewBtn) {
+        const inAccountsTab = document.getElementById('tab-accounts')?.classList.contains('active');
+        overviewBtn.style.display = inAccountsTab ? 'none' : 'inline-flex';
         overviewBtn.onclick = () => openAccountInOverview(accountName);
       }
       const adjBtn = document.getElementById('aqd-adjust-btn');
@@ -5343,7 +5618,7 @@
       const el = document.getElementById('dash-budgets');
       if (!el) return;
       if (!items.length) {
-        el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:var(--text-muted);"><span>No budgets set yet.</span><button type="button" class="view-all-link" data-tab="accounts-budgets" onclick="showTab(this.dataset.tab)">Set a budget &rarr;</button></div>';
+        el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:var(--text-muted);"><span>No budgets set yet.</span><button type="button" class="view-all-link" data-tab="budget" onclick="showTab(this.dataset.tab)">Set a budget &rarr;</button></div>';
         return;
       }
       el.innerHTML = items.map(b => {
@@ -5363,17 +5638,29 @@
         const res = await fetch(apiUrl('get_accounts_overview'), { credentials: 'same-origin' });
         const json = await res.json();
         accountsOverviewCache = (json.message && json.message.items) ? json.message.items : [];
+        _populateAccountTypeFilter();
         renderAccountsOverview();
       } catch (e) { console.error('Accounts overview load error', e); }
+    }
+
+    function _populateAccountTypeFilter() {
+      const sel = document.getElementById('acct-overview-type-filter');
+      if (!sel) return;
+      const prev = sel.value;
+      const groups = Array.from(new Set(accountsOverviewCache.map(a => a.group_label).filter(Boolean))).sort();
+      sel.innerHTML = '<option value="">All Types</option>' +
+        groups.map(g => '<option value="' + escHtml(g) + '">' + escHtml(g) + '</option>').join('');
+      if (prev && groups.includes(prev)) sel.value = prev;
     }
 
     function renderAccountsOverview() {
       const el = document.getElementById('acct-overview-list');
       if (!el) return;
+      const typeFilter = document.getElementById('acct-overview-type-filter') ? document.getElementById('acct-overview-type-filter').value : '';
       const q = (document.getElementById('acct-overview-search') ? document.getElementById('acct-overview-search').value : '').toLowerCase();
       const pinnedSet = new Set(preferencesCache.pinned_accounts || []);
       const filtered = accountsOverviewCache
-        .filter(a => !q || (a.account_name || '').toLowerCase().includes(q) || (a.group_label || '').toLowerCase().includes(q))
+        .filter(a => (!typeFilter || a.group_label === typeFilter) && (!q || (a.account_name || '').toLowerCase().includes(q) || (a.group_label || '').toLowerCase().includes(q)))
         .sort((a, b) => (pinnedSet.has(a.name) ? 0 : 1) - (pinnedSet.has(b.name) ? 0 : 1));
       if (!filtered.length) {
         el.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">No matching accounts.</div>';
@@ -5387,7 +5674,7 @@
           : '';
         return '<div class="acct-row" data-acct="' + escHtml(a.name) + '" style="flex-wrap:wrap;">' +
           '<div style="flex:1 1 200px;">' +
-            '<div><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" onclick="drillDownCategoryTransactions(this.dataset.acct, this.dataset.label, \'\', \'\')"><strong>' + escHtml(a.account_name) + '</strong></button><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
+            '<div><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)"><strong>' + escHtml(a.account_name) + '</strong></button><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">' + a.tx_count + ' entries' + (a.last_date ? ' &bull; Last: ' + escHtml(fmtDate(a.last_date)) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.45rem;">' +
