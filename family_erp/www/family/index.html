@@ -1077,7 +1077,7 @@
       cursor: pointer;
     }
     @media print {
-      #tab-accounts, #tab-budget, #settings-modal, #adjust-balance-modal, #budget-modal, #rule-dryrun-modal, #tx-detail-modal { display: none !important; }
+      #tab-accounts, #tab-budget, #tab-settings, #adjust-balance-modal, #budget-modal, #rule-dryrun-modal, #tx-detail-modal { display: none !important; }
     }
 
     /* Clean Bookkeeping Redesign */
@@ -1827,11 +1827,6 @@
       text-decoration: underline;
     }
     .settings-modal-card {
-      max-width: 920px;
-      width: 95vw;
-      max-height: 90vh;
-      display: flex;
-      flex-direction: column;
       padding: 0;
       overflow: hidden;
     }
@@ -1872,54 +1867,30 @@
       flex: 1;
     }
     .settings-panel[hidden] { display: none; }
-    .acct-drawer-backdrop {
-      position: fixed;
-      inset: 0;
-      background: rgba(15, 23, 42, 0.42);
-      z-index: 1050;
-      display: none;
-      justify-content: flex-end;
-      align-items: stretch;
-    }
-    .acct-drawer-backdrop.open { display: flex; }
-    .acct-drawer {
-      width: min(440px, 100vw);
-      background: #fff;
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      box-shadow: -8px 0 28px rgba(15, 23, 42, 0.16);
-      overflow: hidden;
-    }
-    .acct-drawer-head {
-      padding: 1rem 1.15rem;
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 0.75rem;
-    }
+
     .acct-drawer-summary {
-      padding: 0.9rem 1.15rem;
+      padding: 0.85rem 1rem;
       background: var(--bg-soft, #f8fafc);
-      border-bottom: 1px solid var(--border);
+      border: 1px solid var(--border);
+      border-radius: 10px;
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 0.75rem;
       flex-wrap: wrap;
+      margin-bottom: 0.85rem;
     }
     .acct-drawer-actions {
-      padding: 0.75rem 1.15rem;
-      border-bottom: 1px solid var(--border);
       display: flex;
       gap: 0.5rem;
       flex-wrap: wrap;
+      align-items: center;
     }
-    .acct-drawer-body {
-      padding: 0.85rem 1.15rem;
-      overflow-y: auto;
-      flex: 1;
+    .acct-stmt-table-wrap { overflow-x: auto; }
+    .acct-stmt-mobile-cards { display: none; flex-direction: column; gap: 0.65rem; }
+    @media (max-width: 640px) {
+      .acct-stmt-table-wrap { display: none; }
+      .acct-stmt-mobile-cards { display: flex; }
     }
     .acct-row.is-focused-acct {
       background: rgba(37, 99, 235, 0.08);
@@ -2237,7 +2208,9 @@
       <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
       <button class="tab-btn" data-tab="budget" onclick="showTab('budget', this)">Budget</button>
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
+      <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
     </nav>
+
 
     <!-- Tab: Home (Pico-inspired Bookkeeping Overview) -->
     <div id="tab-dashboard" class="tab-content active">
@@ -2268,52 +2241,47 @@
         </div>
       </section>
 
-      <div class="home-grid">
-        <!-- Left Column -->
-        <div class="home-col">
-          <div class="panel-card" data-card="accounts_snapshot">
-            <div class="panel-header">
-              <h3 class="panel-title">Key Accounts</h3>
-              <button type="button" class="view-all-link" onclick="showTab('accounts')">View all &rarr;</button>
-            </div>
-            <div class="acct-list" id="dash-accounts" style="max-height: none;">
-              <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
-            </div>
-          </div>
+      <!-- Compact Budget Alert / Status Strip -->
+      <div class="panel-card" id="dash-budget-strip-card" data-card="budgets" style="padding: 0.7rem 1rem; margin-bottom: 1rem;">
+        <div id="dash-budget-strip" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; font-size: 0.85rem;">
+          <span style="color: var(--text-muted);">Loading budgets...</span>
+          <button type="button" class="view-all-link" onclick="showTab('budget')">Manage &rarr;</button>
+        </div>
+      </div>
 
-          <div class="panel-card" data-card="weekly_chart">
-            <div class="panel-header">
-              <h3 class="panel-title">Weekly Spending</h3>
-              <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="dash-week-bars-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
-            </div>
-            <div class="chart-collapse-body" id="dash-week-bars-body">
-              <div class="week-bars" id="dash-week-bars">
-                <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
-              </div>
-            </div>
+      <div class="home-grid" style="margin-bottom: 1rem;">
+        <div class="panel-card" data-card="accounts_snapshot">
+          <div class="panel-header">
+            <h3 class="panel-title">Key Accounts</h3>
+            <button type="button" class="view-all-link" onclick="showTab('accounts')">View all &rarr;</button>
           </div>
-
-          <div class="panel-card" id="dash-todo-card" data-card="todo_list" style="display: none;">
-            <div class="panel-header">
-              <h3 class="panel-title">To-Do Transactions</h3>
-            </div>
-            <div class="acct-list" id="dash-todo-list"></div>
+          <div class="acct-list" id="dash-accounts" style="max-height: none;">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
           </div>
         </div>
 
-        <!-- Right Column -->
-        <div class="home-col">
-          <div class="panel-card" data-card="recent_transactions">
+        <div class="panel-card" id="dash-todo-card" data-card="todo_list" style="display: none;">
+          <div class="panel-header">
+            <h3 class="panel-title">To-Do Transactions</h3>
+          </div>
+          <div class="acct-list" id="dash-todo-list"></div>
+        </div>
+      </div>
+
+      <!-- Collapsible Secondary Insights (Collapsed by default) -->
+      <details class="insights-details" style="margin-bottom: 1rem;">
+        <summary class="insights-summary">More Insights &mdash; Weekly Spending, Top Categories, Calendar &amp; Tags</summary>
+        <div class="insights-body dash-grid" style="margin-bottom: 0;">
+          <div class="panel-card" data-card="weekly_chart" style="border-color: #f1f5f9;">
             <div class="panel-header">
-              <h3 class="panel-title">Recent Transactions</h3>
-              <button type="button" class="view-all-link" onclick="document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })">Filter &amp; Explore &rarr;</button>
+              <h3 class="panel-title">Weekly Spending</h3>
             </div>
-            <div id="dash-recent-tx">
+            <div class="week-bars" id="dash-week-bars">
               <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
             </div>
           </div>
 
-          <div class="panel-card" data-card="top_categories">
+          <div class="panel-card" data-card="top_categories" style="border-color: #f1f5f9;">
             <div class="panel-header">
               <h3 class="panel-title">Top Expense Categories</h3>
             </div>
@@ -2322,22 +2290,6 @@
             </div>
           </div>
 
-          <div class="panel-card" data-card="budgets">
-            <div class="panel-header">
-              <h3 class="panel-title">Budgets</h3>
-              <button type="button" class="view-all-link" onclick="showTab('budget')">Manage &rarr;</button>
-            </div>
-            <div class="cat-list" id="dash-budgets">
-              <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Collapsible More Insights (Collapsed by default) -->
-      <details class="insights-details">
-        <summary class="insights-summary">More Insights &mdash; Monthly Calendar &amp; Tag Totals</summary>
-        <div class="insights-body dash-grid" style="margin-bottom: 0;">
           <div class="panel-card" data-card="calendar" style="border-color: #f1f5f9;">
             <div class="panel-header">
               <h3 class="panel-title">Monthly Calendar</h3>
@@ -2358,97 +2310,38 @@
         </div>
       </details>
 
-      <!-- Transactions Feed & Chart Drill-Downs (folded into Home) -->
-      <section id="home-transactions-section" style="margin-top: 1.25rem;">
-      <div class="panel-card" id="tx-monthly-trend-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
-          <h3 class="panel-title">12-Month Cash Flow (Income, Expenditure &amp; Surplus)</h3>
-          <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-            <div class="trend-legend">
-              <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
-              <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
-              <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
-              <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
-            </div>
-            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="tx-monthly-trend-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
+      <!-- Primary Transaction Workbench -->
+      <section id="home-transactions-section">
+        {% if can_write %}
+        <div class="tpl-bar" id="tx-template-bar"></div>
+        {% endif %}
+        <div class="filter-toolbar">
+          <div class="pill-group" id="tx-type-pills">
+            <button type="button" class="pill-btn active" data-type="" onclick="setTxTypeFilter('', this)">All</button>
+            <button type="button" class="pill-btn" data-type="Expense" onclick="setTxTypeFilter('Expense', this)">Expense</button>
+            <button type="button" class="pill-btn" data-type="Income" onclick="setTxTypeFilter('Income', this)">Income</button>
+            <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxTypeFilter('Transfer', this)">Transfer</button>
+          </div>
+          <div class="date-filter-form">
+            <input type="date" id="tx-from-date" class="date-input" title="From Date" onchange="loadTransactions(false)">
+            <input type="date" id="tx-to-date" class="date-input" title="To Date" onchange="loadTransactions(false)">
+            <button type="button" id="tx-clear-dates-btn" class="btn btn-outline" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearTxDates()">Clear Dates</button>
+            <select id="tx-tag-filter" class="company-select" onchange="loadTransactions(false)" style="max-width: 160px;">
+              <option value="">All Tags</option>
+            </select>
+            <input type="search" id="tx-search" class="date-input" placeholder="Search description, account, JV..." oninput="debouncedLoadTransactions()" style="min-width: 190px;">
           </div>
         </div>
-        <div class="chart-collapse-body" id="tx-monthly-trend-body">
-        <div class="trend-detail-strip" id="tx-trend-detail-strip">
-          <strong id="tx-trend-det-month">-</strong>
-          <div class="trend-detail-metrics">
-            <button type="button" class="trend-metric-btn" id="tx-trend-btn-inc" data-month="" data-tx-type="Income" onclick="drillDownMonthTransactions(this.dataset.month, this.dataset.txType)">Income: <strong id="tx-trend-det-inc" style="color: var(--success-text);">-</strong></button>
-            <button type="button" class="trend-metric-btn" id="tx-trend-btn-exp" data-month="" data-tx-type="Expense" onclick="drillDownMonthTransactions(this.dataset.month, this.dataset.txType)">Expenditure: <strong id="tx-trend-det-exp" style="color: var(--danger-text);">-</strong></button>
-            <button type="button" class="trend-metric-btn" id="tx-trend-btn-surp" data-month="" data-tx-type="" onclick="drillDownMonthTransactions(this.dataset.month, this.dataset.txType)"><span id="tx-trend-det-surp-lbl">Surplus</span>: <strong id="tx-trend-det-surp">-</strong></button>
-          </div>
-        </div>
-        <div id="tx-monthly-trend">
-          <div style="color: var(--text-muted); font-size: 0.85rem;">Loading 12-month trend...</div>
-        </div>
-        <div class="trend-hint">Tap any bar or figure to filter that month&rsquo;s transactions</div>
-        </div>
-      </div>
 
-      <div class="panel-card" id="tx-pie-charts-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
-          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-            <h3 class="panel-title">Category Breakdown (Income &amp; Expenditure)</h3>
-            <span class="pie-period-badge" id="tx-pie-period-badge">-</span>
-            <button type="button" class="btn btn-outline pie-all-btn" id="tx-pie-all-btn" data-reset-period="all" onclick="resetPiePeriodToAll()">All Period</button>
-          </div>
-          <div style="display: flex; align-items: center; gap: 0.65rem;">
-            <span style="font-size: 0.75rem; color: var(--text-muted);">Tap a slice or category to filter</span>
-            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="tx-pie-charts-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
-          </div>
-        </div>
-        <div class="chart-collapse-body" id="tx-pie-charts-body">
-          <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
-            <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="tx" data-pie-tab="income" onclick="switchPieChartTab('tx', 'income')">Income</button>
-            <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="tx" data-pie-tab="expense" onclick="switchPieChartTab('tx', 'expense')">Expenditure</button>
-          </div>
-          <div class="ie-pie-panel" data-pie-scope="tx" data-pie-panel="income">
-            <div id="tx-income-pie">
-              <div style="color: var(--text-muted); font-size: 0.84rem;">Loading income breakdown...</div>
-            </div>
-          </div>
-          <div class="ie-pie-panel" data-pie-scope="tx" data-pie-panel="expense" hidden>
-            <div id="tx-expense-pie">
-              <div style="color: var(--text-muted); font-size: 0.84rem;">Loading expenditure breakdown...</div>
-            </div>
-          </div>
-        </div>
-      </div>
+        <div id="tx-active-filters" class="tx-active-filters" style="display: none;"></div>
 
-      {% if can_write %}
-      <div class="tpl-bar" id="tx-template-bar"></div>
-      {% endif %}
-      <div class="filter-toolbar">
-        <div class="pill-group" id="tx-type-pills">
-          <button type="button" class="pill-btn active" data-type="" onclick="setTxTypeFilter('', this)">All</button>
-          <button type="button" class="pill-btn" data-type="Expense" onclick="setTxTypeFilter('Expense', this)">Expense</button>
-          <button type="button" class="pill-btn" data-type="Income" onclick="setTxTypeFilter('Income', this)">Income</button>
-          <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxTypeFilter('Transfer', this)">Transfer</button>
+        <div class="tx-cards" id="tx-list">
+          <div style="color: var(--text-muted); padding: 1.5rem; text-align: center;">Loading transactions...</div>
         </div>
-        <div class="date-filter-form">
-          <input type="date" id="tx-from-date" class="date-input" title="From Date" onchange="loadTransactions(false)">
-          <input type="date" id="tx-to-date" class="date-input" title="To Date" onchange="loadTransactions(false)">
-          <button type="button" id="tx-clear-dates-btn" class="btn btn-outline" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearTxDates()">Clear Dates</button>
-          <select id="tx-tag-filter" class="company-select" onchange="loadTransactions(false)" style="max-width: 160px;">
-            <option value="">All Tags</option>
-          </select>
-          <input type="search" id="tx-search" class="date-input" placeholder="Search description, account, JV..." oninput="debouncedLoadTransactions()" style="min-width: 190px;">
+
+        <div style="text-align: center; margin-top: 1rem;">
+          <button type="button" id="tx-load-more" class="btn btn-outline" style="display: none;" onclick="loadTransactions(true)">Load More</button>
         </div>
-      </div>
-
-      <div id="tx-active-filters" class="tx-active-filters" style="display: none;"></div>
-
-      <div class="tx-cards" id="tx-list">
-        <div style="color: var(--text-muted); padding: 1.5rem; text-align: center;">Loading transactions...</div>
-      </div>
-
-      <div style="text-align: center; margin-top: 1rem;">
-        <button type="button" id="tx-load-more" class="btn btn-outline" style="display: none;" onclick="loadTransactions(true)">Load More</button>
-      </div>
       </section>
     </div>
 
@@ -2488,105 +2381,19 @@
       </div>
     </div>
 
-    <!-- Tab: Reports (Sub-tabs: Statement, Balance Sheet, I&E, Properties) -->
+    <!-- Tab: Reports (Sub-tabs: Balance Sheet, I&E) -->
     <div id="tab-reports" class="tab-content">
       <div class="sub-tabs-bar">
         <div class="sub-pill-group">
-          <button type="button" class="sub-pill active" data-subtab="statement" onclick="showSubTab('reports', 'statement', this)">Statement</button>
-          <button type="button" class="sub-pill" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
+          <button type="button" class="sub-pill active" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
-          <button type="button" class="sub-pill" data-subtab="properties" onclick="showSubTab('reports', 'properties', this)">Properties ({{ properties_count }})</button>
         </div>
         <button type="button" onclick="window.print()" class="btn btn-outline" style="padding: 0.38rem 0.75rem; font-size: 0.8rem;">
           Print Report
         </button>
       </div>
-    <!-- Tab 1: Statement of Account -->
-    <div id="tab-statement" class="sub-panel active">
-      <div class="filter-toolbar">
-        <div class="quick-presets">
-          <button type="button" class="btn btn-outline" onclick="setDateRange('2022-04-01', '2027-12-31')">All Time</button>
-          <button type="button" class="btn btn-outline" onclick="setDateRange('2026-04-01', '2027-03-31')">FY 2026-27</button>
-          <span class="pie-period-badge" id="stmt-period-badge" title="Displayed in DD MM YYYY">{{ from_date_display }} &ndash; {{ to_date_display }}</span>
-        </div>
-
-        <form method="GET" class="date-filter-form">
-          {% if is_admin_preview %}
-          <input type="hidden" name="company" value="{{ selected_company }}">
-          {% endif %}
-          {% if is_gl_mode %}
-          <select name="account" id="gl_account_select" class="company-select" onchange="this.form.submit()" style="max-width: 280px;">
-            <option value="ALL_BANK_CASH" {% if selected_account == "ALL_BANK_CASH" %}selected{% endif %}>All Bank &amp; Cash</option>
-            <option value="ALL_ACCOUNTS" {% if selected_account == "ALL_ACCOUNTS" %}selected{% endif %}>All Accounts</option>
-            {% for acc in gl_accounts %}
-            <option value="{{ acc.name }}" {% if acc.name == selected_account %}selected{% endif %}>{{ acc.account_name }} ({{ acc.root_type }})</option>
-            {% endfor %}
-          </select>
-          {% endif %}
-          <input type="date" name="from_date" id="from_date" value="{{ from_date }}" class="date-input">
-          <span style="color: var(--text-muted);">&ndash;</span>
-          <input type="date" name="to_date" id="to_date" value="{{ to_date }}" class="date-input">
-          <button type="submit" class="btn btn-primary">Apply</button>
-        </form>
-      </div>
-
-      {% if statement_error %}
-      <div class="alert-banner alert-warning">{{ statement_error }}</div>
-      {% endif %}
-
-      {% if balance_subtext %}
-      <div style="font-size: 0.82rem; color: var(--text-muted); margin-bottom: 0.65rem;">{{ balance_subtext }}</div>
-      {% endif %}
-
-      {% if gl_truncated_note %}
-      <div class="alert-banner alert-info">{{ gl_truncated_note }}</div>
-      {% endif %}
-
-      <div class="table-container">
-        <table class="statement-table stmt-ledger-table">
-          <thead>
-            <tr>
-              <th style="width: 120px;">Date</th>
-              <th>Description</th>
-              <th class="num" style="width: 140px;">Settled / Paid (Dr)</th>
-              <th class="num" style="width: 140px;">Billed / Due (Cr)</th>
-              <th class="num" style="width: 160px;">Net Due Balance</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for row in statement_rows %}
-            <tr>
-              <td class="stmt-date">{{ row.posting_date or '-' }}</td>
-              <td class="stmt-desc">
-                <div style="font-weight: 500;">{{ row.description }}</div>
-                {% if row.voucher_no %}
-                <div style="font-size: 0.75rem; color: var(--text-muted);">{{ row.voucher_type }}: {{ row.voucher_no }}</div>
-                {% endif %}
-              </td>
-              <td class="num stmt-dr" data-label="Settled (Dr)">{{ row.debit_formatted }}</td>
-              <td class="num stmt-cr" data-label="Billed (Cr)">{{ row.credit_formatted }}</td>
-              <td class="num stmt-bal" data-label="Balance" style="font-weight: 600;">{{ row.balance_formatted }}</td>
-            </tr>
-            {% else %}
-            <tr class="stmt-empty-row">
-              <td colspan="5" style="text-align: center; color: var(--text-muted); padding: 2rem;">No transactions found for this period.</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-          <tfoot>
-            <tr class="row-total">
-              <td colspan="2" class="stmt-total-title" style="font-weight: 700;">Total for Selected Period</td>
-              <td class="num stmt-dr" data-label="Total Dr">{{ total_debit_formatted }}</td>
-              <td class="num stmt-cr" data-label="Total Cr">{{ total_credit_formatted }}</td>
-              <td class="num stmt-bal" data-label="Closing" style="font-size: 1.05rem;">{{ net_balance_formatted }}</td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-    </div>
-
     <!-- Tab: Balance Sheet -->
-    <div id="tab-balance-sheet" class="sub-panel">
+    <div id="tab-balance-sheet" class="sub-panel active">
       <section class="balance-card" style="margin-bottom: 1rem;">
         <div class="balance-info">
           <span class="badge-status badge-credit">Balance Sheet</span>
@@ -2638,7 +2445,7 @@
                 </tr>
                 {% for row in grp.accounts %}
                 <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td>{{ row.account_name }}</td>
+                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -2680,7 +2487,7 @@
                 </tr>
                 {% for row in grp.accounts %}
                 <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td>{{ row.account_name }}</td>
+                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -2721,7 +2528,7 @@
                 </tr>
                 {% for row in grp.accounts %}
                 <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td>{{ row.account_name }}</td>
+                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -2744,19 +2551,22 @@
     <div id="tab-income-expense" class="sub-panel">
       <section class="balance-card" style="margin-bottom: 1rem;">
         <div class="balance-info">
-          <span class="badge-status {% if ie_net_surplus >= 0 %}badge-credit{% else %}badge-payable{% endif %}">
-            {% if ie_net_surplus >= 0 %}Net Surplus{% else %}Net Deficit{% endif %}
-          </span>
-          <div class="balance-amount">{{ ie_net_surplus_formatted }}</div>
-          <p class="balance-subtext">Income &minus; Expenditure for {{ ie_from_display or from_date_display }} to {{ ie_to_display or to_date_display }}</p>
+          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 0.25rem;">
+            <span id="ie-tile-badge" class="badge-status {% if ie_net_surplus >= 0 %}badge-credit{% else %}badge-payable{% endif %}">
+              {% if ie_net_surplus >= 0 %}Net Surplus{% else %}Net Deficit{% endif %}
+            </span>
+            <select id="ie-fy-select" class="company-select" onchange="loadIeFySummary(this.value)" aria-label="Select Financial Year" style="max-width: 145px; font-size: 0.78rem; padding: 0.22rem 0.45rem;"></select>
+          </div>
+          <div id="ie-tile-surplus" class="balance-amount">{{ ie_net_surplus_formatted }}</div>
+          <p id="ie-tile-subtext" class="balance-subtext">Income &minus; Expenditure for {{ ie_from_display or from_date_display }} to {{ ie_to_display or to_date_display }}</p>
         </div>
         <div class="stats-counters">
           <div class="counter-item">
-            <div class="counter-value" style="font-size: 1.15rem; color: var(--success-text);">{{ ie_total_income_formatted }}</div>
+            <div id="ie-tile-income" class="counter-value" style="font-size: 1.15rem; color: var(--success-text);">{{ ie_total_income_formatted }}</div>
             <div class="counter-label">Total Income</div>
           </div>
           <div class="counter-item">
-            <div class="counter-value" style="font-size: 1.15rem; color: var(--danger-text);">{{ ie_total_expense_formatted }}</div>
+            <div id="ie-tile-expense" class="counter-value" style="font-size: 1.15rem; color: var(--danger-text);">{{ ie_total_expense_formatted }}</div>
             <div class="counter-label">Total Expenditure</div>
           </div>
         </div>
@@ -2791,6 +2601,19 @@
         </div>
       </div>
 
+      <div class="filter-toolbar" id="ie-period-toolbar" style="margin-bottom: 0.85rem; justify-content: space-between;">
+        <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted);">Category &amp; Transactions Period</span>
+        <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+          <select id="ie-drilldown-period-select" class="company-select" onchange="applyIeDrilldownPeriod(this.value)" aria-label="Category and transactions period" style="max-width: 185px;">
+            <option value="selected_month">Selected Month</option>
+            <option value="last_3">Last 3 Months</option>
+            <option value="last_6">Last 6 Months</option>
+            <option value="last_12">Last 12 Months</option>
+            <option value="all" selected>All Period</option>
+          </select>
+        </div>
+      </div>
+
       <div class="panel-card" id="ie-pie-charts-card" style="margin-bottom: 1.15rem;">
         <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
           <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
@@ -2821,99 +2644,20 @@
         </div>
       </div>
 
-      <div style="display: flex; justify-content: flex-end; margin-bottom: 0.5rem;">
-        <button type="button" id="ie-toggle-all-btn" class="btn btn-outline" style="padding: 0.34rem 0.75rem; font-size: 0.78rem;" onclick="toggleAllIeGroups()">Expand All</button>
-      </div>
-
-      <div class="report-grid">
-        <div>
-          <h3 class="section-heading">Income</h3>
-          <div class="table-container">
-            <table class="statement-table">
-              <thead>
-                <tr>
-                  <th>Category / Account</th>
-                  <th class="num">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for grp in ie_income_groups %}
-                <tr class="ie-group-header" data-group="{{ grp.group_id }}" data-expanded="{{ 'true' if grp.default_expanded else 'false' }}" onclick="toggleIeGroup(this)">
-                  <td>
-                    <span class="bs-chevron">&#9656;</span>
-                    <strong>{{ grp.category }}</strong>
-                    <span class="bs-count-badge">{{ grp.count }}</span>
-                  </td>
-                  <td class="num"><strong>{{ grp.group_total_formatted }}</strong></td>
-                </tr>
-                {% for row in grp.accounts %}
-                <tr class="ie-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td>{{ row.account_name }}</td>
-                  <td class="num">{{ row.amount_formatted }}</td>
-                </tr>
-                {% endfor %}
-                {% else %}
-                <tr>
-                  <td colspan="2" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">No income recorded in this period.</td>
-                </tr>
-                {% endfor %}
-              </tbody>
-              <tfoot>
-                <tr class="row-total">
-                  <td>Total Income</td>
-                  <td class="num">{{ ie_total_income_formatted }}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+      <div class="panel-card" id="ie-drilldown-tx-card" style="margin-bottom: 1.15rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title" id="ie-drilldown-tx-title">Filtered Transactions</h3>
+          <button type="button" class="btn btn-outline" style="padding: 0.3rem 0.65rem; font-size: 0.76rem;" onclick="clearIeDrilldown()">Clear</button>
         </div>
-
-        <div>
-          <h3 class="section-heading">Expenditure</h3>
-          <div class="table-container">
-            <table class="statement-table">
-              <thead>
-                <tr>
-                  <th>Category / Account</th>
-                  <th class="num">Amount</th>
-                </tr>
-              </thead>
-              <tbody>
-                {% for grp in ie_expense_groups %}
-                <tr class="ie-group-header" data-group="{{ grp.group_id }}" data-expanded="{{ 'true' if grp.default_expanded else 'false' }}" onclick="toggleIeGroup(this)">
-                  <td>
-                    <span class="bs-chevron">&#9656;</span>
-                    <strong>{{ grp.category }}</strong>
-                    <span class="bs-count-badge">{{ grp.count }}</span>
-                  </td>
-                  <td class="num"><strong>{{ grp.group_total_formatted }}</strong></td>
-                </tr>
-                {% for row in grp.accounts %}
-                <tr class="ie-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td>{{ row.account_name }}</td>
-                  <td class="num">{{ row.amount_formatted }}</td>
-                </tr>
-                {% endfor %}
-                {% else %}
-                <tr>
-                  <td colspan="2" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">No expenditure recorded in this period.</td>
-                </tr>
-                {% endfor %}
-              </tbody>
-              <tfoot>
-                <tr class="row-total">
-                  <td>Total Expenditure</td>
-                  <td class="num">{{ ie_total_expense_formatted }}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
+        <div class="tx-cards" id="ie-drilldown-tx-list">
+          <div style="color: var(--text-muted); font-size: 0.84rem;">Tap any chart bar, pie slice, or select a period to view matching transactions.</div>
         </div>
       </div>
     </div>
+    </div>
 
-    <!-- Tab 2: Properties & Utilities -->
-    <div id="tab-properties" class="sub-panel">
+    <!-- Tab: Properties -->
+    <div id="tab-properties" class="tab-content">
       <div class="properties-grid">
         {% for prop in properties %}
         <div class="property-card">
@@ -2986,24 +2730,50 @@
       </div>
     </div>
 
+    <!-- Tab: Dedicated Full-Page Account Statement -->
+    <div id="tab-account-statement" class="tab-content" aria-live="polite">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.65rem;">
+          <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex-wrap: wrap;">
+            <button type="button" class="btn btn-outline" onclick="closeBankAccountPanel()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
+            <div style="min-width: 0;">
+              <div style="font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 700;">Account Statement</div>
+              <h3 id="aqd-title" class="panel-title" style="margin-top: 0.1rem; word-break: break-word;">-</h3>
+              <div id="aqd-group" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.1rem;">-</div>
+            </div>
+          </div>
+          <div class="acct-drawer-actions">
+            <button type="button" class="btn btn-primary" id="aqd-filter-tx-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Filter Transactions</button>
+            <button type="button" class="btn btn-outline" id="aqd-adjust-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; display: none;">Adjust</button>
+          </div>
+        </div>
+        <div class="acct-drawer-summary">
+          <div>
+            <div style="font-size: 0.74rem; color: var(--text-muted);">Current Balance</div>
+            <div id="aqd-balance" style="font-size: 1.3rem; font-weight: 800; color: var(--text-main);">-</div>
+          </div>
+          <div id="aqd-meta" style="font-size: 0.76rem; color: var(--text-muted); text-align: right;"></div>
+        </div>
+        <div id="aqd-tx-list">
+          <div style="color:var(--text-muted);font-size:0.84rem;">Select an account to view its statement.</div>
+        </div>
+      </div>
     </div>
 
-    {% endif %}
-  </div>
-
-  <div id="portal-toast" class="portal-toast"></div>
-
-  <!-- Settings Modal (Templates, Tags, Recurring Rules, Settings) -->
-  <div id="settings-modal" class="modal-backdrop" onclick="if(event.target===this) closeSettingsModal()" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
-    <div class="modal-card settings-modal-card">
+    <!-- Tab: Standalone Settings View -->
+    <div id="tab-settings" class="tab-content" aria-labelledby="settings-modal-title">
+      <div class="panel-card settings-modal-card">
       <div class="settings-modal-head">
-        <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
-        <button type="button" class="icon-btn" onclick="closeSettingsModal()" aria-label="Close settings" style="font-size: 1.15rem; line-height: 1;">&times;</button>
+        <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <button type="button" class="btn btn-outline" onclick="closeSettingsModal()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
+          <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
+        </div>
       </div>
       <div class="settings-modal-tabs" role="tablist">
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="templates" onclick="switchSettingsTab('templates')">Templates</button>
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="recurring" onclick="switchSettingsTab('recurring')">Recurring Rules</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="automation" onclick="switchSettingsTab('automation')">Automation Rules</button>
         <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">Settings</button>
       </div>
       <div class="settings-modal-body">
@@ -3149,7 +2919,9 @@
               </div>
             </form>
           </div>
+        </div>
 
+        <div class="settings-panel" data-settings-panel="automation" hidden>
           <div class="panel-card" id="settings-rules-card">
             <div class="panel-header" style="flex-wrap: wrap; gap: 0.55rem;">
               <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
@@ -3167,8 +2939,15 @@
           </div>
         </div>
       </div>
+      </div>
     </div>
+
+
+    {% endif %}
   </div>
+
+  <div id="portal-toast" class="portal-toast"></div>
+
 
   <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs) -->
   <nav class="mobile-bottom-nav">
@@ -3179,6 +2958,7 @@
     {% endif %}
     <button type="button" class="mobile-nav-btn" data-tab="budget" onclick="showTab('budget')">Budget</button>
     <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
+    <button type="button" class="mobile-nav-btn" data-tab="properties" onclick="showTab('properties')">Props</button>
   </nav>
 
   {% if can_write %}
@@ -3353,38 +3133,6 @@
       <div style="display: flex; justify-content: flex-end; gap: 0.6rem;">
         <button type="button" class="btn btn-outline" onclick="closeVoiceModal()">Close</button>
         <button type="button" class="btn btn-primary" onclick="applyVoicePhrase()">Parse &amp; Fill Transaction</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Account Quick-View Drawer -->
-  <div id="acct-quick-drawer" class="acct-drawer-backdrop" onclick="if (event.target === this) closeBankAccountDrawer()" role="dialog" aria-modal="true" aria-labelledby="aqd-title">
-    <div class="acct-drawer">
-      <div class="acct-drawer-head">
-        <div style="min-width: 0;">
-          <div style="font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 700;">Account Quick View</div>
-          <h3 id="aqd-title" style="margin: 0.15rem 0 0 0; font-size: 1.08rem; font-weight: 700; word-break: break-word;">-</h3>
-          <div id="aqd-group" style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.15rem;">-</div>
-        </div>
-        <button type="button" class="icon-btn" onclick="closeBankAccountDrawer()" aria-label="Close account quick view" style="font-size: 1.1rem; line-height: 1;">&times;</button>
-      </div>
-      <div class="acct-drawer-summary">
-        <div>
-          <div style="font-size: 0.74rem; color: var(--text-muted);">Current Balance</div>
-          <div id="aqd-balance" style="font-size: 1.3rem; font-weight: 800; color: var(--text-main);">-</div>
-        </div>
-        <div id="aqd-meta" style="font-size: 0.76rem; color: var(--text-muted); text-align: right;"></div>
-      </div>
-      <div class="acct-drawer-actions">
-        <button type="button" class="btn btn-primary" id="aqd-filter-tx-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Filter Transactions</button>
-        <button type="button" class="btn btn-outline" id="aqd-open-overview-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Open in Accounts &amp; Budgets</button>
-        <button type="button" class="btn btn-outline" id="aqd-adjust-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; display: none;">Adjust</button>
-      </div>
-      <div class="acct-drawer-body">
-        <div style="font-size: 0.78rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 0.55rem;">Recent Transactions</div>
-        <div id="aqd-tx-list">
-          <div style="color: var(--text-muted); font-size: 0.84rem;">Loading...</div>
-        </div>
       </div>
     </div>
   </div>
@@ -3589,6 +3337,7 @@
     const TX_LIMIT = 50;
     let txTypeFilter = '';
     let txAccountFilter = '';
+    let txAccountsFilter = [];
     let txAccountLabel = '';
     let txSearchTimer = null;
     let modalTxType = 'Expense';
@@ -3655,22 +3404,36 @@
       return '/api/method/family_erp.api.portal.' + method + (qStr ? '?' + qStr : '');
     }
 
-    const REPORT_SUBTABS = new Set(['statement', 'balance-sheet', 'income-expense', 'properties']);
-    const SETTINGS_SUBTABS = new Set(['templates', 'tags', 'recurring', 'preferences', 'settings']);
+    const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
+    const SETTINGS_SUBTABS = new Set(['templates', 'tags', 'recurring', 'automation', 'preferences']);
     let recurringRulesCache = [];
     let recurringLoadedOnce = false;
+    let prevSettingsTab = 'dashboard';
+    let prevSettingsScrollY = 0;
 
     function openSettingsModal(initialTab) {
-      const modal = document.getElementById('settings-modal');
-      if (!modal) return;
-      modal.classList.add('open');
+      const activeTabEl = document.querySelector('.tab-content.active');
+      if (activeTabEl && activeTabEl.id !== 'tab-settings') {
+        prevSettingsScrollY = window.scrollY || window.pageYOffset || 0;
+        const baseTab = activeTabEl.id.replace('tab-', '');
+        if (baseTab === 'reports') {
+          const activeSub = activeTabEl.querySelector('.sub-panel.active');
+          prevSettingsTab = activeSub ? activeSub.id.replace('tab-', '') : 'reports';
+        } else {
+          prevSettingsTab = baseTab;
+        }
+      }
+      showTab('settings');
+      window.scrollTo({ top: 0, behavior: 'auto' });
       const key = (initialTab === 'settings' || !initialTab) ? 'preferences' : initialTab;
       switchSettingsTab(key);
     }
 
     function closeSettingsModal() {
-      const modal = document.getElementById('settings-modal');
-      if (modal) modal.classList.remove('open');
+      const target = (prevSettingsTab && prevSettingsTab !== 'settings') ? prevSettingsTab : 'dashboard';
+      const restoreY = prevSettingsScrollY || 0;
+      showTab(target);
+      requestAnimationFrame(() => window.scrollTo({ top: restoreY, behavior: 'auto' }));
     }
 
     function switchSettingsTab(tabKey) {
@@ -3680,7 +3443,7 @@
       document.querySelectorAll('.settings-panel').forEach(p => {
         p.hidden = p.dataset.settingsPanel !== tabKey;
       });
-      if (tabKey === 'preferences' && !rulesLoadedOnce) {
+      if (tabKey === 'automation' && !rulesLoadedOnce) {
         loadAutomationRules();
       }
       if (tabKey === 'recurring' && !recurringLoadedOnce) {
@@ -3813,8 +3576,15 @@
       if (btn) btn.classList.add('active');
       const subPanel = document.getElementById('tab-' + subTabId);
       if (subPanel) subPanel.classList.add('active');
-      if (subTabId === 'income-expense' && !monthlyTrendCache.length) {
-        loadDashboard();
+      if (subTabId === 'income-expense') {
+        const fySel = document.getElementById('ie-fy-select');
+        if (fySel && !fySel.options.length) {
+          initIeFySelector();
+          loadIeFySummary();
+        }
+        if (!monthlyTrendCache.length) {
+          loadDashboard();
+        }
       }
     }
 
@@ -3847,6 +3617,64 @@
 
       if (subId) {
         showSubTab(primaryId, subId);
+      }
+    }
+
+    function _getCurrentFyStartYear() {
+      const now = new Date();
+      return now.getMonth() >= 3 ? now.getFullYear() : (now.getFullYear() - 1);
+    }
+
+    function initIeFySelector() {
+      const sel = document.getElementById('ie-fy-select');
+      if (!sel) return;
+      const curFy = _getCurrentFyStartYear();
+      let opts = '';
+      for (let y = curFy; y >= curFy - 4; y--) {
+        const label = 'FY ' + y + '-' + String((y + 1) % 100).padStart(2, '0');
+        opts += '<option value="' + y + '"' + (y === curFy ? ' selected' : '') + '>' + label + '</option>';
+      }
+      sel.innerHTML = opts;
+    }
+
+    async function loadIeFySummary(fyStartYear) {
+      const y = parseInt(fyStartYear || _getCurrentFyStartYear(), 10);
+      if (isNaN(y)) return;
+      const fromDate = y + '-04-01';
+      const fyEnd = (y + 1) + '-03-31';
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const todayLocal = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const toDate = fyEnd > todayLocal ? todayLocal : fyEnd;
+      const fyLabel = 'FY ' + y + '-' + String((y + 1) % 100).padStart(2, '0');
+
+      try {
+        const res = await fetch(apiUrl('get_dashboard_data', {
+          from_date: fromDate,
+          to_date: toDate,
+          month: todayLocal.slice(0, 7)
+        }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const s = json.message && json.message.summary;
+        if (!s) return;
+
+        const badge = document.getElementById('ie-tile-badge');
+        const surp = document.getElementById('ie-tile-surplus');
+        const sub = document.getElementById('ie-tile-subtext');
+        const inc = document.getElementById('ie-tile-income');
+        const exp = document.getElementById('ie-tile-expense');
+
+        const net = Number(s.net_surplus || 0);
+        if (badge) {
+          badge.className = 'badge-status ' + (net >= 0 ? 'badge-credit' : 'badge-payable');
+          badge.textContent = net >= 0 ? 'Net Surplus' : 'Net Deficit';
+        }
+        if (surp) surp.textContent = fmtInr(net);
+        if (sub) sub.textContent = 'Income \u2212 Expenditure for ' + fyLabel + ' (' + fmtDate(fromDate) + ' to ' + fmtDate(toDate) + ')';
+        if (inc) inc.textContent = fmtInr(s.period_income || 0);
+        if (exp) exp.textContent = fmtInr(s.period_expense || 0);
+      } catch (e) {
+        console.error('IE FY summary load error', e);
       }
     }
 
@@ -3969,10 +3797,15 @@
       const month = picker && picker.value ? picker.value : new Date().toISOString().slice(0, 7);
       if (picker && !picker.value) picker.value = month;
 
+      const _now = new Date();
+      const _pad = n => String(n).padStart(2, '0');
+      const _todayLocal = _now.getFullYear() + '-' + _pad(_now.getMonth() + 1) + '-' + _pad(_now.getDate());
+      const _fyFrom = _getCurrentFyStartYear() + '-04-01';
+
       try {
         const res = await fetch(apiUrl('get_dashboard_data', {
-          from_date: PORTAL_FROM_DATE,
-          to_date: PORTAL_TO_DATE,
+          from_date: _fyFrom,
+          to_date: _todayLocal,
           month: month
         }), { credentials: 'same-origin' });
         const json = await res.json();
@@ -4052,6 +3885,8 @@
       });
 
       const mc = monthlyCategoriesCache[item.month] || { income: [], expense: [] };
+      const _ps = document.getElementById('ie-drilldown-period-select');
+      if (_ps) _ps.value = 'selected_month';
       renderIeCategoryPies(mc.income || [], mc.expense || [], item.label, item.month);
     }
 
@@ -4060,6 +3895,120 @@
       const t = document.getElementById('tx-to-date');
       if (f) f.value = '';
       if (t) t.value = '';
+      loadTransactions(false);
+    }
+
+    function _activateIeDrilldownIfNeeded(subtitle, periodKey) {
+      const card = document.getElementById('ie-drilldown-tx-card');
+      const titleEl = document.getElementById('ie-drilldown-tx-title');
+      const selEl = document.getElementById('ie-drilldown-period-select');
+      if (!card) return;
+      if (titleEl) titleEl.textContent = 'Filtered Transactions' + (subtitle ? ': ' + subtitle : '');
+      if (selEl && periodKey) selEl.value = periodKey;
+      card.style.display = 'block';
+    }
+
+    function _aggregateCategoriesForMonths(monthKeys) {
+      const aggMap = { income: {}, expense: {} };
+      monthKeys.forEach(mk => {
+        const mc = monthlyCategoriesCache[mk];
+        if (!mc) return;
+        ['income', 'expense'].forEach(kind => {
+          (mc[kind] || []).forEach(r => {
+            if (!r.account) return;
+            if (!aggMap[kind][r.account]) {
+              aggMap[kind][r.account] = { account: r.account, label: r.label || r.account, amount: 0, pct: 0 };
+            }
+            aggMap[kind][r.account].amount += Number(r.amount || 0);
+          });
+        });
+      });
+      const finalize = (obj) => {
+        const list = Object.values(obj).filter(r => r.amount > 0).sort((a, b) => b.amount - a.amount);
+        const tot = list.reduce((s, r) => s + r.amount, 0) || 1;
+        return list.map(r => ({
+          account: r.account,
+          label: r.label,
+          amount: Math.round(r.amount * 100) / 100,
+          pct: Math.round((r.amount / tot) * 1000) / 10
+        }));
+      };
+      return { income: finalize(aggMap.income), expense: finalize(aggMap.expense) };
+    }
+
+    function _setPeriodDateInputs(periodKey) {
+      const fromEl = document.getElementById('tx-from-date');
+      const toEl = document.getElementById('tx-to-date');
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const todayLocal = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+
+      if (periodKey === 'selected_month') {
+        const refMonth = activePieMonth
+          || (monthlyTrendCache[selectedTrendIdx] && monthlyTrendCache[selectedTrendIdx].month)
+          || (now.getFullYear() + '-' + pad(now.getMonth() + 1));
+        const parts = refMonth.split('-').map(Number);
+        const lastDay = new Date(parts[0], parts[1], 0).getDate();
+        const monthEnd = refMonth + '-' + pad(lastDay);
+        if (fromEl) fromEl.value = refMonth + '-01';
+        if (toEl) toEl.value = monthEnd > todayLocal ? todayLocal : monthEnd;
+        return refMonth;
+      }
+      if (periodKey === 'last_3' || periodKey === 'last_6' || periodKey === 'last_12') {
+        const monthsBack = periodKey === 'last_3' ? 2 : (periodKey === 'last_6' ? 5 : 11);
+        const startDt = new Date(now.getFullYear(), now.getMonth() - monthsBack, 1);
+        if (fromEl) fromEl.value = startDt.getFullYear() + '-' + pad(startDt.getMonth() + 1) + '-01';
+        if (toEl) toEl.value = todayLocal;
+        return '';
+      }
+      if (fromEl) fromEl.value = '';
+      if (toEl) toEl.value = '';
+      return '';
+    }
+
+    function applyIeDrilldownPeriod(periodKey) {
+      const refMonth = _setPeriodDateInputs(periodKey);
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+
+      if (periodKey === 'selected_month') {
+        const trendItem = monthlyTrendCache.find(m => m.month === refMonth);
+        const mc = monthlyCategoriesCache[refMonth] || { income: [], expense: [] };
+        renderIeCategoryPies(mc.income || [], mc.expense || [], trendItem ? trendItem.label : refMonth, refMonth);
+      } else if (periodKey === 'last_3' || periodKey === 'last_6' || periodKey === 'last_12') {
+        const count = periodKey === 'last_3' ? 3 : (periodKey === 'last_6' ? 6 : 12);
+        const keys = [];
+        for (let i = count - 1; i >= 0; i--) {
+          const dt = new Date(now.getFullYear(), now.getMonth() - i, 1);
+          keys.push(dt.getFullYear() + '-' + pad(dt.getMonth() + 1));
+        }
+        const agg = _aggregateCategoriesForMonths(keys);
+        const lbl = periodKey === 'last_3' ? 'Last 3 Months' : (periodKey === 'last_6' ? 'Last 6 Months' : 'Last 12 Months');
+        renderIeCategoryPies(agg.income, agg.expense, lbl, '');
+      } else {
+        renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
+      }
+
+      loadTransactions(false);
+    }
+
+    function clearIeDrilldown() {
+      txAccountFilter = '';
+      txAccountsFilter = [];
+      txAccountLabel = '';
+      txTypeFilter = '';
+      const fromEl = document.getElementById('tx-from-date');
+      const toEl = document.getElementById('tx-to-date');
+      if (fromEl) fromEl.value = '';
+      if (toEl) toEl.value = '';
+      const titleEl = document.getElementById('ie-drilldown-tx-title');
+      if (titleEl) titleEl.textContent = 'Filtered Transactions';
+      const selEl = document.getElementById('ie-drilldown-period-select');
+      if (selEl) selEl.value = 'all';
+      document.querySelectorAll('#tx-type-pills .pill-btn').forEach(b => {
+        b.classList.toggle('active', (b.dataset.type || '') === '');
+      });
+      renderTxActiveFilters();
       loadTransactions(false);
     }
 
@@ -4078,7 +4027,6 @@
       const todayLocal = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
       const toDate = monthEnd > todayLocal ? todayLocal : monthEnd;
 
-      showTab('dashboard');
       const fromEl = document.getElementById('tx-from-date');
       const toEl = document.getElementById('tx-to-date');
       if (fromEl) fromEl.value = fromDate;
@@ -4090,6 +4038,7 @@
         else b.classList.remove('active');
       });
 
+      _activateIeDrilldownIfNeeded((txType ? txType + ' — ' : '') + monthStr);
       loadTransactions(false);
     }
 
@@ -4223,6 +4172,7 @@
 
     function renderWeeklyBars(items) {
       const el = document.getElementById('dash-week-bars');
+      if (!el) return;
       if (!items.length) { el.innerHTML = '<div style="color:var(--text-muted);">No weekly data</div>'; return; }
       const maxVal = Math.max(...items.map(i => i.amount), 1);
       el.innerHTML = items.map(i => {
@@ -4239,6 +4189,7 @@
 
     function renderCalendar(monthStr, calDays) {
       const el = document.getElementById('dash-calendar');
+      if (!el) return;
       const [y, m] = monthStr.split('-').map(Number);
       const firstDay = new Date(y, m - 1, 1);
       const daysInMonth = new Date(y, m, 0).getDate();
@@ -4287,6 +4238,7 @@
         const tailAmt = tail.reduce((s, r) => s + (Number(r.amount) || 0), 0);
         head.push({
           account: '',
+          others_accounts: tail.map(r => r.account).filter(Boolean),
           label: 'Others (' + tail.length + ')',
           amount: Math.round(tailAmt * 100) / 100,
           pct: Math.round((tailAmt / total) * 1000) / 10,
@@ -4333,11 +4285,13 @@
 
           const col = palette[idx % palette.length];
           const clickAttr = s.is_others
-            ? ''
+            ? ' onclick="drillDownOthersTransactions(JSON.parse(this.dataset.accounts || \'[]\'), this.dataset.label, this.dataset.txType, this.dataset.month)"'
             : ' onclick="drillDownCategoryTransactions(this.dataset.account, this.dataset.label, this.dataset.txType, this.dataset.month)"';
-          const cls = s.is_others ? '' : 'pie-slice-btn';
-          svgShapes += '<path class="' + cls + '" d="' + d + '" fill="' + col + '" stroke="#ffffff" stroke-width="1.5" ' +
-            'data-account="' + escHtml(s.account || '') + '" data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '"' + clickAttr + '>' +
+          const accountsAttr = s.is_others
+            ? ' data-accounts="' + escHtml(JSON.stringify(s.others_accounts || [])) + '"'
+            : '';
+          svgShapes += '<path class="pie-slice-btn" d="' + d + '" fill="' + col + '" stroke="#ffffff" stroke-width="1.5" ' +
+            'data-account="' + escHtml(s.account || '') + '"' + accountsAttr + ' data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '"' + clickAttr + '>' +
             '<title>' + escHtml(s.label + ': ' + fmtInr(s.amount) + ' (' + s.pct + '%)') + '</title></path>';
         });
       }
@@ -4352,10 +4306,11 @@
       const legendHtml = '<div class="ie-pie-legend">' + slices.map((s, idx) => {
         const col = palette[idx % palette.length];
         if (s.is_others) {
-          return '<div class="ie-pie-legend-item is-others">' +
+          return '<button type="button" class="ie-pie-legend-item is-others" data-accounts="' + escHtml(JSON.stringify(s.others_accounts || [])) + '" data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '" ' +
+            'onclick="drillDownOthersTransactions(JSON.parse(this.dataset.accounts || \'[]\'), this.dataset.label, this.dataset.txType, this.dataset.month)">' +
             '<span class="ie-pie-lbl"><span class="trend-dot" style="background:' + col + ';flex-shrink:0;"></span><span class="ie-pie-lbl-text">' + escHtml(s.label) + '</span></span>' +
             '<span class="ie-pie-amt">' + escHtml(fmtInr(s.amount)) + ' (' + s.pct + '%)</span>' +
-          '</div>';
+          '</button>';
         }
         return '<button type="button" class="ie-pie-legend-item" data-account="' + escHtml(s.account) + '" data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '" ' +
           'onclick="drillDownCategoryTransactions(this.dataset.account, this.dataset.label, this.dataset.txType, this.dataset.month)">' +
@@ -4403,35 +4358,34 @@
 
     function resetPiePeriodToAll() {
       activePieMonth = '';
-      renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
+      const _ps = document.getElementById('ie-drilldown-period-select');
+      if (_ps) _ps.value = 'all';
+      applyIeDrilldownPeriod('all');
     }
 
     function renderTxActiveFilters() {
       const box = document.getElementById('tx-active-filters');
       if (!box) return;
-      if (!txAccountFilter) {
+      if (!txAccountFilter && !txAccountsFilter.length) {
         box.style.display = 'none';
         box.innerHTML = '';
         return;
       }
       box.style.display = 'flex';
-      box.innerHTML = '<span class="tx-filter-chip">Category: ' + escHtml(txAccountLabel || txAccountFilter) +
+      const chipLabel = txAccountLabel || txAccountFilter || ('Others (' + txAccountsFilter.length + ')');
+      box.innerHTML = '<span class="tx-filter-chip">Category: ' + escHtml(chipLabel) +
         ' <button type="button" onclick="clearTxAccountFilter()" aria-label="Clear category filter" title="Clear category filter">&times;</button></span>';
     }
 
     function clearTxAccountFilter() {
       txAccountFilter = '';
+      txAccountsFilter = [];
       txAccountLabel = '';
       renderTxActiveFilters();
       loadTransactions(false);
     }
 
-    function drillDownCategoryTransactions(accountName, label, txType, monthStr) {
-      if (!accountName) return;
-      txAccountFilter = accountName;
-      txAccountLabel = label || accountName;
-      txTypeFilter = txType || '';
-
+    function _applyDrilldownDates(monthStr) {
       const fromEl = document.getElementById('tx-from-date');
       const toEl = document.getElementById('tx-to-date');
       if (monthStr && /^\d{4}-\d{2}$/.test(monthStr)) {
@@ -4442,23 +4396,54 @@
         const todayLocal = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
         if (fromEl) fromEl.value = monthStr + '-01';
         if (toEl) toEl.value = monthEnd > todayLocal ? todayLocal : monthEnd;
-      } else {
-        if (fromEl) fromEl.value = '';
-        if (toEl) toEl.value = '';
+        return 'selected_month';
       }
+      const selEl = document.getElementById('ie-drilldown-period-select');
+      const curPeriod = (selEl && selEl.value && selEl.value !== 'selected_month') ? selEl.value : 'all';
+      _setPeriodDateInputs(curPeriod);
+      return curPeriod;
+    }
 
-      showTab('dashboard');
+    function drillDownCategoryTransactions(accountName, label, txType, monthStr) {
+      if (!accountName) return;
+      txAccountFilter = accountName;
+      txAccountsFilter = [];
+      txAccountLabel = label || accountName;
+      txTypeFilter = txType || '';
+
+      const periodKey = _applyDrilldownDates(monthStr);
       document.querySelectorAll('#tx-type-pills .pill-btn').forEach(b => {
         if ((b.dataset.type || '') === txTypeFilter) b.classList.add('active');
         else b.classList.remove('active');
       });
 
+      _activateIeDrilldownIfNeeded((label || accountName) + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
+      renderTxActiveFilters();
+      loadTransactions(false);
+    }
+
+    function drillDownOthersTransactions(accountsList, label, txType, monthStr) {
+      const accts = Array.isArray(accountsList) ? accountsList.filter(Boolean) : [];
+      if (!accts.length) return;
+      txAccountFilter = '';
+      txAccountsFilter = accts;
+      txAccountLabel = label || ('Others (' + accts.length + ')');
+      txTypeFilter = txType || '';
+
+      const periodKey = _applyDrilldownDates(monthStr);
+      document.querySelectorAll('#tx-type-pills .pill-btn').forEach(b => {
+        if ((b.dataset.type || '') === txTypeFilter) b.classList.add('active');
+        else b.classList.remove('active');
+      });
+
+      _activateIeDrilldownIfNeeded(txAccountLabel + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
       renderTxActiveFilters();
       loadTransactions(false);
     }
 
     function renderTopCategories(cats) {
       const el = document.getElementById('dash-top-categories');
+      if (!el) return;
       if (!cats.length) { el.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">No expenses in this period.</div>'; return; }
       const maxAmt = Math.max(...cats.map(c => c.amount), 1);
       el.innerHTML = cats.slice(0, 5).map(c => {
@@ -4477,36 +4462,49 @@
       return '<button type="button" class="acct-link-btn" data-acct="' + escHtml(acctId) + '" onclick="' + onClick + '">' + label + '</button>';
     }
 
+    let prevAccountStatementTab = 'dashboard';
+    let prevAccountStatementScrollY = 0;
+
+    function closeBankAccountPanel() {
+      const target = (prevAccountStatementTab && prevAccountStatementTab !== 'account-statement')
+        ? prevAccountStatementTab
+        : 'dashboard';
+      const restoreY = prevAccountStatementScrollY || 0;
+      showTab(target);
+      requestAnimationFrame(() => window.scrollTo({ top: restoreY, behavior: 'auto' }));
+    }
+
     function closeBankAccountDrawer() {
-      const drawer = document.getElementById('acct-quick-drawer');
-      if (drawer) drawer.classList.remove('open');
+      closeBankAccountPanel();
     }
 
     async function openAccountInOverview(accountName) {
-      if (!accountName) return;
-      closeBankAccountDrawer();
-      showTab('accounts');
-      const searchEl = document.getElementById('acct-overview-search');
-      if (searchEl) searchEl.value = '';
-      const typeEl = document.getElementById('acct-overview-type-filter');
-      if (typeEl) typeEl.value = '';
+      return openBankAccount(accountName);
+    }
 
-      if (!accountsOverviewCache.length) {
-        await loadAccountsOverview();
-      } else {
-        renderAccountsOverview();
-      }
+    function _computeStatementClosingBalances(items, accountName, acctInfo) {
+      const isCreditNormal = acctInfo && (acctInfo.root_type === 'Liability' || acctInfo.root_type === 'Equity');
+      let running = acctInfo ? Number(acctInfo.balance || 0) : null;
+      return items.map(tx => {
+        const amt = Number(tx.amount || 0);
+        const isTo = tx.to_account === accountName;
+        const isFrom = tx.from_account === accountName;
+        let debit = 0;
+        let credit = 0;
+        if (isTo) debit = amt;
+        if (isFrom) credit = amt;
 
-      const listEl = document.getElementById('acct-overview-list');
-      if (!listEl) return;
-      listEl.querySelectorAll('.acct-row.is-focused-acct').forEach(r => r.classList.remove('is-focused-acct'));
-      const targetRow = Array.from(listEl.querySelectorAll('.acct-row')).find(r => r.dataset.acct === accountName);
-      if (targetRow) {
-        targetRow.classList.add('is-focused-acct');
-        targetRow.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        const focusTarget = targetRow.querySelector('.acct-link-btn, button');
-        if (focusTarget) focusTarget.focus({ preventScroll: true });
-      }
+        const closing = running;
+        if (running !== null) {
+          const delta = isCreditNormal ? (credit - debit) : (debit - credit);
+          running = Math.round((running - delta) * 100) / 100;
+        }
+        return Object.assign({}, tx, {
+          _stmt_debit: debit,
+          _stmt_credit: credit,
+          _stmt_closing: closing
+        });
+      });
     }
 
     async function openBankAccount(accountName) {
@@ -4514,8 +4512,33 @@
       const modal = document.getElementById('tx-detail-modal');
       if (modal) modal.classList.remove('open');
 
-      const drawer = document.getElementById('acct-quick-drawer');
-      if (!drawer) return openAccountInOverview(accountName);
+      if (!accountsOverviewCache.length) {
+        await loadAccountsOverview();
+      }
+
+      const ovList = document.getElementById('acct-overview-list');
+      if (ovList) {
+        ovList.querySelectorAll('.acct-row.is-focused-acct').forEach(r => r.classList.remove('is-focused-acct'));
+        const targetRow = Array.from(ovList.querySelectorAll('.acct-row')).find(r => r.dataset.acct === accountName);
+        if (targetRow) targetRow.classList.add('is-focused-acct');
+      }
+
+      const activeTabEl = document.querySelector('.tab-content.active');
+      if (activeTabEl && activeTabEl.id !== 'tab-account-statement') {
+        prevAccountStatementScrollY = window.scrollY || window.pageYOffset || 0;
+        const baseTab = activeTabEl.id.replace('tab-', '');
+        if (baseTab === 'reports') {
+          const activeSub = activeTabEl.querySelector('.sub-panel.active');
+          prevAccountStatementTab = activeSub ? activeSub.id.replace('tab-', '') : 'reports';
+        } else {
+          prevAccountStatementTab = baseTab;
+        }
+      }
+
+      const panel = document.getElementById('tab-account-statement');
+      if (!panel) return;
+      showTab('account-statement');
+      window.scrollTo({ top: 0, behavior: 'auto' });
 
       const acctInfo = (accountsOverviewCache || []).find(a => a.name === accountName)
         || (dashAccountsCache || []).find(a => a.name === accountName);
@@ -4531,52 +4554,65 @@
       const filterBtn = document.getElementById('aqd-filter-tx-btn');
       if (filterBtn) {
         filterBtn.onclick = () => {
-          closeBankAccountDrawer();
+          showTab('dashboard');
           drillDownCategoryTransactions(accountName, label, '', '');
         };
-      }
-      const overviewBtn = document.getElementById('aqd-open-overview-btn');
-      if (overviewBtn) {
-        const inAccountsTab = document.getElementById('tab-accounts')?.classList.contains('active');
-        overviewBtn.style.display = inAccountsTab ? 'none' : 'inline-flex';
-        overviewBtn.onclick = () => openAccountInOverview(accountName);
       }
       const adjBtn = document.getElementById('aqd-adjust-btn');
       if (adjBtn) {
         adjBtn.style.display = CAN_WRITE ? 'inline-flex' : 'none';
-        adjBtn.onclick = () => {
-          closeBankAccountDrawer();
-          openAdjustModal(accountName);
-        };
+        adjBtn.onclick = () => openAdjustModal(accountName);
       }
 
       const listEl = document.getElementById('aqd-tx-list');
-      listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Loading transactions...</div>';
-      drawer.classList.add('open');
+      listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Loading statement...</div>';
 
       try {
-        const res = await fetch(apiUrl('get_transactions', { account: accountName, limit: 15, offset: 0 }), { credentials: 'same-origin' });
+        const res = await fetch(apiUrl('get_transactions', { account: accountName, limit: 30, offset: 0 }), { credentials: 'same-origin' });
         const json = await res.json();
-        const items = (json.message && json.message.items) ? json.message.items : [];
-        if (!items.length) {
+        const rawItems = (json.message && json.message.items) ? json.message.items : [];
+        if (!rawItems.length) {
           listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No recent transactions for this account.</div>';
           return;
         }
-        listEl.innerHTML = items.map(tx => {
-          txCacheByVoucher[tx.name] = tx;
-          return '<div class="recent-tx-row clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="closeBankAccountDrawer(); openTxDetailModal(this.dataset.voucher)">' +
-            '<div style="min-width:0;flex:1;">' +
-              '<div style="font-weight:600;font-size:0.84rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
-              '<div style="font-size:0.73rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(fmtDate(tx.posting_date)) + (tx.description ? ' &bull; ' + escHtml(tx.description) : '') + '</div>' +
+        const rows = _computeStatementClosingBalances(rawItems, accountName, acctInfo);
+        rows.forEach(tx => { txCacheByVoucher[tx.name] = tx; });
+
+        const tableHtml = '<div class="acct-stmt-table-wrap"><table class="statement-table">' +
+          '<thead><tr><th>Date</th><th>Particulars</th><th>Type</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Closing Bal</th></tr></thead>' +
+          '<tbody>' + rows.map(tx => {
+            const part = escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) +
+              (tx.description ? '<div style="font-size:0.74rem;color:var(--text-muted);">' + escHtml(tx.description) + '</div>' : '');
+            return '<tr class="clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
+              '<td style="white-space:nowrap;">' + escHtml(fmtDate(tx.posting_date)) + '</td>' +
+              '<td>' + part + '</td>' +
+              '<td>' + txBadgeHtml(tx.type || tx.tx_type) + '</td>' +
+              '<td class="num">' + (tx._stmt_debit > 0 ? fmtInr(tx._stmt_debit) : '-') + '</td>' +
+              '<td class="num">' + (tx._stmt_credit > 0 ? fmtInr(tx._stmt_credit) : '-') + '</td>' +
+              '<td class="num" style="font-weight:700;">' + (tx._stmt_closing !== null ? fmtInr(tx._stmt_closing) : '-') + '</td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+
+        const cardsHtml = '<div class="acct-stmt-mobile-cards">' + rows.map(tx => {
+          return '<div class="tx-card clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
+            '<div style="flex:1 1 200px;min-width:0;">' +
+              '<div style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.2rem;flex-wrap:wrap;">' +
+                txBadgeHtml(tx.type || tx.tx_type) +
+                '<span style="font-size:0.76rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + '</span>' +
+              '</div>' +
+              '<div style="font-weight:600;font-size:0.86rem;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
+              (tx.description ? '<div style="font-size:0.76rem;color:var(--text-muted);margin-top:0.1rem;">' + escHtml(tx.description) + '</div>' : '') +
             '</div>' +
-            '<div style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;">' +
-              txBadgeHtml(tx.type || tx.tx_type) +
-              '<strong class="tx-amt" style="font-size:0.86rem;">' + fmtInr(tx.amount) + '</strong>' +
+            '<div style="text-align:right;flex-shrink:0;">' +
+              '<div style="font-weight:800;font-size:0.95rem;">' + fmtInr(tx.amount) + '</div>' +
+              '<div style="font-size:0.74rem;color:var(--text-muted);">Bal: <strong>' + (tx._stmt_closing !== null ? fmtInr(tx._stmt_closing) : '-') + '</strong></div>' +
             '</div>' +
           '</div>';
-        }).join('');
+        }).join('') + '</div>';
+
+        listEl.innerHTML = tableHtml + cardsHtml;
       } catch (e) {
-        listEl.innerHTML = '<div style="color:var(--danger-text);font-size:0.84rem;">Failed to load transactions.</div>';
+        listEl.innerHTML = '<div style="color:var(--danger-text);font-size:0.84rem;">Failed to load account statement.</div>';
       }
     }
 
@@ -4656,12 +4692,13 @@
       try {
         const tagFilter = document.getElementById('tx-tag-filter') ? document.getElementById('tx-tag-filter').value : '';
         renderTxActiveFilters();
+        const isOthersFilter = !txAccountFilter && txAccountsFilter.length > 0;
         const params = {
           search: search,
           tx_type: txTypeFilter,
           tag: tagFilter,
-          limit: TX_LIMIT,
-          offset: txOffset
+          limit: isOthersFilter ? 200 : TX_LIMIT,
+          offset: isOthersFilter ? 0 : txOffset
         };
         if (txAccountFilter) params.account = txAccountFilter;
         if (fromDate) params.from_date = fromDate;
@@ -4671,13 +4708,19 @@
         const data = json.message;
         if (!data) return;
 
+        let items = data.items || [];
+        if (isOthersFilter) {
+          const acctSet = new Set(txAccountsFilter);
+          items = items.filter(tx => acctSet.has(tx.from_account) || acctSet.has(tx.to_account));
+        }
+
         const listEl = document.getElementById('tx-list');
         if (!append) listEl.innerHTML = '';
 
-        if (!data.items.length && !append) {
+        if (!items.length && !append) {
           listEl.innerHTML = '<div style="background:white;border:1px solid var(--border-color);border-radius:12px;padding:2rem;text-align:center;color:var(--text-muted);">No matching transactions found.</div>';
         } else {
-          const frag = data.items.map(tx => {
+          const frag = items.map(tx => {
             txCacheByVoucher[tx.name] = tx;
             const delBtn = CAN_WRITE
               ? '<button type="button" class="btn btn-danger-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); deleteTransaction(this.dataset.vno)">Cancel</button>'
@@ -4702,9 +4745,15 @@
           listEl.insertAdjacentHTML('beforeend', frag);
         }
 
-        txOffset += data.items.length;
+        const ieCard = document.getElementById('ie-drilldown-tx-card');
+        const ieList = document.getElementById('ie-drilldown-tx-list');
+        if (ieCard && ieList && ieCard.style.display !== 'none') {
+          ieList.innerHTML = listEl.innerHTML;
+        }
+
+        txOffset += isOthersFilter ? data.items.length : items.length;
         const loadMoreBtn = document.getElementById('tx-load-more');
-        loadMoreBtn.style.display = (txOffset < data.total) ? 'inline-flex' : 'none';
+        loadMoreBtn.style.display = (!isOthersFilter && txOffset < data.total) ? 'inline-flex' : 'none';
       } catch (e) {
         console.error('Transactions load error', e);
       }
@@ -5615,22 +5664,28 @@
     }
 
     function renderDashboardBudgets(items) {
-      const el = document.getElementById('dash-budgets');
+      const el = document.getElementById('dash-budget-strip');
       if (!el) return;
-      if (!items.length) {
-        el.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.84rem;color:var(--text-muted);"><span>No budgets set yet.</span><button type="button" class="view-all-link" data-tab="budget" onclick="showTab(this.dataset.tab)">Set a budget &rarr;</button></div>';
+      if (!items || !items.length) {
+        el.innerHTML = '<span style="color:var(--text-muted);">No budgets configured yet.</span><button type="button" class="view-all-link" onclick="showTab(\'budget\')">Set a budget &rarr;</button>';
         return;
       }
-      el.innerHTML = items.map(b => {
-        const pct = Math.min(100, Math.round(b.percent_used || 0));
-        return '<div>' +
-          '<div class="cat-row-top">' +
-            '<span><strong>' + escHtml(b.budget_name) + '</strong> (' + escHtml(b.period_type) + ') <span class="tx-badge status-pill-' + escHtml(b.status) + '">' + b.percent_used + '%</span></span>' +
-            '<span>' + fmtInr(b.spent) + ' / <strong>' + fmtInr(b.limit_amount) + '</strong></span>' +
-          '</div>' +
-          '<div class="cat-track"><div class="cat-fill ' + escHtml(b.status) + '" style="width:' + pct + '%;"></div></div>' +
-        '</div>';
-      }).join('');
+      const over = items.filter(b => b.status === 'over' || (b.percent_used || 0) >= 100);
+      const warn = items.filter(b => b.status === 'warn' || ((b.percent_used || 0) >= 80 && (b.percent_used || 0) < 100));
+      let badgeCls = 'status-pill-ok';
+      let summary = items.length + ' active budget' + (items.length > 1 ? 's' : '') + ' on track';
+      if (over.length) {
+        badgeCls = 'status-pill-over';
+        summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%)';
+      } else if (warn.length) {
+        badgeCls = 'status-pill-warn';
+        summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%)';
+      }
+      el.innerHTML = '<div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">' +
+        '<span class="tx-badge ' + badgeCls + '">Budgets</span>' +
+        '<span style="font-weight:600;">' + summary + '</span>' +
+        '</div>' +
+        '<button type="button" class="view-all-link" onclick="showTab(\'budget\')">Manage Budgets &rarr;</button>';
     }
 
     async function loadAccountsOverview() {
@@ -6275,12 +6330,14 @@
 
     document.addEventListener('DOMContentLoaded', async () => {
       const qs = new URLSearchParams(window.location.search);
-      if (qs.has('account') || qs.has('from_date') || qs.has('to_date')) {
-        showTab('statement');
+      if (qs.has('account')) {
+        openBankAccount(qs.get('account'));
       }
       await loadPreferences();
       await loadTags();
       loadTemplates();
+      initIeFySelector();
+      loadIeFySummary();
       loadDashboard();
       loadRecentTransactions();
       loadAccountsOverview();

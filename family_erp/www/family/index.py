@@ -92,7 +92,9 @@ def get_context(context):
 	context["title"] = f"{company} - Family Portal"
 
 	# Date filters (default to_date to today() so future-dated entries are excluded)
-	from_date = frappe.form_dict.get("from_date") or "2022-04-01"
+	_today_dt = getdate(today())
+	_cur_fy_start = f"{_today_dt.year if _today_dt.month >= 4 else _today_dt.year - 1}-04-01"
+	from_date = frappe.form_dict.get("from_date") or _cur_fy_start
 	explicit_to = frappe.form_dict.get("to_date")
 	to_date = explicit_to or today()
 	as_on_date = frappe.form_dict.get("as_on_date")
@@ -529,6 +531,7 @@ def _populate_income_expenditure(context, company, from_date, to_date, explicit_
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s
 			AND acc.root_type IN ('Income', 'Expense')
 		GROUP BY acc.name, acc.account_name, acc.parent_account, acc.root_type

@@ -269,6 +269,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s
 			AND acc.root_type IN ('Income', 'Expense')
 		GROUP BY acc.root_type
@@ -350,6 +351,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type = 'Expense'
 			AND gle.posting_date BETWEEN %(week_start)s AND %(today)s
 		GROUP BY gle.posting_date
@@ -378,6 +380,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 			INNER JOIN `tabAccount` acc ON gle.account = acc.name
 			WHERE gle.company = %(company)s
 				AND gle.is_cancelled = 0
+				AND gle.voucher_type != 'Period Closing Voucher'
 				AND acc.root_type IN ('Income', 'Expense')
 				AND gle.posting_date BETWEEN %(month_start)s AND %(month_end)s
 			GROUP BY gle.posting_date
@@ -402,6 +405,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type = 'Expense'
 			AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s
 		GROUP BY acc.name, acc.account_name
@@ -437,6 +441,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
 			AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s
 			AND gle.posting_date <= %(today_str)s
@@ -1410,6 +1415,7 @@ def _compute_monthly_trend(company, today_str):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
 			AND gle.posting_date BETWEEN %(trend_start)s AND %(today)s
 		GROUP BY DATE_FORMAT(gle.posting_date, '%%Y-%%m'), acc.root_type
@@ -1495,6 +1501,7 @@ def _compute_monthly_categories(company, today_str, abbr_suffix=""):
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
 			AND gle.posting_date BETWEEN %(trend_start)s AND %(today)s
 		GROUP BY DATE_FORMAT(gle.posting_date, '%%Y-%%m'), acc.root_type, gle.account, acc.account_name
@@ -1570,6 +1577,7 @@ def _compute_budgets(company, month=None):
 			FROM `tabGL Entry`
 			WHERE company = %(company)s
 				AND is_cancelled = 0
+				AND voucher_type != 'Period Closing Voucher'
 				AND account IN %(accounts)s
 				AND posting_date BETWEEN %(s)s AND %(e)s
 			GROUP BY account
