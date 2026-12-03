@@ -2820,7 +2820,7 @@
           {% if can_write %}
           <form id="recurring-rule-form" onsubmit="submitRecurringRuleForm(event)" style="display: none; background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin-bottom: 0.9rem;">
             <input type="hidden" id="rec-edit-name" value="">
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.6rem;">
               <div class="form-field" style="margin:0;">
                 <label for="rec-rule-name">Rule Name *</label>
                 <input type="text" id="rec-rule-name" class="form-control" required placeholder="e.g. Monthly Rent">
@@ -2828,8 +2828,8 @@
               <div class="form-field" style="margin:0;">
                 <label for="rec-tx-type">Type *</label>
                 <select id="rec-tx-type" class="form-control" onchange="syncRecurringFormAccounts()">
-                  <option value="Expense">Expense</option>
-                  <option value="Income">Income</option>
+                  <option value="Expense">Expense (Withdrawal)</option>
+                  <option value="Income">Income (Deposit)</option>
                   <option value="Transfer">Transfer</option>
                   <option value="Family">Family</option>
                 </select>
@@ -2848,12 +2848,28 @@
                 </select>
               </div>
               <div class="form-field" style="margin:0;">
+                <label for="rec-repeat-interval">Repeat Every</label>
+                <input type="number" min="1" step="1" id="rec-repeat-interval" class="form-control" value="1">
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-day-of-month">Day of Month (1-31)</label>
+                <input type="number" min="1" max="31" step="1" id="rec-day-of-month" class="form-control" placeholder="Optional">
+              </div>
+              <div class="form-field" style="margin:0;">
                 <label for="rec-start-date">Start Date *</label>
                 <input type="date" id="rec-start-date" class="form-control" required>
               </div>
               <div class="form-field" style="margin:0;">
                 <label for="rec-end-date">End Date</label>
                 <input type="date" id="rec-end-date" class="form-control">
+              </div>
+              <div class="form-field" id="rec-next-run-wrap" style="margin:0; display:none;">
+                <label for="rec-next-run-date">Next Run Date</label>
+                <input type="date" id="rec-next-run-date" class="form-control">
+              </div>
+              <div class="form-field" style="margin:0;">
+                <label for="rec-max-occurrences">Max Repetitions</label>
+                <input type="number" min="1" step="1" id="rec-max-occurrences" class="form-control" placeholder="Unlimited">
               </div>
               <div class="form-field" style="margin:0;">
                 <label for="rec-from-account">From Account *</label>
@@ -2862,6 +2878,18 @@
               <div class="form-field" style="margin:0;">
                 <label for="rec-to-account">To Account</label>
                 <select id="rec-to-account" class="form-control"></select>
+              </div>
+              <div class="form-field" id="rec-family-co-wrap" style="margin:0; display:none;">
+                <label for="rec-family-company">Family Company</label>
+                <input type="text" id="rec-family-company" class="form-control" placeholder="Counterparty company">
+              </div>
+              <div class="form-field" id="rec-family-tx-wrap" style="margin:0; display:none;">
+                <label for="rec-family-tx-type">Family Tx Type</label>
+                <select id="rec-family-tx-type" class="form-control">
+                  <option value="Expense Paid on Behalf">Expense Paid on Behalf</option>
+                  <option value="Settlement Received">Settlement Received</option>
+                  <option value="Advance Given">Advance Given</option>
+                </select>
               </div>
             </div>
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.6rem; margin-top: 0.6rem;">
@@ -2880,7 +2908,8 @@
             </div>
           </form>
           {% endif %}
-          <div class="acct-list" id="recurring-rules-list" style="max-height: 460px;">
+          <div id="rec-preview-box" style="display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px; padding: 0.75rem 0.9rem; margin-bottom: 0.85rem; font-size: 0.82rem;"></div>
+          <div class="acct-list" id="recurring-rules-list" style="max-height: 520px;">
             <div style="color: var(--text-muted); font-size: 0.85rem;">Open Recurring Rules to load...</div>
           </div>
         </div>
@@ -3451,15 +3480,18 @@
       }
     }
 
-    function toggleRecurringForm(forceState) {
+    function toggleRecurringForm(forceState, isEdit) {
       const form = document.getElementById('recurring-rule-form');
       if (!form) return;
       const show = (typeof forceState === 'boolean') ? forceState : (form.style.display === 'none');
       form.style.display = show ? 'block' : 'none';
-      if (show && !document.getElementById('rec-edit-name').value) {
+      const nextWrap = document.getElementById('rec-next-run-wrap');
+      if (nextWrap) nextWrap.style.display = (show && isEdit) ? 'block' : 'none';
+      if (show && !isEdit) {
+        document.getElementById('rec-edit-name').value = '';
         form.reset();
-        const todayIso = new Date().toISOString().slice(0, 10);
-        document.getElementById('rec-start-date').value = todayIso;
+        document.getElementById('rec-repeat-interval').value = '1';
+        document.getElementById('rec-start-date').value = new Date().toISOString().slice(0, 10);
         syncRecurringFormAccounts();
       }
       if (!show) {
@@ -3470,6 +3502,12 @@
     function syncRecurringFormAccounts() {
       const fromSel = document.getElementById('rec-from-account');
       const toSel = document.getElementById('rec-to-account');
+      const txTypeEl = document.getElementById('rec-tx-type');
+      const isFam = txTypeEl && txTypeEl.value === 'Family';
+      const famCoWrap = document.getElementById('rec-family-co-wrap');
+      const famTxWrap = document.getElementById('rec-family-tx-wrap');
+      if (famCoWrap) famCoWrap.style.display = isFam ? 'block' : 'none';
+      if (famTxWrap) famTxWrap.style.display = isFam ? 'block' : 'none';
       if (!fromSel || !toSel) return;
       _fillAllCompanyAccountOptions(fromSel, fromSel.value || '');
       _fillAllCompanyAccountOptions(toSel, toSel.value || '');
@@ -3500,20 +3538,67 @@
         const statusBadge = r.is_active
           ? '<span class="tx-badge status-pill-ok">Active</span>'
           : '<span class="tx-badge">Paused</span>';
-        const toggleBtn = CAN_WRITE
-          ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;" data-name="' + escHtml(r.name) + '" onclick="toggleRecurringRuleStatus(this.dataset.name)">' + (r.is_active ? 'Pause' : 'Resume') + '</button>'
-          : '';
-        return '<div class="acct-row" style="flex-wrap:wrap;">' +
-          '<div style="flex:1 1 220px;">' +
+        const intervalStr = (r.repeat_interval && r.repeat_interval > 1)
+          ? ('Every ' + r.repeat_interval + ' ' + r.frequency)
+          : r.frequency;
+        const domStr = r.day_of_month ? (' (Day ' + r.day_of_month + ')') : '';
+        const repStr = r.max_occurrences
+          ? (r.repetitions_done + '/' + r.max_occurrences + ' runs')
+          : (r.repetitions_done ? (r.repetitions_done + ' runs') : '');
+        const metaParts = [
+          intervalStr + domStr,
+          'Next: ' + (r.next_run_date ? fmtDate(r.next_run_date) : '-'),
+          r.last_run_date ? ('Last: ' + fmtDate(r.last_run_date)) : '',
+          repStr
+        ].filter(Boolean);
+
+        const actions = [
+          '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="previewRecurringRule(this.dataset.name)">Dry Run</button>'
+        ];
+        if (CAN_WRITE) {
+          actions.push('<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="runRecurringRuleNow(this.dataset.name)">Run Now</button>');
+          actions.push('<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="skipRecurringRule(this.dataset.name)">Skip</button>');
+          actions.push('<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="editRecurringRule(this.dataset.name)">Edit</button>');
+          actions.push('<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="toggleRecurringRuleStatus(this.dataset.name)">' + (r.is_active ? 'Pause' : 'Resume') + '</button>');
+          actions.push('<button type="button" class="btn btn-danger-outline" style="padding:0.2rem 0.5rem;font-size:0.73rem;" data-name="' + escHtml(r.name) + '" onclick="deleteRecurringRule(this.dataset.name)">Delete</button>');
+        }
+
+        return '<div class="acct-row" style="flex-wrap:wrap; gap:0.5rem;">' +
+          '<div style="flex:1 1 240px; min-width:0;">' +
             '<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>' + escHtml(r.rule_name) + '</strong> ' + txBadgeHtml(r.tx_type) + ' ' + statusBadge + '</div>' +
-            '<div style="font-size:0.74rem;color:var(--text-muted);">' + escHtml(r.frequency) + ' &bull; Next: ' + escHtml(r.next_run_date ? fmtDate(r.next_run_date) : '-') + (r.last_run_date ? ' &bull; Last: ' + escHtml(fmtDate(r.last_run_date)) : '') + '</div>' +
+            '<div style="font-size:0.74rem;color:var(--text-muted);margin-top:0.15rem;">' + escHtml(r.from_account) + ' &rarr; ' + escHtml(r.to_account || r.family_company || '-') + '</div>' +
+            '<div style="font-size:0.73rem;color:var(--text-muted);margin-top:0.1rem;">' + metaParts.map(escHtml).join(' &bull; ') + '</div>' +
           '</div>' +
-          '<div style="display:flex;align-items:center;gap:0.45rem;">' +
-            '<strong>' + fmtInr(r.amount) + '</strong>' +
-            toggleBtn +
+          '<div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">' +
+            '<strong style="margin-right:0.25rem;">' + fmtInr(r.amount) + '</strong>' +
+            actions.join('') +
           '</div>' +
         '</div>';
       }).join('');
+    }
+
+    function editRecurringRule(name) {
+      const r = recurringRulesCache.find(x => x.name === name);
+      if (!r) return;
+      toggleRecurringForm(true, true);
+      document.getElementById('rec-edit-name').value = r.name;
+      document.getElementById('rec-rule-name').value = r.rule_name || '';
+      document.getElementById('rec-tx-type').value = r.tx_type || 'Expense';
+      syncRecurringFormAccounts();
+      document.getElementById('rec-amount').value = r.amount || '';
+      document.getElementById('rec-frequency').value = r.frequency || 'Monthly';
+      document.getElementById('rec-repeat-interval').value = r.repeat_interval || 1;
+      document.getElementById('rec-day-of-month').value = r.day_of_month || '';
+      document.getElementById('rec-max-occurrences').value = r.max_occurrences || '';
+      document.getElementById('rec-start-date').value = r.start_date || '';
+      document.getElementById('rec-end-date').value = r.end_date || '';
+      document.getElementById('rec-next-run-date').value = r.next_run_date || '';
+      document.getElementById('rec-from-account').value = r.from_account || '';
+      document.getElementById('rec-to-account').value = r.to_account || '';
+      document.getElementById('rec-family-company').value = r.family_company || '';
+      document.getElementById('rec-family-tx-type').value = r.family_tx_type || 'Expense Paid on Behalf';
+      document.getElementById('rec-description').value = r.description || '';
+      document.getElementById('rec-tags').value = Array.isArray(r.tags) ? r.tags.join(', ') : (r.tags || '');
     }
 
     async function submitRecurringRuleForm(ev) {
@@ -3521,20 +3606,35 @@
       const btn = document.getElementById('rec-save-btn');
       if (btn) btn.disabled = true;
       try {
+        const editName = document.getElementById('rec-edit-name').value.trim();
+        const txType = document.getElementById('rec-tx-type').value;
         const payload = {
           rule_name: document.getElementById('rec-rule-name').value.trim(),
-          tx_type: document.getElementById('rec-tx-type').value,
+          tx_type: txType,
           amount: parseFloat(document.getElementById('rec-amount').value),
           frequency: document.getElementById('rec-frequency').value,
+          repeat_interval: parseInt(document.getElementById('rec-repeat-interval').value || '1', 10),
+          day_of_month: document.getElementById('rec-day-of-month').value ? parseInt(document.getElementById('rec-day-of-month').value, 10) : null,
+          max_occurrences: document.getElementById('rec-max-occurrences').value ? parseInt(document.getElementById('rec-max-occurrences').value, 10) : null,
           start_date: document.getElementById('rec-start-date').value,
           end_date: document.getElementById('rec-end-date').value || null,
           from_account: document.getElementById('rec-from-account').value,
           to_account: document.getElementById('rec-to-account').value || null,
+          family_company: txType === 'Family' ? (document.getElementById('rec-family-company').value.trim() || null) : null,
+          family_tx_type: txType === 'Family' ? document.getElementById('rec-family-tx-type').value : null,
           description: document.getElementById('rec-description').value.trim(),
           tags: document.getElementById('rec-tags').value.trim(),
           company: PORTAL_COMPANY
         };
-        const res = await fetch('/api/method/family_erp.api.portal.create_recurring_rule', {
+        if (editName) {
+          payload.name = editName;
+          const nextRun = document.getElementById('rec-next-run-date').value;
+          if (nextRun) payload.next_run_date = nextRun;
+        }
+        const endpoint = editName
+          ? '/api/method/family_erp.api.portal.update_recurring_rule'
+          : '/api/method/family_erp.api.portal.create_recurring_rule';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -3542,13 +3642,74 @@
         });
         const json = await res.json();
         if (!res.ok) throw new Error(json._server_messages || json.exception || 'Failed to save rule');
-        showToast('Recurring rule saved', 'success');
+        showToast(editName ? 'Recurring rule updated' : 'Recurring rule created', 'success');
         toggleRecurringForm(false);
         await loadRecurringRules();
       } catch (e) {
         showToast(e.message || 'Error saving recurring rule', 'error');
       } finally {
         if (btn) btn.disabled = false;
+      }
+    }
+
+    async function previewRecurringRule(name) {
+      const box = document.getElementById('rec-preview-box');
+      if (!box) return;
+      box.style.display = 'block';
+      box.innerHTML = 'Running dry-run preview...';
+      try {
+        const res = await fetch(apiUrl('preview_recurring_rule', { name: name, count: 5 }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const d = json.message;
+        if (!d) throw new Error('No preview data');
+        const dateChips = (d.upcoming_dates || []).length
+          ? d.upcoming_dates.map(dt => '<span class="tag-pill" style="margin-right:0.3rem;">' + escHtml(fmtDate(dt)) + '</span>').join('')
+          : '<span style="color:var(--text-muted);">No upcoming dates (completed or past end date)</span>';
+        box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.35rem;">' +
+          '<strong>Dry Run: ' + escHtml(d.rule_name) + ' (' + escHtml(d.target_doctype) + ')</strong>' +
+          '<button type="button" class="btn btn-outline" style="padding:0.15rem 0.45rem;font-size:0.72rem;" onclick="document.getElementById(\'rec-preview-box\').style.display=\'none\'">Close</button>' +
+        '</div>' +
+        '<div style="margin-bottom:0.3rem;">' + escHtml(d.from_account) + ' &rarr; ' + escHtml(d.to_account || d.family_company || '-') + ' &bull; <strong>' + fmtInr(d.amount) + '</strong></div>' +
+        '<div>Next dates: ' + dateChips + '</div>';
+      } catch (e) {
+        box.innerHTML = '<span style="color:var(--danger-text);">Dry-run failed.</span>';
+      }
+    }
+
+    async function runRecurringRuleNow(name) {
+      if (!confirm('Execute this recurring rule now and post its transaction for today?')) return;
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.run_recurring_rule_now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ name: name, company: PORTAL_COMPANY })
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json._server_messages || 'Failed to run rule');
+        const info = json.message || {};
+        showToast('Posted ' + (info.created_doctype || 'Transaction') + ': ' + (info.created_name || ''), 'success');
+        await loadRecurringRules();
+        loadTransactions(false);
+        loadDashboard();
+      } catch (e) {
+        showToast(e.message || 'Error running rule', 'error');
+      }
+    }
+
+    async function skipRecurringRule(name) {
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.skip_recurring_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ name: name, company: PORTAL_COMPANY })
+        });
+        if (!res.ok) throw new Error('Failed to skip next date');
+        showToast('Skipped to next scheduled date', 'success');
+        await loadRecurringRules();
+      } catch (e) {
+        showToast(e.message || 'Error skipping rule', 'error');
       }
     }
 
@@ -3564,6 +3725,23 @@
         await loadRecurringRules();
       } catch (e) {
         showToast(e.message || 'Error toggling rule', 'error');
+      }
+    }
+
+    async function deleteRecurringRule(name) {
+      if (!confirm('Delete this recurring rule? Previously posted transactions will remain untouched.')) return;
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.delete_recurring_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ name: name, company: PORTAL_COMPANY })
+        });
+        if (!res.ok) throw new Error('Failed to delete rule');
+        showToast('Recurring rule deleted', 'success');
+        await loadRecurringRules();
+      } catch (e) {
+        showToast(e.message || 'Error deleting rule', 'error');
       }
     }
 

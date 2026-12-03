@@ -23,7 +23,11 @@
   "next_run_date",
   "last_run_date",
   "last_created_doctype",
-  "last_created_docname"
+  "last_created_docname",
+  "repeat_interval",
+  "day_of_month",
+  "max_occurrences",
+  "repetitions_done"
  ],
  "fields": [
   {
@@ -147,6 +151,29 @@
    "fieldname": "last_created_docname",
    "fieldtype": "Data",
    "label": "Last Created Document",
+   "read_only": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "repeat_interval",
+   "fieldtype": "Int",
+   "label": "Repeat Every (Interval)"
+  },
+  {
+   "fieldname": "day_of_month",
+   "fieldtype": "Int",
+   "label": "Day of Month (1-31)"
+  },
+  {
+   "fieldname": "max_occurrences",
+   "fieldtype": "Int",
+   "label": "Max Repetitions"
+  },
+  {
+   "default": "0",
+   "fieldname": "repetitions_done",
+   "fieldtype": "Int",
+   "label": "Repetitions Done",
    "read_only": 1
   }
  ],

@@ -4,13 +4,20 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 
 class FamilyRecurringRule(Document):
 	def validate(self):
 		if flt(self.amount) <= 0:
 			frappe.throw(_("Amount must be greater than zero."))
+
+		self.repeat_interval = max(cint(self.repeat_interval or 1), 1)
+		if self.day_of_month is not None and cint(self.day_of_month) != 0:
+			if cint(self.day_of_month) < 1 or cint(self.day_of_month) > 31:
+				frappe.throw(_("Day of Month must be between 1 and 31."))
+		if self.max_occurrences is not None and cint(self.max_occurrences) < 0:
+			frappe.throw(_("Max Repetitions cannot be negative."))
 
 		if not self.next_run_date:
 			self.next_run_date = self.start_date
@@ -21,7 +28,7 @@ class FamilyRecurringRule(Document):
 		from_company = frappe.db.get_value("Account", self.from_account, "company")
 		if from_company != self.company:
 			frappe.throw(
-				_("From Account \x27{0}\x27 does not belong to Company \x27{1}\x27.").format(
+				_("From Account '{0}' does not belong to Company '{1}'.").format(
 					self.from_account, self.company
 				)
 			)
@@ -35,7 +42,7 @@ class FamilyRecurringRule(Document):
 				to_company = frappe.db.get_value("Account", self.to_account, "company")
 				if to_company != self.family_company:
 					frappe.throw(
-						_("To Account \x27{0}\x27 does not belong to Family Company \x27{1}\x27.").format(
+						_("To Account '{0}' does not belong to Family Company '{1}'.").format(
 							self.to_account, self.family_company
 						)
 					)
@@ -47,7 +54,7 @@ class FamilyRecurringRule(Document):
 			to_company = frappe.db.get_value("Account", self.to_account, "company")
 			if to_company != self.company:
 				frappe.throw(
-					_("To Account \x27{0}\x27 does not belong to Company \x27{1}\x27.").format(
+					_("To Account '{0}' does not belong to Company '{1}'.").format(
 						self.to_account, self.company
 					)
 				)

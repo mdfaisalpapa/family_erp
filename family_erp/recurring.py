@@ -1,21 +1,32 @@
 # Copyright (c) 2026, Mohammed Faisal and contributors
 # For license information, please see license.txt
 
+import calendar
+import datetime
 import frappe
 from frappe.desk.doctype.tag.tag import DocTags
-from frappe.utils import add_days, add_months, add_years, flt, getdate, today
+from frappe.utils import add_days, add_months, add_years, cint, flt, getdate, today
 
 
-def advance_run_date(current_date, frequency):
+def _clamp_day(dt, day_of_month):
+	if not day_of_month or cint(day_of_month) <= 0:
+		return dt
+	d = getdate(dt)
+	max_day = calendar.monthrange(d.year, d.month)[1]
+	return datetime.date(d.year, d.month, min(cint(day_of_month), max_day))
+
+
+def advance_run_date(current_date, frequency, interval=1, day_of_month=None):
 	d = getdate(current_date)
+	step = max(cint(interval or 1), 1)
 	if frequency == "Daily":
-		return add_days(d, 1)
+		return add_days(d, step)
 	if frequency == "Weekly":
-		return add_days(d, 7)
+		return add_days(d, 7 * step)
 	if frequency == "Monthly":
-		return add_months(d, 1)
+		return _clamp_day(add_months(d, step), day_of_month)
 	if frequency == "Yearly":
-		return add_years(d, 1)
+		return _clamp_day(add_years(d, step), day_of_month)
 	frappe.throw(f"Unsupported recurring frequency: {frequency}")
 
 
@@ -25,6 +36,54 @@ def _apply_tags(je_name, tags_raw):
 	tagger = DocTags("Journal Entry")
 	for tag in [t.strip() for t in tags_raw.split(",") if t.strip()]:
 		tagger.add(je_name, tag)
+
+
+def _should_deactivate(rule, next_date):
+	if rule.end_date and getdate(next_date) > getdate(rule.end_date):
+		return True
+	if cint(rule.max_occurrences) > 0 and cint(rule.repetitions_done) >= cint(rule.max_occurrences):
+		return True
+	return False
+
+
+def preview_rule_schedule(rule, count=5):
+	"""Dry-run simulator: computes upcoming dates and target transaction info without posting."""
+	count = min(max(cint(count) or 5, 1), 12)
+	dates = []
+	cur = getdate(rule.next_run_date or rule.start_date or today())
+	done = cint(rule.repetitions_done)
+	max_occ = cint(rule.max_occurrences)
+	interval = max(cint(rule.repeat_interval or 1), 1)
+	dom = cint(rule.day_of_month) or None
+
+	for _ in range(count):
+		if rule.end_date and cur > getdate(rule.end_date):
+			break
+		if max_occ > 0 and done >= max_occ:
+			break
+		dates.append(str(cur))
+		done += 1
+		cur = advance_run_date(cur, rule.frequency, interval=interval, day_of_month=dom)
+
+	target_doctype = "Journal Entry"
+	if rule.tx_type == "Family":
+		target_doctype = "Family Transaction"
+	elif rule.tx_type == "Expense" and rule.to_account:
+		if frappe.db.get_value("Account", rule.to_account, "root_type") == "Expense":
+			target_doctype = "Quick Expense"
+
+	return {
+		"rule": rule.name,
+		"rule_name": rule.rule_name,
+		"target_doctype": target_doctype,
+		"tx_type": rule.tx_type,
+		"amount": flt(rule.amount),
+		"from_account": rule.from_account,
+		"to_account": rule.to_account or "",
+		"family_company": rule.family_company or "",
+		"upcoming_dates": dates,
+		"remaining_repetitions": (max_occ - cint(rule.repetitions_done)) if max_occ > 0 else None,
+	}
 
 
 def execute_recurring_rule(rule, posting_date=None):
@@ -105,7 +164,7 @@ def run_daily_recurring_transactions(target_date=None):
 
 	for name in due_rules:
 		rule = frappe.get_doc("Family Recurring Rule", name)
-		if rule.end_date and getdate(rule.next_run_date) > getdate(rule.end_date):
+		if _should_deactivate(rule, rule.next_run_date):
 			rule.is_active = 0
 			rule.save(ignore_permissions=True)
 			frappe.db.commit()
@@ -113,12 +172,18 @@ def run_daily_recurring_transactions(target_date=None):
 
 		try:
 			created_doctype, created_name = execute_recurring_rule(rule, posting_date=rule.next_run_date)
-			next_date = advance_run_date(rule.next_run_date, rule.frequency)
+			next_date = advance_run_date(
+				rule.next_run_date,
+				rule.frequency,
+				interval=rule.repeat_interval,
+				day_of_month=rule.day_of_month,
+			)
 			rule.last_run_date = rule.next_run_date
 			rule.next_run_date = next_date
 			rule.last_created_doctype = created_doctype
 			rule.last_created_docname = created_name
-			if rule.end_date and getdate(next_date) > getdate(rule.end_date):
+			rule.repetitions_done = cint(rule.repetitions_done) + 1
+			if _should_deactivate(rule, next_date):
 				rule.is_active = 0
 			rule.save(ignore_permissions=True)
 			frappe.db.commit()

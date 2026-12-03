@@ -2093,6 +2093,10 @@ RECURRING_RULE_FIELDS = [
 	"description",
 	"tags",
 	"frequency",
+	"repeat_interval",
+	"day_of_month",
+	"max_occurrences",
+	"repetitions_done",
 	"start_date",
 	"end_date",
 	"next_run_date",
@@ -2112,6 +2116,10 @@ RECURRING_EDITABLE_FIELDS = {
 	"description",
 	"tags",
 	"frequency",
+	"repeat_interval",
+	"day_of_month",
+	"max_occurrences",
+	"start_date",
 	"end_date",
 	"next_run_date",
 	"is_active",
@@ -2133,6 +2141,10 @@ def _serialize_recurring_rule(row):
 		"description": row.get("description") or "",
 		"tags": _parse_csv_list(row.get("tags")),
 		"frequency": row.get("frequency") or "Monthly",
+		"repeat_interval": max(cint(row.get("repeat_interval") or 1), 1),
+		"day_of_month": cint(row.get("day_of_month")) or None,
+		"max_occurrences": cint(row.get("max_occurrences")) or None,
+		"repetitions_done": cint(row.get("repetitions_done")),
 		"start_date": str(row.get("start_date")) if row.get("start_date") else "",
 		"end_date": str(row.get("end_date")) if row.get("end_date") else "",
 		"next_run_date": str(row.get("next_run_date")) if row.get("next_run_date") else "",
@@ -2199,6 +2211,9 @@ def create_recurring_rule(
 	description=None,
 	tags=None,
 	end_date=None,
+	repeat_interval=1,
+	day_of_month=None,
+	max_occurrences=None,
 	is_active=1,
 ):
 	"""Creates a Family Recurring Rule strictly scoped to the user's locked Company."""
@@ -2235,6 +2250,10 @@ def create_recurring_rule(
 	doc.description = (description or "").strip()
 	doc.tags = ", ".join(_parse_csv_list(tags))
 	doc.frequency = frequency
+	doc.repeat_interval = max(cint(repeat_interval or 1), 1)
+	doc.day_of_month = cint(day_of_month) or None
+	doc.max_occurrences = cint(max_occurrences) or None
+	doc.repetitions_done = 0
 	doc.start_date = start_str
 	doc.end_date = end_str
 	doc.next_run_date = start_str
@@ -2277,11 +2296,15 @@ def update_recurring_rule(name, **kwargs):
 			val = flt(val)
 		elif key == "is_active":
 			val = cint(val)
+		elif key == "repeat_interval":
+			val = max(cint(val or 1), 1)
+		elif key in ("day_of_month", "max_occurrences"):
+			val = cint(val) or None
 		elif key == "tags":
 			val = ", ".join(_parse_csv_list(val))
 		elif key == "description":
 			val = (val or "").strip()
-		elif key in ("end_date", "next_run_date"):
+		elif key in ("start_date", "end_date", "next_run_date"):
 			val = str(getdate(val)) if val else None
 		elif key in ("to_account", "family_company", "family_tx_type"):
 			val = val or None
@@ -2323,3 +2346,85 @@ def toggle_recurring_rule(name, is_active=None):
 	frappe.db.commit()
 
 	return _serialize_recurring_rule(doc.as_dict())
+
+
+def _get_company_recurring_rule(name, require_write=False):
+	company, can_write = _resolve_portal_company()
+	if require_write and not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if not name or not frappe.db.exists("Family Recurring Rule", name):
+		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
+	doc = frappe.get_doc("Family Recurring Rule", name)
+	if doc.company != company:
+		frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+	return doc
+
+
+@frappe.whitelist()
+def preview_recurring_rule(name, count=5):
+	"""Dry-run preview of upcoming schedule dates and target transaction for a Family Recurring Rule."""
+	from family_erp.recurring import preview_rule_schedule
+
+	doc = _get_company_recurring_rule(name, require_write=False)
+	return preview_rule_schedule(doc, count=count)
+
+
+@frappe.whitelist(methods=["POST"])
+def run_recurring_rule_now(name):
+	"""Executes a Family Recurring Rule immediately for today and updates run tracking."""
+	from family_erp.recurring import _should_deactivate, advance_run_date, execute_recurring_rule
+
+	doc = _get_company_recurring_rule(name, require_write=True)
+	run_dt = today()
+	created_doctype, created_name = execute_recurring_rule(doc, posting_date=run_dt)
+	doc.last_run_date = run_dt
+	doc.last_created_doctype = created_doctype
+	doc.last_created_docname = created_name
+	doc.repetitions_done = cint(doc.repetitions_done) + 1
+	if not doc.next_run_date or getdate(doc.next_run_date) <= getdate(run_dt):
+		doc.next_run_date = advance_run_date(
+			doc.next_run_date or run_dt,
+			doc.frequency,
+			interval=doc.repeat_interval,
+			day_of_month=doc.day_of_month,
+		)
+	if _should_deactivate(doc, doc.next_run_date):
+		doc.is_active = 0
+	doc.flags.ignore_permissions = True
+	doc.save()
+	frappe.db.commit()
+	return {
+		"rule": _serialize_recurring_rule(doc.as_dict()),
+		"created_doctype": created_doctype,
+		"created_name": created_name,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def skip_recurring_rule(name):
+	"""Skips the current next_run_date and advances to the following scheduled date without posting."""
+	from family_erp.recurring import _should_deactivate, advance_run_date
+
+	doc = _get_company_recurring_rule(name, require_write=True)
+	next_date = advance_run_date(
+		doc.next_run_date or doc.start_date or today(),
+		doc.frequency,
+		interval=doc.repeat_interval,
+		day_of_month=doc.day_of_month,
+	)
+	doc.next_run_date = next_date
+	if _should_deactivate(doc, next_date):
+		doc.is_active = 0
+	doc.flags.ignore_permissions = True
+	doc.save()
+	frappe.db.commit()
+	return _serialize_recurring_rule(doc.as_dict())
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_recurring_rule(name):
+	"""Deletes a Family Recurring Rule belonging to the user's locked Company."""
+	doc = _get_company_recurring_rule(name, require_write=True)
+	frappe.delete_doc("Family Recurring Rule", doc.name, ignore_permissions=True)
+	frappe.db.commit()
+	return {"status": "deleted", "name": name}
