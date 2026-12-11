@@ -555,6 +555,8 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 			family_legs_found = []
 			for leg in legs:
 				leg_amount = flt(leg.get("amount", 0))
+				if round(leg_amount, 2) == 0:
+					continue
 				target_acc = get_target_account_for_firefly_leg(
 					leg, cat, primary_company
 				)
@@ -602,7 +604,7 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 						}
 					)
 
-			if not dry_run:
+			if not dry_run and je_accounts:
 				je = frappe.new_doc("Journal Entry")
 				je.voucher_type = voucher_type
 				if is_opening:
@@ -900,6 +902,167 @@ def sync_missing_mirrors(json_path=None):
 	if synced_count > 0:
 		frappe.db.commit()
 	print(f"Total missing mirrors synced: {synced_count}")
+
+
+def audit_net_worth(json_path=None, as_of_date="2027-12-31"):
+	"""Read-only comparison of Firefly III exported net worth vs. ERPNext primary company."""
+	from erpnext.accounts.utils import get_balance_on
+
+	json_file = json_path or DEFAULT_JSON_PATH
+	if not os.path.exists(json_file):
+		frappe.throw(f"Firefly export JSON not found at: {json_file}")
+
+	with open(json_file, "r") as f:
+		data = json.load(f)
+
+	settings = frappe.get_single("Family Accounting Settings")
+	primary_company = settings.primary_company or "Faisal Household"
+
+	included_types = (
+		"Asset account",
+		"Cash account",
+		"Liability credit account",
+		"Debt",
+		"Mortgage",
+	)
+	ff_included_sum = 0.0
+	ff_excluded_by_type = {}
+	for acc in data.get("accounts", []):
+		acc_type = acc.get("account_type", "")
+		bal = flt(acc.get("net_balance", 0))
+		if acc_type in included_types:
+			ff_included_sum += bal
+		else:
+			ff_excluded_by_type[acc_type] = ff_excluded_by_type.get(acc_type, 0.0) + bal
+
+	erp_accounts = frappe.get_all(
+		"Account",
+		filters={"company": primary_company, "is_group": 0},
+		fields=["name", "root_type", "account_type"],
+	)
+	erp_by_root = {}
+	checked_erp_accounts = set()
+	for acc in data.get("accounts", []):
+		acc_type = acc.get("account_type", "")
+		if acc_type in included_types:
+			target = get_target_account_for_firefly_leg(
+				{"account_name": acc["name"], "account_type": acc_type, "amount": 0},
+				"",
+				primary_company,
+			)
+			checked_erp_accounts.add(target)
+
+	unchecked_non_zero = []
+	for row in erp_accounts:
+		bal = flt(get_balance_on(row.name, date=as_of_date, company=primary_company))
+		rt = row.root_type or "Unknown"
+		erp_by_root[rt] = erp_by_root.get(rt, 0.0) + bal
+		if row.name not in checked_erp_accounts and abs(bal) >= 0.01:
+			unchecked_non_zero.append((row.root_type, row.account_type, row.name, round(bal, 2)))
+
+	erp_assets = erp_by_root.get("Asset", 0.0)
+	erp_liabilities = erp_by_root.get("Liability", 0.0)
+	erp_equity = erp_by_root.get("Equity", 0.0)
+	print(f"Firefly included sum: {ff_included_sum:.2f}")
+	print(f"Firefly excluded by type: {ff_excluded_by_type}")
+	print(f"ERPNext as of {as_of_date} by root_type: {erp_by_root}")
+	print(f"ERPNext Net Worth (Asset + Liability, signed): {erp_assets + erp_liabilities:.2f} | Equity: {erp_equity:.2f}")
+	print(f"Unchecked non-zero ERPNext accounts ({len(unchecked_non_zero)}):")
+	for item in unchecked_non_zero:
+		print(" ", item)
+
+
+def audit_net_worth_today(json_path=None):
+	return audit_net_worth(json_path=json_path, as_of_date="2026-12-11")
+
+
+def list_future_gl_entries(cutoff_date="2026-12-11"):
+	"""List non-cancelled GL entries for Faisal Household with posting_date after cutoff_date."""
+	rows = frappe.db.sql(
+		"SELECT posting_date, voucher_type, voucher_no, account, debit, credit, (debit - credit) AS net FROM `tabGL Entry` WHERE company = %s AND is_cancelled = 0 AND posting_date > %s ORDER BY posting_date, voucher_no, account",
+		("Faisal Household", cutoff_date),
+		as_dict=True,
+	)
+	print(f"Future GL entries after {cutoff_date} for Faisal Household ({len(rows)}):")
+	for r in rows:
+		print(f"  {r.posting_date} | {r.voucher_type} {r.voucher_no} | {r.account} | net={flt(r.net):.2f}")
+
+
+def probe_cash_accounts(json_path=None):
+	"""Inspect ERPNext GL entries and Firefly export entries for Cash account / Cash In Hand."""
+	json_file = json_path or DEFAULT_JSON_PATH
+	with open(json_file, "r") as f:
+		data = json.load(f)
+
+	print("=== Firefly accounts matching Cash ===")
+	for acc in data.get("accounts", []):
+		name = acc.get("name", "")
+		atype = acc.get("account_type", "")
+		if "cash" in name.lower() or "cash" in atype.lower():
+			print(f"  id={acc.get('id')} | name={name!r} | type={atype} | net_balance={acc.get('net_balance')}")
+
+	print("=== Firefly journals touching Cash account ===")
+	for j in data.get("journals", []):
+		for leg in j.get("legs", []):
+			if "cash" in (leg.get("account_name") or "").lower():
+				print(f"  jid={j.get('id')} | date={j.get('date')} | type={j.get('type')} | desc={j.get('description')!r} | leg_acc={leg.get('account_name')!r} | leg_type={leg.get('account_type')} | amt={leg.get('amount')}")
+
+	print("=== ERPNext GL entries on Cash accounts for Faisal Household ===")
+	rows = frappe.db.sql(
+		"SELECT g.posting_date, g.voucher_type, g.voucher_no, g.account, g.debit, g.credit, (g.debit - g.credit) AS net, g.against, g.remarks FROM `tabGL Entry` g JOIN `tabAccount` a ON a.name = g.account WHERE g.company = %s AND g.is_cancelled = 0 AND (a.account_type = 'Cash' OR g.account LIKE %s) ORDER BY g.posting_date, g.voucher_no",
+		("Faisal Household", "%Cash%"),
+		as_dict=True,
+	)
+	for r in rows:
+		print(f"  {r.posting_date} | {r.account} | {r.voucher_type} {r.voucher_no} | dr={flt(r.debit):.2f} cr={flt(r.credit):.2f} net={flt(r.net):.2f} | against={r.against!r} | remarks={str(r.remarks)[:80]!r}")
+
+
+def probe_cash_account_fh(json_path=None):
+	"""Inspect GL entries on Cash account - FH and Firefly account id=10 (Cash account)."""
+	json_file = json_path or DEFAULT_JSON_PATH
+	with open(json_file, "r") as f:
+		data = json.load(f)
+
+	for acc in data.get("accounts", []):
+		if acc.get("id") == 10 or acc.get("name") == "Cash account":
+			print("Firefly Cash account:", acc)
+
+	for j in data.get("journals", []):
+		for leg in j.get("legs", []):
+			if leg.get("account_name") == "Cash account":
+				print(f"  FF jid={j.get('id')} date={j.get('date')} type={j.get('type')} desc={j.get('description')!r} amt={leg.get('amount')}")
+
+	rows = frappe.db.sql(
+		"SELECT posting_date, voucher_type, voucher_no, debit, credit, (debit - credit) AS net, against, remarks FROM `tabGL Entry` WHERE company = %s AND is_cancelled = 0 AND account = %s ORDER BY posting_date, voucher_no",
+		("Faisal Household", "Cash account - FH"),
+		as_dict=True,
+	)
+	total = 0.0
+	for r in rows:
+		net = flt(r.net)
+		total += net
+		print(f"  ERP {r.posting_date} | {r.voucher_type} {r.voucher_no} | dr={flt(r.debit):.2f} cr={flt(r.credit):.2f} net={net:.2f} | against={r.against!r}")
+	print(f"ERPNext Cash account - FH total: {total:.2f}")
+
+
+def probe_firefly_net_worth_breakdown(json_path=None):
+	"""Print Firefly III export account_type subtotals and individual balances."""
+	json_file = json_path or DEFAULT_JSON_PATH
+	with open(json_file, "r") as f:
+		data = json.load(f)
+
+	by_type = {}
+	for acc in data.get("accounts", []):
+		atype = acc.get("account_type", "")
+		bal = flt(acc.get("net_balance", 0))
+		by_type.setdefault(atype, []).append((acc.get("id"), acc.get("name"), bal))
+
+	for atype, items in sorted(by_type.items()):
+		subtotal = sum(x[2] for x in items)
+		print(f"Type={atype!r} | count={len(items)} | subtotal={subtotal:.2f}")
+		for aid, name, bal in items:
+			if abs(bal) >= 0.01:
+				print(f"    id={aid} | {name!r} | {bal:.2f}")
 
 
 def run(json_path=None, dry_run=False):
