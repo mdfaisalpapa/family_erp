@@ -2208,6 +2208,7 @@
       <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
       <button class="tab-btn" data-tab="budget" onclick="showTab('budget', this)">Budget</button>
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
+      <button class="tab-btn" data-tab="fund-flow" onclick="showTab('fund-flow', this)">Fund Flow</button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
     </nav>
 
@@ -2656,6 +2657,81 @@
     </div>
     </div>
 
+    <!-- Tab: Fund Flow -->
+    <div id="tab-fund-flow" class="tab-content">
+      <div class="panel-card" style="margin-bottom: 1.15rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.65rem;">
+          <div>
+            <h3 class="panel-title">Fund Flow Projection</h3>
+            <div style="font-size: 0.78rem; color: var(--text-muted);">Liquid Bank &amp; Cash availability considering scheduled entries, recurring rules, and assumed monthly expenditure</div>
+          </div>
+        </div>
+        <form onsubmit="event.preventDefault(); loadFundFlow();" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem;">
+          <div class="form-field" style="margin: 0; flex: 1 1 170px;">
+            <label for="ff-monthly-expense">Monthly Expenditure (&#8377;)</label>
+            <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="100">
+          </div>
+          <div class="form-field" style="margin: 0; flex: 1 1 130px;">
+            <label for="ff-inflation">Inflation (% p.a.)</label>
+            <input type="number" id="ff-inflation" class="form-control" value="0" min="0" step="0.1">
+          </div>
+          <div class="form-field" style="margin: 0; flex: 1 1 130px;">
+            <label for="ff-years">Duration</label>
+            <select id="ff-years" class="form-control">
+              <option value="1">1 Year</option>
+              <option value="2" selected>2 Years</option>
+              <option value="3">3 Years</option>
+              <option value="5">5 Years</option>
+              <option value="10">10 Years</option>
+            </select>
+          </div>
+          <button type="submit" id="ff-update-btn" class="btn btn-primary" style="height: 38px; padding: 0 1.1rem;">Update</button>
+        </form>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem;">
+          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Current Liquid</div>
+            <div id="ff-kpi-opening" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+          </div>
+          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Projected End Balance</div>
+            <div id="ff-kpi-ending" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+          </div>
+          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Lowest Projected</div>
+            <div id="ff-kpi-min" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+            <div id="ff-kpi-min-date" style="font-size: 0.72rem; color: var(--text-muted);"></div>
+          </div>
+          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Forecast In / Out</div>
+            <div id="ff-kpi-io" style="font-size: 0.92rem; font-weight: 700; margin-top: 0.25rem;">-</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card" style="margin-bottom: 1.15rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title">Liquid Balance Trend</h3>
+          <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="ff-chart-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
+        </div>
+        <div class="chart-collapse-body" id="ff-chart-body">
+          <div id="ff-line-chart">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Open Fund Flow to render chart...</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-header">
+          <h3 class="panel-title">Projected Cash &amp; Bank Timeline</h3>
+          <span id="ff-horizon-badge" class="pie-period-badge">-</span>
+        </div>
+        <div id="ff-timeline-wrap">
+          <div style="color: var(--text-muted); font-size: 0.85rem;">Open Fund Flow to compute projection...</div>
+        </div>
+      </div>
+    </div>
+
     <!-- Tab: Properties -->
     <div id="tab-properties" class="tab-content">
       <div class="properties-grid">
@@ -2987,6 +3063,7 @@
     {% endif %}
     <button type="button" class="mobile-nav-btn" data-tab="budget" onclick="showTab('budget')">Budget</button>
     <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
+    <button type="button" class="mobile-nav-btn" data-tab="fund-flow" onclick="showTab('fund-flow')">Flow</button>
     <button type="button" class="mobile-nav-btn" data-tab="properties" onclick="showTab('properties')">Props</button>
   </nav>
 
@@ -3796,6 +3873,9 @@
       if (subId) {
         showSubTab(primaryId, subId);
       }
+      if (primaryId === 'fund-flow' && !fundFlowLoadedOnce) {
+        loadFundFlow();
+      }
     }
 
     function _getCurrentFyStartYear() {
@@ -3853,6 +3933,175 @@
         if (exp) exp.textContent = fmtInr(s.period_expense || 0);
       } catch (e) {
         console.error('IE FY summary load error', e);
+      }
+    }
+
+    let fundFlowLoadedOnce = false;
+
+    function renderFundFlowChart(rows) {
+      const el = document.getElementById('ff-line-chart');
+      if (!el) return;
+      if (!rows || rows.length < 2) {
+        el.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">Not enough data points to plot trend.</div>';
+        return;
+      }
+
+      const bals = rows.map(r => Number(r.balance || 0));
+      const maxVal = Math.max(...bals, 0);
+      const minVal = Math.min(...bals, 0);
+      const span = (maxVal - minVal) || 1;
+
+      const W = 760, H = 230;
+      const padL = 60, padR = 14, padT = 16, padB = 30;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const yScale = v => padT + ((maxVal - v) / span) * plotH;
+      const xScale = i => padL + (i / Math.max(rows.length - 1, 1)) * plotW;
+      const yZero = yScale(0);
+
+      // Gridlines
+      const ticks = [maxVal, (maxVal + minVal) / 2, minVal];
+      if (minVal < 0 && maxVal > 0) ticks.push(0);
+      const uniqTicks = Array.from(new Set(ticks.map(t => Math.round(t)))).sort((a, b) => b - a);
+      let gridSvg = '';
+      uniqTicks.forEach(t => {
+        const y = yScale(t).toFixed(1);
+        const isZero = Math.abs(t) < 1;
+        gridSvg += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="' + (isZero ? '#94a3b8' : '#e2e8f0') + '" stroke-width="' + (isZero ? '1.2' : '1') + '" ' + (isZero ? '' : 'stroke-dasharray="3,3"') + '/>';
+        gridSvg += '<text x="' + (padL - 6) + '" y="' + (parseFloat(y) + 3.5).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="#64748b" font-family="system-ui,sans-serif">' + escHtml(fmtCompactInr(t)) + '</text>';
+      });
+
+      const pts = rows.map((r, i) => [xScale(i), yScale(Number(r.balance || 0))]);
+      const linePath = pts.map((p, i) => (i === 0 ? 'M' : 'L') + p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ');
+      const areaPath = linePath + ' L' + pts[pts.length - 1][0].toFixed(1) + ',' + yZero.toFixed(1) + ' L' + pts[0][0].toFixed(1) + ',' + yZero.toFixed(1) + ' Z';
+
+      // Sample markers if very dense, always keeping first, last, min, max
+      const step = Math.max(1, Math.floor(rows.length / 45));
+      let minIdx = 0, maxIdx = 0;
+      bals.forEach((b, i) => { if (b < bals[minIdx]) minIdx = i; if (b > bals[maxIdx]) maxIdx = i; });
+
+      let dotsSvg = '';
+      rows.forEach((r, i) => {
+        if (i !== 0 && i !== rows.length - 1 && i !== minIdx && i !== maxIdx && i % step !== 0) return;
+        const cx = pts[i][0].toFixed(1);
+        const cy = pts[i][1].toFixed(1);
+        const bal = Number(r.balance || 0);
+        const col = bal < 0 ? '#e11d48' : (i === minIdx ? '#d97706' : '#2563eb');
+        const rad = (i === minIdx || i === maxIdx) ? '4' : '2.8';
+        dotsSvg += '<circle cx="' + cx + '" cy="' + cy + '" r="' + rad + '" fill="' + col + '" stroke="#fff" stroke-width="1.2">' +
+          '<title>' + escHtml(fmtDate(r.date) + ' — ' + r.description + ' (' + (r.net_impact >= 0 ? '+' : '') + fmtInr(r.net_impact) + ') → Bal: ' + fmtInr(bal)) + '</title></circle>';
+      });
+
+      // X-axis date labels (start, 25%, 50%, 75%, end)
+      const labelIndices = Array.from(new Set([0, Math.floor((rows.length - 1) * 0.25), Math.floor((rows.length - 1) * 0.5), Math.floor((rows.length - 1) * 0.75), rows.length - 1]));
+      let xLblSvg = '';
+      labelIndices.forEach((idx, pos) => {
+        const anchor = pos === 0 ? 'start' : (pos === labelIndices.length - 1 ? 'end' : 'middle');
+        xLblSvg += '<text x="' + pts[idx][0].toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" font-size="10.5" fill="#64748b" font-family="system-ui,sans-serif">' + escHtml(fmtDate(rows[idx].date)) + '</text>';
+      });
+
+      el.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" style="width:100%;height:auto;display:block;" role="img" aria-label="Fund Flow Liquid Balance Line Chart">' +
+        '<defs><linearGradient id="ffAreaGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"/><stop offset="100%" stop-color="#2563eb" stop-opacity="0.02"/></linearGradient></defs>' +
+        gridSvg +
+        '<path d="' + areaPath + '" fill="url(#ffAreaGrad)"/>' +
+        '<path d="' + linePath + '" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>' +
+        dotsSvg +
+        xLblSvg +
+      '</svg>';
+    }
+
+    async function loadFundFlow() {
+      const wrap = document.getElementById('ff-timeline-wrap');
+      const btn = document.getElementById('ff-update-btn');
+      if (!wrap) return;
+      if (btn) btn.disabled = true;
+      wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">Computing fund flow projection...</div>';
+
+      const monthlyExp = parseFloat(document.getElementById('ff-monthly-expense')?.value || '50000') || 0;
+      const inflation = parseFloat(document.getElementById('ff-inflation')?.value || '0') || 0;
+      const years = parseInt(document.getElementById('ff-years')?.value || '2', 10) || 2;
+
+      try {
+        const res = await fetch(apiUrl('get_fund_flow', {
+          monthly_expense: monthlyExp,
+          inflation: inflation,
+          years: years
+        }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const d = json.message;
+        if (!d) throw new Error('No fund flow data');
+        fundFlowLoadedOnce = true;
+
+        document.getElementById('ff-kpi-opening').textContent = fmtInr(d.opening_balance);
+        const endEl = document.getElementById('ff-kpi-ending');
+        endEl.textContent = fmtInr(d.projected_end_balance);
+        endEl.style.color = d.projected_end_balance >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+
+        const minEl = document.getElementById('ff-kpi-min');
+        minEl.textContent = fmtInr(d.min_balance);
+        minEl.style.color = d.min_balance >= 0 ? 'var(--text-main)' : 'var(--danger-text)';
+        document.getElementById('ff-kpi-min-date').textContent = d.min_balance_date ? ('on ' + fmtDate(d.min_balance_date)) : '';
+
+        document.getElementById('ff-kpi-io').innerHTML =
+          '<span style="color:var(--success-text);">+' + escHtml(fmtInr(d.total_inflow)) + '</span> / <span style="color:var(--danger-text);">-' + escHtml(fmtInr(d.total_outflow)) + '</span>';
+        document.getElementById('ff-horizon-badge').textContent = fmtDate(d.from_date) + ' – ' + fmtDate(d.to_date);
+
+        const rows = d.rows || [];
+        renderFundFlowChart(rows);
+        if (!rows.length) {
+          wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">No fund flow events in this horizon.</div>';
+          return;
+        }
+
+        const srcBadge = (s) => {
+          if (s === 'Opening') return '<span class="tx-badge">Opening</span>';
+          if (s === 'Scheduled') return '<span class="tx-badge status-pill-warn">Scheduled</span>';
+          if (s === 'Recurring') return '<span class="tx-badge status-pill-ok">Recurring</span>';
+          return '<span class="tx-badge" style="background:#fef2f2;color:#b91c1c;">Budget</span>';
+        };
+
+        const tableHtml = '<div class="acct-stmt-table-wrap"><table class="statement-table">' +
+          '<thead><tr><th>Date</th><th>Description</th><th>Source</th><th class="num">Impact</th><th class="num">Balance</th></tr></thead>' +
+          '<tbody>' + rows.map(r => {
+            const imp = Number(r.net_impact || 0);
+            const bal = Number(r.balance || 0);
+            const impColor = imp >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+            const balColor = bal < 0 ? 'var(--danger-text)' : 'var(--text-main)';
+            return '<tr>' +
+              '<td style="white-space:nowrap;">' + escHtml(fmtDate(r.date)) + '</td>' +
+              '<td>' + escHtml(r.description) + '</td>' +
+              '<td>' + srcBadge(r.source) + '</td>' +
+              '<td class="num" style="color:' + impColor + ';font-weight:600;">' + (imp >= 0 ? '+' : '') + fmtInr(imp) + '</td>' +
+              '<td class="num" style="color:' + balColor + ';font-weight:700;">' + fmtInr(bal) + '</td>' +
+            '</tr>';
+          }).join('') + '</tbody></table></div>';
+
+        const cardsHtml = '<div class="acct-stmt-mobile-cards">' + rows.map(r => {
+          const imp = Number(r.net_impact || 0);
+          const bal = Number(r.balance || 0);
+          const impColor = imp >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+          const balColor = bal < 0 ? 'var(--danger-text)' : 'var(--text-main)';
+          return '<div class="tx-card">' +
+            '<div style="flex:1 1 190px;min-width:0;">' +
+              '<div style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.2rem;flex-wrap:wrap;">' +
+                srcBadge(r.source) +
+                '<span style="font-size:0.75rem;color:var(--text-muted);">' + escHtml(fmtDate(r.date)) + '</span>' +
+              '</div>' +
+              '<div style="font-weight:600;font-size:0.86rem;">' + escHtml(r.description) + '</div>' +
+            '</div>' +
+            '<div style="text-align:right;flex-shrink:0;">' +
+              '<div style="font-weight:800;font-size:0.92rem;color:' + impColor + ';">' + (imp >= 0 ? '+' : '') + fmtInr(imp) + '</div>' +
+              '<div style="font-size:0.74rem;color:' + balColor + ';">Bal: <strong>' + fmtInr(bal) + '</strong></div>' +
+            '</div>' +
+          '</div>';
+        }).join('') + '</div>';
+
+        wrap.innerHTML = tableHtml + cardsHtml;
+      } catch (e) {
+        console.error('Fund flow error', e);
+        wrap.innerHTML = '<div style="color:var(--danger-text);font-size:0.85rem;">Failed to load fund flow projection.</div>';
+      } finally {
+        if (btn) btn.disabled = false;
       }
     }
 
