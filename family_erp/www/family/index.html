@@ -1002,6 +1002,76 @@
       cursor: pointer;
     }
     .tpl-chip:hover { background: #dbeafe; }
+    .assistant-box {
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 0.65rem 0.75rem;
+      margin-bottom: 0.75rem;
+    }
+    .assistant-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.35rem;
+    }
+    .assistant-title {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .assistant-hint {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-bottom: 0.4rem;
+    }
+    .assistant-help-box {
+      display: none;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 0.5rem 0.65rem;
+      margin-bottom: 0.45rem;
+      line-height: 1.45;
+    }
+    .assistant-help-box.open { display: block; }
+    .assistant-input-row {
+      display: flex;
+      gap: 0.4rem;
+      align-items: center;
+    }
+    .assistant-chips {
+      display: none;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.5rem;
+      padding: 0.4rem 0.5rem;
+      border: 1px dashed #94a3b8;
+      border-radius: 8px;
+      background: #fff;
+    }
+    .assistant-chips.has-items { display: flex; }
+    .assistant-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.18rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .assistant-chip-k { opacity: 0.7; font-weight: 700; }
+    .assistant-chip-todo {
+      background: #fef3c7;
+      color: #b45309;
+      border-color: #fde68a;
+    }
     .tag-pill {
       display: inline-flex;
       align-items: center;
@@ -2153,6 +2223,18 @@
       .rule-item-card { padding: 0.62rem 0.65rem; }
       #rules-search-input { width: 100%; min-width: 0 !important; }
     }
+  
+    .att-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 0.6rem; margin-top: 0.5rem; }
+    .att-card { position: relative; border: 1px solid var(--border-color); border-radius: 8px; padding: 0.4rem; background: #f8fafc; display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.75rem; }
+    .att-thumb { width: 100%; height: 78px; object-fit: cover; border-radius: 6px; cursor: pointer; background: #e2e8f0; }
+    .att-file-icon { width: 100%; height: 78px; border-radius: 6px; background: #e2e8f0; display: flex; align-items: center; justify-content: center; font-weight: 700; color: #334155; cursor: pointer; font-size: 0.85rem; text-decoration: none; }
+    .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-main); font-weight: 600; }
+    .att-actions { display: flex; justify-content: space-between; align-items: center; gap: 0.25rem; }
+    .att-del-btn { border: none; background: transparent; color: #dc2626; cursor: pointer; font-size: 0.72rem; padding: 0.1rem 0.25rem; font-weight: 600; }
+    .att-lightbox { position: fixed; inset: 0; background: rgba(15, 23, 42, 0.85); z-index: 9999; display: none; align-items: center; justify-content: center; padding: 1.5rem; }
+    .att-lightbox.open { display: flex; }
+    .att-lightbox-inner { max-width: 92vw; max-height: 90vh; background: #fff; border-radius: 12px; padding: 0.75rem; display: flex; flex-direction: column; gap: 0.5rem; }
+    .att-lightbox-inner img { max-width: 86vw; max-height: 76vh; object-fit: contain; border-radius: 6px; }
   </style>
 </head>
 <body>
@@ -3076,6 +3158,24 @@
         <button type="button" class="btn btn-outline" style="padding: 0.25rem 0.6rem;" onclick="closeTxModal()">&times;</button>
       </div>
 
+      <div class="assistant-box" id="tx-assistant-box">
+        <div class="assistant-header">
+          <span class="assistant-title">Quick Assistant</span>
+          <button type="button" class="btn btn-outline" style="padding: 0.1rem 0.45rem; font-size: 0.72rem;" onclick="toggleAssistantHelp()" title="Show format examples">?</button>
+        </div>
+        <div class="assistant-hint">Format: [template / tag / category] [amount] [description] [!! for todo]</div>
+        <div class="assistant-help-box" id="tx-assistant-help">
+          <div><strong>Examples:</strong></div>
+          <div><code>groceries 450</code> &rarr; matches category/template + amount</div>
+          <div><code>elc 120+85 eb bill</code> &rarr; fuzzy match + math + custom description</div>
+          <div><code>milk 30 35 !!</code> &rarr; space-separated numbers auto-sum (65) + adds To-Do tag</div>
+        </div>
+        <div class="assistant-input-row">
+          <input type="text" id="tx-assistant-input" class="form-control" placeholder="e.g. groceries 450 or milk 60 !!" oninput="onAssistantInput()" autocomplete="off">
+          <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearAssistantInput()" title="Clear">&times;</button>
+        </div>
+        <div class="assistant-chips" id="tx-assistant-preview"></div>
+      </div>
       <div class="tpl-bar" id="modal-template-bar" style="margin-bottom: 0.75rem;"></div>
       <form id="tx-create-form" onsubmit="submitTransaction(event)">
         <div class="form-field">
@@ -3141,6 +3241,12 @@
           <label for="tx-tags-input">Tags (comma-separated)</label>
           <input type="text" id="tx-tags-input" class="form-control" placeholder="e.g. Groceries, To-Pay">
           <div class="chip-row" id="modal-tag-chips"></div>
+        </div>
+
+        <div class="form-field">
+          <label for="tx-receipt-files">Receipts / Attachments (optional)</label>
+          <input type="file" id="tx-receipt-files" class="form-control" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" onchange="renderNewTxSelectedFiles()">
+          <div class="chip-row" id="tx-receipt-file-list" style="margin-top:0.35rem;"></div>
         </div>
 
         <div style="display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1rem;">
@@ -3377,6 +3483,16 @@
           <div class="tx-detail-cell" style="grid-column: 1 / -1;">
             <div class="tx-detail-lbl">Tags</div>
             <div class="tx-detail-val" id="txd-tags"></div>
+          </div>
+          <div class="tx-detail-cell" style="grid-column: 1 / -1;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">
+              <div class="tx-detail-lbl" style="margin:0;">Receipts / Attachments</div>
+              <label id="txd-upload-btn" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;cursor:pointer;display:none;">
+                + Attach Receipt
+                <input type="file" id="txd-upload-input" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" style="display:none;" onchange="uploadFromTxDetailModal(this.files)">
+              </label>
+            </div>
+            <div id="txd-attachments" style="margin-top:0.35rem;font-size:0.82rem;color:var(--text-muted);">Loading...</div>
           </div>
         </div>
 
@@ -5224,6 +5340,137 @@
       document.getElementById('tx-detail-view').style.display = 'block';
     }
 
+    function _isImageFile(nameOrUrl) {
+      return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(String(nameOrUrl || ''));
+    }
+
+    function renderNewTxSelectedFiles() {
+      const input = document.getElementById('tx-receipt-files');
+      const out = document.getElementById('tx-receipt-file-list');
+      if (!input || !out) return;
+      const files = Array.from(input.files || []);
+      out.innerHTML = files.map(f => '<span class="tag-pill">' + escHtml(f.name) + ' (' + Math.max(1, Math.round(f.size / 1024)) + ' KB)</span>').join('');
+    }
+
+    async function uploadReceiptFilesForVoucher(voucherNo, fileList) {
+      const files = Array.from(fileList || []);
+      let uploaded = 0;
+      for (const file of files) {
+        const fd = new FormData();
+        fd.append('voucher_no', voucherNo);
+        fd.append('file', file);
+        try {
+          const res = await fetch('/api/method/family_erp.api.portal.upload_transaction_attachment', {
+            method: 'POST',
+            headers: { 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+            credentials: 'same-origin',
+            body: fd
+          });
+          const json = await res.json();
+          if (res.ok && !json.exc && json.message && json.message.ok) {
+            uploaded++;
+          } else {
+            showToast('Failed to upload ' + file.name, 'error');
+          }
+        } catch (e) {
+          showToast('Upload error for ' + file.name, 'error');
+        }
+      }
+      return uploaded;
+    }
+
+    function openAttachmentLightbox(url, title) {
+      const lb = document.getElementById('att-lightbox');
+      const img = document.getElementById('att-lightbox-img');
+      const ttl = document.getElementById('att-lightbox-title');
+      const lnk = document.getElementById('att-lightbox-open');
+      if (!lb || !img) return;
+      img.src = url;
+      if (ttl) ttl.textContent = title || 'Receipt';
+      if (lnk) lnk.href = url;
+      lb.classList.add('open');
+    }
+
+    function closeAttachmentLightbox() {
+      const lb = document.getElementById('att-lightbox');
+      const img = document.getElementById('att-lightbox-img');
+      if (lb) lb.classList.remove('open');
+      if (img) img.src = '';
+    }
+
+    async function loadTxDetailAttachments(voucherNo) {
+      const wrap = document.getElementById('txd-attachments');
+      if (!wrap) return;
+      wrap.innerHTML = '<span style="color:var(--text-muted);">Loading...</span>';
+      try {
+        const res = await fetch(apiUrl('get_transaction_attachments', { voucher_no: voucherNo }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const items = (json.message && json.message.items) ? json.message.items : [];
+        if (txCacheByVoucher[voucherNo]) {
+          txCacheByVoucher[voucherNo].attachments_count = items.length;
+        }
+        if (!items.length) {
+          wrap.innerHTML = '<span style="color:var(--text-muted);">No receipts attached.</span>';
+          return;
+        }
+        wrap.innerHTML = '<div class="att-grid">' + items.map(f => {
+          const url = f.file_url || '#';
+          const fname = f.file_name || f.name;
+          const isImg = _isImageFile(fname) || _isImageFile(url);
+          const preview = isImg
+            ? '<img class="att-thumb" src="' + escHtml(url) + '" alt="' + escHtml(fname) + '" data-url="' + escHtml(url) + '" data-name="' + escHtml(fname) + '" onclick="openAttachmentLightbox(this.dataset.url, this.dataset.name)">'
+            : '<a class="att-file-icon" href="' + escHtml(url) + '" target="_blank" rel="noopener">' + escHtml((fname.split('.').pop() || 'FILE').toUpperCase()) + '</a>';
+          const delBtn = CAN_WRITE
+            ? '<button type="button" class="att-del-btn" data-fid="' + escHtml(f.name) + '" data-fname="' + escHtml(fname) + '" onclick="deleteTxAttachment(this.dataset.fid, this.dataset.fname)">Delete</button>'
+            : '';
+          return '<div class="att-card">' +
+            preview +
+            '<div class="att-name" title="' + escHtml(fname) + '">' + escHtml(fname) + '</div>' +
+            '<div class="att-actions">' +
+              '<a href="' + escHtml(url) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600;">Open</a>' +
+              delBtn +
+            '</div>' +
+          '</div>';
+        }).join('') + '</div>';
+      } catch (e) {
+        wrap.innerHTML = '<span style="color:#dc2626;">Failed to load attachments.</span>';
+      }
+    }
+
+    async function uploadFromTxDetailModal(fileList) {
+      if (!currentDetailVoucher || !fileList || !fileList.length) return;
+      const uploaded = await uploadReceiptFilesForVoucher(currentDetailVoucher, fileList);
+      const inp = document.getElementById('txd-upload-input');
+      if (inp) inp.value = '';
+      if (uploaded > 0) {
+        showToast('Uploaded ' + uploaded + ' receipt(s)', 'success');
+        await loadTxDetailAttachments(currentDetailVoucher);
+        loadTransactions(false);
+      }
+    }
+
+    async function deleteTxAttachment(fileId, fileName) {
+      if (!confirm('Delete attachment "' + fileName + '"?')) return;
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.delete_transaction_attachment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ file_name: fileId })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc) {
+          showToast('Failed to delete attachment', 'error');
+          return;
+        }
+        showToast('Deleted ' + fileName, 'success');
+        await loadTxDetailAttachments(currentDetailVoucher);
+        loadTransactions(false);
+      } catch (e) {
+        showToast('Error deleting attachment', 'error');
+      }
+    }
+
     function openTxDetailModal(voucherNo) {
       const tx = txCacheByVoucher[voucherNo];
       if (!tx) return;
@@ -5246,6 +5493,9 @@
 
       const actWrap = document.getElementById('txd-write-actions');
       if (actWrap) actWrap.style.display = CAN_WRITE ? 'flex' : 'none';
+      const upBtn = document.getElementById('txd-upload-btn');
+      if (upBtn) upBtn.style.display = CAN_WRITE ? 'inline-flex' : 'none';
+      loadTxDetailAttachments(voucherNo);
 
       document.getElementById('tx-detail-modal').classList.add('open');
     }
@@ -5420,6 +5670,274 @@
       }
     }
 
+    /* --- Pico-style Single-Line Transaction Assistant --- */
+    let assistantDebounceTimer = null;
+
+    function toggleAssistantHelp() {
+      const el = document.getElementById('tx-assistant-help');
+      if (el) el.classList.toggle('open');
+    }
+
+    function clearAssistantInput(silent) {
+      const inp = document.getElementById('tx-assistant-input');
+      const prev = document.getElementById('tx-assistant-preview');
+      if (inp) inp.value = '';
+      if (prev) {
+        prev.innerHTML = '';
+        prev.classList.remove('has-items');
+      }
+      if (!silent && inp) inp.focus();
+    }
+
+    function _stripAccents(s) {
+      return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+    }
+
+    function _levenshtein(a, b) {
+      if (a === b) return 0;
+      if (!a.length) return b.length;
+      if (!b.length) return a.length;
+      const prev = new Array(b.length + 1);
+      const curr = new Array(b.length + 1);
+      for (let j = 0; j <= b.length; j++) prev[j] = j;
+      for (let i = 1; i <= a.length; i++) {
+        curr[0] = i;
+        for (let j = 1; j <= b.length; j++) {
+          const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+          curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+        }
+        for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
+      }
+      return prev[b.length];
+    }
+
+    function _scoreCandidate(queryWords, candidateText) {
+      const norm = _stripAccents(candidateText).replace(/\s*-\s*[a-z0-9]{1,5}$/i, '').trim();
+      if (!norm) return 0;
+      const candWords = norm.split(/[\s\-_:/()]+/).filter(Boolean);
+      if (!candWords.length) return 0;
+
+      let total = 0;
+      for (const qw of queryWords) {
+        let bestWord = 0;
+        for (const cw of candWords) {
+          if (cw === qw) { bestWord = Math.max(bestWord, 3.0); }
+          else if (cw.startsWith(qw)) { bestWord = Math.max(bestWord, 2.2 + (qw.length / cw.length) * 0.5); }
+          else if (qw.length >= 3 && cw.includes(qw)) { bestWord = Math.max(bestWord, 1.5); }
+          else if (qw.length >= 3) {
+            const maxDist = qw.length <= 4 ? 1 : 2;
+            const d = _levenshtein(qw, cw.slice(0, Math.min(cw.length, qw.length + maxDist)));
+            if (d <= maxDist) {
+              bestWord = Math.max(bestWord, 1.2 - d * 0.35);
+            }
+          }
+        }
+        if (bestWord === 0) return 0; // combineWith: AND
+        total += bestWord;
+      }
+      return total;
+    }
+
+    function fuzzySearchAssistant(searchText) {
+      const cleaned = _stripAccents(searchText);
+      if (!cleaned) return null;
+      const queryWords = cleaned.split(/\s+/).filter(Boolean);
+      if (!queryWords.length) return null;
+
+      let best = null;
+      function consider(score, type, item, displayName, meta) {
+        if (score <= 0) return;
+        if (!best || score > best.score) {
+          best = { score, type, item, displayName, meta };
+        }
+      }
+
+      // 1. Templates (weight 2.0, matching Pico)
+      (templatesCache || []).forEach(tpl => {
+        const names = [tpl.template_name].concat(tpl.aliases_list || []).filter(Boolean);
+        names.forEach(nm => {
+          const s = _scoreCandidate(queryWords, nm);
+          if (s > 0) consider(s * 2.0, 'template', tpl, nm, null);
+        });
+      });
+
+      // 2. Tags (weight 1.0)
+      (tagsCache || []).forEach(tg => {
+        const s = _scoreCandidate(queryWords, tg.tag_name);
+        if (s > 0) consider(s * 1.0, 'tag', tg, tg.tag_name, null);
+      });
+
+      // 3. Categories / Expense & Income Accounts (weight 1.0)
+      if (formOptionsCache) {
+        (formOptionsCache.expense || []).forEach(acc => {
+          const accVal = (typeof acc === 'string') ? acc : (acc && acc.name ? acc.name : '');
+          const accLabel = (typeof acc === 'string') ? acc.replace(/\s*-\s*[A-Z0-9]{1,5}$/, '') : (acc && (acc.account_name || acc.name) ? (acc.account_name || acc.name) : '');
+          if (!accVal) return;
+          const s = Math.max(_scoreCandidate(queryWords, accLabel), _scoreCandidate(queryWords, accVal));
+          if (s > 0) consider(s * 1.0, 'category', accVal, accLabel, 'Expense');
+        });
+        (formOptionsCache.income || []).forEach(acc => {
+          const accVal = (typeof acc === 'string') ? acc : (acc && acc.name ? acc.name : '');
+          const accLabel = (typeof acc === 'string') ? acc.replace(/\s*-\s*[A-Z0-9]{1,5}$/, '') : (acc && (acc.account_name || acc.name) ? (acc.account_name || acc.name) : '');
+          if (!accVal) return;
+          const s = Math.max(_scoreCandidate(queryWords, accLabel), _scoreCandidate(queryWords, accVal));
+          if (s > 0) consider(s * 1.0, 'category', accVal, accLabel, 'Income');
+        });
+      }
+
+      return best;
+    }
+
+    function parseAssistantText(rawText) {
+      let text = String(rawText || '').trim();
+      if (!text) return null;
+
+      const todoMarker = '!!';
+      let isTodo = false;
+      if (text.endsWith(todoMarker)) {
+        isTodo = true;
+        text = text.slice(0, text.length - todoMarker.length).trim();
+      }
+
+      // Pico 3-group regex: [search] [amount/math] [description]
+      const regex = /^(\D+)?(?:\s*(\d[\.\d\s\+\-\*\/]*))?(?:\s+(.*))?$/;
+      const match = text.match(regex);
+      const searchWords = (match && match[1]) ? match[1].trim() : '';
+      const rawNum = (match && match[2]) ? match[2].trim() : '';
+      const description = (match && match[3]) ? match[3].trim() : '';
+
+      let amount = null;
+      if (rawNum) {
+        // Auto-sum space-separated numbers (e.g. "10 20 30" -> "10+20+30")
+        const normalizedNum = rawNum.replace(/(\d)\s+(?=\d)/g, '$1+');
+        const evaluated = evalSafeMath(normalizedNum);
+        if (!isNaN(evaluated) && evaluated > 0) {
+          amount = evaluated;
+        }
+      }
+
+      const bestGuess = searchWords ? fuzzySearchAssistant(searchWords) : null;
+      return {
+        template: bestGuess && bestGuess.type === 'template' ? bestGuess.item : null,
+        templateLabel: bestGuess && bestGuess.type === 'template' ? bestGuess.displayName : null,
+        tag: bestGuess && bestGuess.type === 'tag' ? bestGuess.item : null,
+        category: bestGuess && bestGuess.type === 'category' ? bestGuess.item : null,
+        categoryLabel: bestGuess && bestGuess.type === 'category' ? bestGuess.displayName : null,
+        categoryType: bestGuess && bestGuess.type === 'category' ? bestGuess.meta : null,
+        amount,
+        description,
+        isTodo
+      };
+    }
+
+    function renderAssistantPreview(parsed) {
+      const el = document.getElementById('tx-assistant-preview');
+      if (!el) return;
+      if (!parsed || (!parsed.template && !parsed.tag && !parsed.category && !parsed.amount && !parsed.description && !parsed.isTodo)) {
+        el.innerHTML = '';
+        el.classList.remove('has-items');
+        return;
+      }
+      const chips = [];
+      if (parsed.template) {
+        chips.push('<span class="assistant-chip"><span class="assistant-chip-k">Template |</span> ' + escHtml(parsed.templateLabel || parsed.template.template_name) + '</span>');
+      }
+      if (parsed.tag) {
+        chips.push('<span class="assistant-chip"><span class="assistant-chip-k">Tag |</span> ' + escHtml(parsed.tag.tag_name) + '</span>');
+      }
+      if (parsed.category) {
+        chips.push('<span class="assistant-chip"><span class="assistant-chip-k">Category |</span> ' + escHtml(parsed.categoryLabel || parsed.category) + '</span>');
+      }
+      if (parsed.amount !== null) {
+        chips.push('<span class="assistant-chip"><span class="assistant-chip-k">Amount |</span> ' + fmtInr(parsed.amount) + '</span>');
+      }
+      if (parsed.description) {
+        const shortDesc = parsed.description.length > 24 ? parsed.description.slice(0, 24) + '...' : parsed.description;
+        chips.push('<span class="assistant-chip"><span class="assistant-chip-k">Desc |</span> ' + escHtml(shortDesc) + '</span>');
+      }
+      if (parsed.isTodo) {
+        chips.push('<span class="assistant-chip assistant-chip-todo">To-Do</span>');
+      }
+      el.innerHTML = chips.join('');
+      el.classList.add('has-items');
+    }
+
+    function applyAssistantToForm(parsed) {
+      if (!parsed) return;
+      const tagsSet = [];
+      function addTag(t) {
+        const clean = String(t || '').trim();
+        if (clean && !tagsSet.includes(clean)) tagsSet.push(clean);
+      }
+
+      if (parsed.template) {
+        const t = parsed.template;
+        const normType = normalizeTxType(t.tx_type);
+        const pill = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="' + normType + '"]');
+        setModalTxType(normType, pill);
+        if (t.from_account) document.getElementById('tx-from-account').value = t.from_account;
+        if (normType === 'Family' && t.family_company) {
+          document.getElementById('tx-family-company').value = t.family_company;
+          if (t.family_tx_type) document.getElementById('tx-family-tx-type').value = t.family_tx_type;
+        } else if (t.to_account) {
+          document.getElementById('tx-to-account').value = t.to_account;
+        }
+        if (parsed.amount === null && t.default_amount > 0) {
+          document.getElementById('tx-amount-expr').value = String(t.default_amount);
+          updateAmountPreview();
+        }
+        if (!parsed.description && t.description) {
+          document.getElementById('tx-description').value = t.description;
+        }
+        (t.tags_list || []).forEach(addTag);
+      } else if (parsed.category) {
+        const targetType = parsed.categoryType || 'Expense';
+        const pill = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="' + targetType + '"]');
+        setModalTxType(targetType, pill);
+        if (targetType === 'Income') {
+          document.getElementById('tx-from-account').value = parsed.category;
+        } else {
+          if (preferencesCache.default_from_account) {
+            const fromSel = document.getElementById('tx-from-account');
+            if ([...fromSel.options].some(o => o.value === preferencesCache.default_from_account)) {
+              fromSel.value = preferencesCache.default_from_account;
+            }
+          }
+          document.getElementById('tx-to-account').value = parsed.category;
+        }
+      } else if (parsed.tag) {
+        addTag(parsed.tag.tag_name);
+        if (!parsed.description) {
+          document.getElementById('tx-description').value = parsed.tag.tag_name;
+        }
+      }
+
+      if (parsed.amount !== null) {
+        document.getElementById('tx-amount-expr').value = String(parsed.amount);
+        updateAmountPreview();
+      }
+      if (parsed.description) {
+        document.getElementById('tx-description').value = parsed.description;
+      }
+      if (parsed.isTodo) {
+        const todoTagObj = (tagsCache || []).find(tg => tg.is_todo);
+        addTag(todoTagObj ? todoTagObj.tag_name : 'To-Do');
+      }
+      if (tagsSet.length && document.getElementById('tx-tags-input')) {
+        document.getElementById('tx-tags-input').value = tagsSet.join(', ');
+      }
+    }
+
+    function onAssistantInput() {
+      clearTimeout(assistantDebounceTimer);
+      assistantDebounceTimer = setTimeout(() => {
+        const raw = document.getElementById('tx-assistant-input')?.value || '';
+        const parsed = parseAssistantText(raw);
+        renderAssistantPreview(parsed);
+        applyAssistantToForm(parsed);
+      }, 180);
+    }
+
     async function openTxModal() {
       const modal = document.getElementById('tx-modal');
       if (!modal) return;
@@ -5427,6 +5945,11 @@
       document.getElementById('tx-amount-expr').value = '';
       document.getElementById('tx-amount-preview').textContent = '';
       document.getElementById('tx-description').value = '';
+      const rf = document.getElementById('tx-receipt-files');
+      if (rf) rf.value = '';
+      const rfl = document.getElementById('tx-receipt-file-list');
+      if (rfl) rfl.innerHTML = '';
+      clearAssistantInput(true);
       modal.classList.add('open');
 
       const opts = await ensureFormOptions();
@@ -5498,6 +6021,11 @@
           }
           showToast(errMsg, 'error');
         } else {
+          const createdJe = json.message && (json.message.journal_entry || json.message.name);
+          const rfInput = document.getElementById('tx-receipt-files');
+          if (createdJe && rfInput && rfInput.files && rfInput.files.length) {
+            await uploadReceiptFilesForVoucher(createdJe, rfInput.files);
+          }
           showToast('Saved ' + (json.message && json.message.name ? json.message.name : 'transaction'), 'success');
           closeTxModal();
           loadDashboard();
@@ -6774,5 +7302,19 @@
       syncIeToggleAllLabel();
     });
   </script>
+
+  <!-- Receipt Lightbox -->
+  <div id="att-lightbox" class="att-lightbox" onclick="if(event.target===this) closeAttachmentLightbox()">
+    <div class="att-lightbox-inner">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;">
+        <span id="att-lightbox-title" style="font-weight:700;font-size:0.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+        <div style="display:flex;gap:0.5rem;">
+          <a id="att-lightbox-open" href="#" target="_blank" rel="noopener" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.78rem;text-decoration:none;">Open Original</a>
+          <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="closeAttachmentLightbox()">&times;</button>
+        </div>
+      </div>
+      <img id="att-lightbox-img" src="" alt="Receipt preview">
+    </div>
+  </div>
 </body>
 </html>

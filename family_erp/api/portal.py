@@ -2625,3 +2625,117 @@ def get_fund_flow(monthly_expense=50000, inflation=0, years=2):
 		"total_outflow": total_out,
 		"rows": rows,
 	}
+
+ALLOWED_ATTACHMENT_EXTS = {
+	".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".pdf", ".txt", ".csv", ".doc", ".docx", ".xls", ".xlsx"
+}
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
+
+
+def _validate_je_in_company(voucher_no, company):
+	voucher_no = (voucher_no or "").strip()
+	if not voucher_no:
+		frappe.throw(_("Voucher number is required."))
+	je_company = frappe.db.get_value("Journal Entry", voucher_no, "company")
+	if not je_company:
+		frappe.throw(_("Transaction {0} not found.").format(voucher_no), frappe.DoesNotExistError)
+	if je_company != company:
+		frappe.throw(_("Transaction does not belong to your company."), frappe.PermissionError)
+	return voucher_no
+
+
+@frappe.whitelist()
+def get_transaction_attachments(voucher_no):
+	"""Return all File attachments linked to a Journal Entry in the user's locked Company."""
+	company, _can_write = _resolve_portal_company()
+	voucher_no = _validate_je_in_company(voucher_no, company)
+	files = frappe.get_all(
+		"File",
+		filters={
+			"attached_to_doctype": "Journal Entry",
+			"attached_to_name": voucher_no,
+		},
+		fields=["name", "file_name", "file_url", "file_size", "is_private", "creation"],
+		order_by="creation desc",
+	)
+	return {"voucher_no": voucher_no, "items": files}
+
+
+@frappe.whitelist(methods=["POST"])
+def upload_transaction_attachment(voucher_no=None):
+	"""Upload a receipt/attachment and link it to a Journal Entry in the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	voucher_no = _validate_je_in_company(voucher_no or frappe.form_dict.get("voucher_no"), company)
+	uploaded = frappe.request.files.get("file")
+	if not uploaded:
+		frappe.throw(_("No file uploaded."))
+
+	filename = (uploaded.filename or "receipt").strip()
+	import os
+	ext = os.path.splitext(filename)[1].lower()
+	if ext and ext not in ALLOWED_ATTACHMENT_EXTS:
+		frappe.throw(_("Unsupported file type: {0}").format(ext))
+
+	content = uploaded.stream.read()
+	if not content:
+		frappe.throw(_("Uploaded file is empty."))
+	if len(content) > MAX_ATTACHMENT_BYTES:
+		frappe.throw(_("File exceeds maximum size of 10 MB."))
+
+	file_doc = frappe.get_doc(
+		{
+			"doctype": "File",
+			"file_name": filename,
+			"attached_to_doctype": "Journal Entry",
+			"attached_to_name": voucher_no,
+			"is_private": 1,
+			"content": content,
+		}
+	)
+	file_doc.flags.ignore_permissions = True
+	file_doc.save()
+	frappe.db.commit()
+
+	return {
+		"ok": True,
+		"file": {
+			"name": file_doc.name,
+			"file_name": file_doc.file_name,
+			"file_url": file_doc.file_url,
+			"file_size": file_doc.file_size,
+			"is_private": file_doc.is_private,
+			"creation": str(file_doc.creation),
+		},
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_transaction_attachment(file_name):
+	"""Delete a File attachment belonging to a Journal Entry in the user's locked Company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	file_name = (file_name or "").strip()
+	if not file_name:
+		frappe.throw(_("File ID is required."))
+
+	file_row = frappe.db.get_value(
+		"File",
+		file_name,
+		["name", "attached_to_doctype", "attached_to_name"],
+		as_dict=True,
+	)
+	if not file_row:
+		frappe.throw(_("Attachment not found."), frappe.DoesNotExistError)
+	if file_row.attached_to_doctype != "Journal Entry" or not file_row.attached_to_name:
+		frappe.throw(_("Attachment is not linked to a transaction."), frappe.PermissionError)
+
+	_validate_je_in_company(file_row.attached_to_name, company)
+	frappe.delete_doc("File", file_name, ignore_permissions=True)
+	frappe.db.commit()
+
+	return {"ok": True, "deleted": file_name, "voucher_no": file_row.attached_to_name}
