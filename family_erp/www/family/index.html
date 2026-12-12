@@ -5732,8 +5732,9 @@
             }
           }
         }
-        if (bestWord === 0) return 0; // combineWith: AND
-        total += bestWord;
+        if (bestWord > 0) {
+          total += bestWord;
+        }
       }
       return total;
     }
@@ -6628,13 +6629,16 @@
       const over = items.filter(b => b.status === 'over' || (b.percent_used || 0) >= 100);
       const warn = items.filter(b => b.status === 'warn' || ((b.percent_used || 0) >= 80 && (b.percent_used || 0) < 100));
       let badgeCls = 'status-pill-ok';
-      let summary = items.length + ' active budget' + (items.length > 1 ? 's' : '') + ' on track';
+      const totalRem = items.reduce((acc, b) => acc + Math.max(0, Number(b.remaining || 0)), 0);
+      let summary = items.length + ' active budget' + (items.length > 1 ? 's' : '') + ' on track (' + fmtInr(totalRem) + ' remaining)';
       if (over.length) {
         badgeCls = 'status-pill-over';
-        summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%)';
+        const overAmt = Math.abs(Number(over[0].remaining ?? ((over[0].spent || 0) - (over[0].amount || over[0].budget_amount || 0))));
+        summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%, ' + fmtInr(overAmt) + ' over)';
       } else if (warn.length) {
         badgeCls = 'status-pill-warn';
-        summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%)';
+        const remAmt = Math.max(0, Number(warn[0].remaining ?? ((warn[0].amount || warn[0].budget_amount || 0) - (warn[0].spent || 0))));
+        summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%, ' + fmtInr(remAmt) + ' left)';
       }
       el.innerHTML = '<div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">' +
         '<span class="tx-badge ' + badgeCls + '">Budgets</span>' +
