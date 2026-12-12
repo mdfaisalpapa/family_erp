@@ -1,0 +1,477 @@
+import csv
+import datetime
+import fnmatch
+import hashlib
+import io
+import re
+import frappe
+from frappe.desk.doctype.tag.tag import DocTags
+from frappe.utils import flt, getdate
+from family_erp.utils.rules_engine import evaluate_rules
+
+
+DATE_FORMATS = {
+    "DD/MM/YYYY": "%d/%m/%Y",
+    "MM/DD/YYYY": "%m/%d/%Y",
+    "YYYY-MM-DD": "%Y-%m-%d",
+}
+
+
+def poll_and_import_statements():
+    rules = frappe.get_all(
+        "Statement Email Rule",
+        filters={"enabled": 1},
+        fields=[
+            "name", "priority", "company", "target_account",
+            "from_pattern", "subject_pattern", "filename_pattern",
+            "parser_key", "date_format", "debit_tx_type", "credit_tx_type",
+            "default_counter_account", "auto_import"
+        ],
+        order_by="priority asc, name asc"
+    )
+    if not rules:
+        return
+
+    for msg in _fetch_unread_statement_messages():
+        mid = (msg.get("message_id") or "").strip()
+        if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
+            continue
+
+        matched = _match_rule(rules, msg)
+        log_doc = frappe.get_doc({
+            "doctype": "Email Statement Log",
+            "message_id": mid,
+            "received_on": msg.get("received_on"),
+            "from_address": (msg.get("from_address") or "").strip(),
+            "subject": (msg.get("subject") or "").strip(),
+            "statement_rule": matched["name"] if matched else None,
+            "company": matched["company"] if matched else None,
+            "target_account": matched["target_account"] if matched else None,
+            "status": "Fetched" if matched else "Unmatched"
+        })
+
+        att = _pick_matching_attachment(msg.get("attachments") or [], matched)
+        if att:
+            fdoc = _save_private_attachment(att["filename"], att["content"])
+            log_doc.attachment_file = fdoc.file_url
+            log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
+
+        log_doc.insert(ignore_permissions=True)
+        if matched and log_doc.attachment_file:
+            parse_statement_log(log_doc.name)
+
+
+def parse_statement_log(log_name):
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    if not log_doc.statement_rule or not log_doc.attachment_file:
+        return
+    rule = frappe.get_doc("Statement Email Rule", log_doc.statement_rule)
+    try:
+        raw_rows = _extract_rows_from_file(log_doc.attachment_file, rule)
+        log_doc.set("staged_rows", [])
+        seen = set()
+        for idx, item in enumerate(raw_rows, start=1):
+            rh = _compute_row_hash(log_doc.target_account, item)
+            dup = rh in seen or _is_duplicate_row(log_doc.target_account, item, rh)
+            seen.add(rh)
+            log_doc.append("staged_rows", {
+                "line_no": idx,
+                "tx_date": item["tx_date"],
+                "value_date": item.get("value_date"),
+                "tx_type": item["tx_type"],
+                "amount": item["amount"],
+                "narration": item["narration"],
+                "reference_no": item.get("reference_no"),
+                "balance_after": item.get("balance_after"),
+                "suggested_account": item.get("suggested_account") or rule.default_counter_account,
+                "stage_status": "Duplicate" if dup else "Pending",
+                "row_hash": rh,
+                "notes": "Duplicate row" if dup else ""
+            })
+        log_doc.rows_parsed = len(log_doc.staged_rows)
+        log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status == "Duplicate")
+        log_doc.status = "Parsed"
+        log_doc.save(ignore_permissions=True)
+        if rule.auto_import:
+            import_staged_rows(log_doc.name)
+    except Exception as exc:
+        log_doc.status = "Failed"
+        log_doc.error_log = frappe.get_traceback()
+        log_doc.save(ignore_permissions=True)
+        frappe.log_error(title=f"Statement parse failed: {log_name}", message=str(exc))
+
+
+def import_staged_rows(log_name):
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    imported = 0
+    skipped = log_doc.rows_skipped or 0
+    for row in log_doc.staged_rows:
+        if row.stage_status != "Pending":
+            continue
+        ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
+        row.stage_status = "Imported"
+        row.imported_reference = f"{ref_doctype}: {ref_name}"
+        imported += 1
+    log_doc.rows_imported = imported
+    log_doc.rows_skipped = skipped
+    if imported and any(r.stage_status == "Pending" for r in log_doc.staged_rows):
+        log_doc.status = "Partial"
+    elif imported:
+        log_doc.status = "Imported"
+    log_doc.save(ignore_permissions=True)
+    return {"imported": imported, "skipped": skipped}
+
+
+def _match_rule(rules, msg):
+    sender = (msg.get("from_address") or "").strip().lower()
+    subject = (msg.get("subject") or "").strip()
+    attachments = msg.get("attachments") or []
+    for rule in rules:
+        fp = (rule.get("from_pattern") or "").strip().lower()
+        if fp and not fnmatch.fnmatchcase(sender, fp) and fp not in sender:
+            continue
+        sp = (rule.get("subject_pattern") or "").strip()
+        if sp and not re.search(sp, subject, re.IGNORECASE):
+            continue
+        if attachments and rule.get("filename_pattern"):
+            pats = [p.strip() for p in rule["filename_pattern"].split(",") if p.strip()]
+            if not any(fnmatch.fnmatchcase((a.get("filename") or "").lower(), p.lower()) for a in attachments for p in pats):
+                continue
+        return rule
+    return None
+
+
+def _pick_matching_attachment(attachments, rule):
+    if not attachments:
+        return None
+    if not rule or not rule.get("filename_pattern"):
+        return attachments[0]
+    pats = [p.strip().lower() for p in rule["filename_pattern"].split(",") if p.strip()]
+    for att in attachments:
+        fn = (att.get("filename") or "").lower()
+        if any(fnmatch.fnmatchcase(fn, p) for p in pats):
+            return att
+    return None
+
+
+def _save_private_attachment(filename, content):
+    return frappe.get_doc({
+        "doctype": "File",
+        "file_name": filename,
+        "content": content,
+        "is_private": 1
+    }).save(ignore_permissions=True)
+
+
+def _compute_row_hash(account, item):
+    raw_narr = (item.get("narration") or "").strip().lower()
+    norm_narr = " ".join(raw_narr.split())
+    tx_dt = item.get("tx_date")
+    tx_tp = item.get("tx_type")
+    amt = flt(item.get("amount") or 0)
+    payload = f"{account}|{tx_dt}|{tx_tp}|{amt:.2f}|{norm_narr}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _is_duplicate_row(account, item, row_hash):
+    existing = frappe.get_all(
+        "Statement Staged Row",
+        filters={"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]},
+        limit=1
+    )
+    return bool(existing)
+
+
+def _resolve_file_bytes(file_url):
+    fdoc = frappe.get_doc("File", {"file_url": file_url})
+    content = fdoc.get_content()
+    if isinstance(content, str):
+        return content.encode("utf-8"), fdoc.file_name or file_url
+    return bytes(content), fdoc.file_name or file_url
+
+
+def _parse_date_val(val, fmt_key="auto"):
+    if isinstance(val, (datetime.date, datetime.datetime)):
+        return str(val.date() if isinstance(val, datetime.datetime) else val)
+    s = str(val or "").strip()
+    if not s:
+        return None
+    if fmt_key in DATE_FORMATS:
+        return str(datetime.datetime.strptime(s, DATE_FORMATS[fmt_key]).date())
+    for pat in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%d %B %Y", "%m/%d/%Y"):
+        try:
+            return str(datetime.datetime.strptime(s[:20], pat).date())
+        except ValueError:
+            continue
+    return str(getdate(s))
+
+
+def _parse_amount_val(val):
+    if isinstance(val, (int, float)):
+        return flt(val)
+    s = str(val or "").strip()
+    if not s:
+        return 0.0
+    neg = False
+    if s.startswith("(") and s.endswith(")"):
+        neg = True
+        s = s[1:-1]
+    s_low = s.lower()
+    if "dr" in s_low and "cr" not in s_low:
+        neg = True
+    cleaned = re.sub(r"[^0-9.-]", "", s)
+    if not cleaned or cleaned in ("-", ".", "-."):
+        return 0.0
+    num = flt(cleaned)
+    return -abs(num) if neg else num
+
+
+def _normalize_table_rows(matrix, rule):
+    date_fmt = getattr(rule, "date_format", "auto") or "auto"
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+
+    header_idx = None
+    col_map = {}
+    for i, row in enumerate(matrix):
+        cells = [str(c or "").strip() for c in row]
+        lows = [c.lower() for c in cells]
+        has_date = any("date" in c for c in lows)
+        has_amt = any(k in c for c in lows for k in ("debit", "credit", "withdrawal", "deposit", "amount", "dr", "cr"))
+        if has_date and has_amt:
+            header_idx = i
+            for idx, h in enumerate(lows):
+                if "date" in h and "val" not in h and "date" not in col_map:
+                    col_map["date"] = idx
+                elif "val" in h and "date" in h and "val_date" not in col_map:
+                    col_map["val_date"] = idx
+                elif any(k in h for k in ("narr", "particular", "desc", "merchant", "remark", "detail")) and "narration" not in col_map:
+                    col_map["narration"] = idx
+                elif any(k in h for k in ("ref", "utr", "chq", "cheque", "auth")) and "ref" not in col_map:
+                    col_map["ref"] = idx
+                elif any(k in h for k in ("debit", "withdrawal", "dr")) and "debit" not in col_map:
+                    col_map["debit"] = idx
+                elif any(k in h for k in ("credit", "deposit", "cr")) and "credit" not in col_map:
+                    col_map["credit"] = idx
+                elif "amount" in h and "amt" not in col_map:
+                    col_map["amt"] = idx
+                elif "bal" in h and "bal" not in col_map:
+                    col_map["bal"] = idx
+            break
+
+    if header_idx is None:
+        return []
+
+    out = []
+    for row in matrix[header_idx + 1 :]:
+        cells = [str(c or "").strip() if c is not None else "" for c in row]
+        if not any(cells):
+            continue
+        dt_raw = cells[col_map["date"]] if "date" in col_map and col_map["date"] < len(cells) else ""
+        if not dt_raw:
+            continue
+        try:
+            tx_dt = _parse_date_val(dt_raw, date_fmt)
+        except Exception:
+            continue
+
+        tx_type = None
+        amt = 0.0
+        if "debit" in col_map and col_map["debit"] < len(cells):
+            d_val = _parse_amount_val(cells[col_map["debit"]])
+            if abs(d_val) > 0:
+                tx_type = debit_type
+                amt = abs(d_val)
+        if tx_type is None and "credit" in col_map and col_map["credit"] < len(cells):
+            c_val = _parse_amount_val(cells[col_map["credit"]])
+            if abs(c_val) > 0:
+                tx_type = credit_type
+                amt = abs(c_val)
+        if tx_type is None and "amt" in col_map and col_map["amt"] < len(cells):
+            raw_a = _parse_amount_val(cells[col_map["amt"]])
+            if abs(raw_a) > 0:
+                tx_type = credit_type if raw_a > 0 else debit_type
+                amt = abs(raw_a)
+
+        if not tx_type or amt <= 0:
+            continue
+
+        narr = cells[col_map["narration"]] if "narration" in col_map and col_map["narration"] < len(cells) else ""
+        if not narr:
+            narr = " ".join(c for c in cells if c)[:140]
+        val_dt = None
+        if "val_date" in col_map and col_map["val_date"] < len(cells) and cells[col_map["val_date"]]:
+            try:
+                val_dt = _parse_date_val(cells[col_map["val_date"]], date_fmt)
+            except Exception:
+                val_dt = None
+        ref_no = cells[col_map["ref"]] if "ref" in col_map and col_map["ref"] < len(cells) else ""
+        bal_after = _parse_amount_val(cells[col_map["bal"]]) if "bal" in col_map and col_map["bal"] < len(cells) and cells[col_map["bal"]] else None
+
+        out.append({
+            "tx_date": tx_dt,
+            "value_date": val_dt,
+            "tx_type": tx_type,
+            "amount": amt,
+            "narration": narr,
+            "reference_no": ref_no,
+            "balance_after": bal_after,
+        })
+    return out
+
+
+def _extract_csv_rows(raw_bytes, rule):
+    text = raw_bytes.decode("utf-8-sig", errors="replace")
+    reader = csv.reader(io.StringIO(text))
+    return _normalize_table_rows(list(reader), rule)
+
+
+def _extract_excel_rows(raw_bytes, fname, rule):
+    low_fn = (fname or "").lower()
+    if low_fn.endswith(".xls"):
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw_bytes)
+        sheet = book.sheet_by_index(0)
+        matrix = [[sheet.cell_value(r, c) for c in range(sheet.ncols)] for r in range(sheet.nrows)]
+        return _normalize_table_rows(matrix, rule)
+    import openpyxl
+    wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+    ws = wb.active
+    matrix = [list(r) for r in ws.iter_rows(values_only=True)]
+    return _normalize_table_rows(matrix, rule)
+
+
+def _extract_pdf_rows(raw_bytes, rule):
+    import pdfplumber
+    from pypdf import PdfReader
+
+    pwd = rule.get_password("pdf_password") if hasattr(rule, "get_password") else None
+    pdf_stream = io.BytesIO(raw_bytes)
+    if pwd:
+        reader = PdfReader(pdf_stream)
+        if reader.is_encrypted:
+            reader.decrypt(pwd)
+        writer = io.BytesIO()
+        from pypdf import PdfWriter
+        pw = PdfWriter()
+        for page in reader.pages:
+            pw.add_page(page)
+        pw.write(writer)
+        pdf_stream = io.BytesIO(writer.getvalue())
+
+    extracted = []
+    with pdfplumber.open(pdf_stream) as pdf:
+        for page in pdf.pages:
+            tables = page.extract_tables() or []
+            for tbl in tables:
+                extracted.extend(_normalize_table_rows(tbl, rule))
+            if not extracted:
+                txt = page.extract_text() or ""
+                if txt.strip():
+                    lines = [line.split("  ") for line in txt.splitlines() if line.strip()]
+                    extracted.extend(_normalize_table_rows(lines, rule))
+                else:
+                    try:
+                        import pytesseract
+                        img = page.to_image(resolution=200).original
+                        ocr_txt = pytesseract.image_to_string(img) or ""
+                        lines = [line.split("  ") for line in ocr_txt.splitlines() if line.strip()]
+                        extracted.extend(_normalize_table_rows(lines, rule))
+                    except Exception:
+                        pass
+    return extracted
+
+
+def _extract_rows_from_file(file_url, rule):
+    raw_bytes, fname = _resolve_file_bytes(file_url)
+    pkey = (getattr(rule, "parser_key", "auto") or "auto").lower()
+    low_fn = (fname or "").lower()
+    if pkey == "csv_generic" or (pkey == "auto" and low_fn.endswith(".csv")):
+        return _extract_csv_rows(raw_bytes, rule)
+    if pkey == "excel_generic" or (pkey == "auto" and (low_fn.endswith(".xlsx") or low_fn.endswith(".xls"))):
+        return _extract_excel_rows(raw_bytes, fname, rule)
+    return _extract_pdf_rows(raw_bytes, rule)
+
+
+def _create_ledger_entry_for_row(log_doc, row):
+    company = log_doc.company
+    target_account = log_doc.target_account
+    if not company or not target_account:
+        frappe.throw("Email Statement Log requires company and target_account before importing.")
+
+    amt = flt(row.amount)
+    if amt <= 0:
+        frappe.throw("Staged row amount must be positive.")
+
+    tx_type = row.tx_type or "Expense"
+    desc = (row.narration or "").strip()
+    if row.reference_no:
+        desc = f"{desc} [Ref: {row.reference_no.strip()}]" if desc else f"Ref: {row.reference_no.strip()}"
+
+    counter_acc = row.suggested_account
+    tags = []
+    payload = {
+        "tx_type": tx_type,
+        "description": desc,
+        "amount": amt,
+        "source_account": target_account if tx_type in ("Expense", "Transfer") else "",
+        "destination_account": counter_acc if tx_type == "Expense" else (target_account if tx_type == "Income" else counter_acc or ""),
+        "notes": desc,
+        "tags": tags,
+    }
+    rule_res = evaluate_rules(payload, company=company)
+    mut = rule_res.get("payload") or payload
+    tx_type = mut.get("tx_type") or tx_type
+    amt = flt(mut.get("amount") or amt)
+    desc = (mut.get("description") or desc).strip()
+    tags = mut.get("tags") or []
+    if mut.get("destination_account"):
+        counter_acc = mut["destination_account"]
+
+    if not counter_acc:
+        frappe.throw(f"No counter account resolved for row {row.line_no}: {desc}")
+
+    post_date = str(getdate(row.tx_date))
+    to_root_type = frappe.db.get_value("Account", counter_acc, "root_type")
+
+    if tx_type == "Expense" and to_root_type == "Expense" and frappe.db.exists("DocType", "Quick Expense"):
+        qe = frappe.new_doc("Quick Expense")
+        qe.posting_date = post_date
+        qe.company = company
+        qe.paid_from = target_account
+        qe.expense_account = counter_acc
+        qe.amount = amt
+        qe.description = desc or counter_acc
+        qe.flags.ignore_permissions = True
+        qe.insert()
+        qe.submit()
+        if getattr(qe, "journal_entry", None) and tags:
+            DocTags("Journal Entry").add(qe.journal_entry, *tags)
+        return "Quick Expense", qe.name
+
+    je = frappe.new_doc("Journal Entry")
+    je.voucher_type = "Journal Entry"
+    je.company = company
+    je.posting_date = post_date
+    je.user_remark = desc or f"{tx_type}: {target_account} -> {counter_acc}"
+
+    if tx_type == "Expense":
+        dr_acc, cr_acc = counter_acc, target_account
+    elif tx_type == "Income":
+        dr_acc, cr_acc = target_account, counter_acc
+    else:
+        dr_acc = mut.get("destination_account") or counter_acc
+        cr_acc = mut.get("source_account") or target_account
+
+    je.append("accounts", {"account": dr_acc, "debit_in_account_currency": amt, "credit_in_account_currency": 0})
+    je.append("accounts", {"account": cr_acc, "debit_in_account_currency": 0, "credit_in_account_currency": amt})
+    je.flags.ignore_permissions = True
+    je.insert()
+    je.submit()
+    if tags:
+        DocTags("Journal Entry").add(je.name, *tags)
+    return "Journal Entry", je.name
+
+
+def _fetch_unread_statement_messages():
+    return []

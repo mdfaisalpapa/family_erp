@@ -174,6 +174,11 @@ scheduler_events = {
 	"daily": [
 		"family_erp.recurring.run_daily_recurring_transactions"
 	],
+	"cron": {
+		"*/15 * * * *": [
+			"family_erp.tasks.email_statements.poll_and_import_statements"
+		]
+	},
 }
 
 # Testing

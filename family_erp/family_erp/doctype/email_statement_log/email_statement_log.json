@@ -1,0 +1,156 @@
+{
+ "actions": [],
+ "autoname": "naming_series:",
+ "creation": "2026-12-12 14:51:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "naming_series",
+  "message_id",
+  "received_on",
+  "status",
+  "from_address",
+  "subject",
+  "statement_rule",
+  "company",
+  "target_account",
+  "attachment_file",
+  "file_hash",
+  "rows_parsed",
+  "rows_imported",
+  "rows_skipped",
+  "staged_rows",
+  "error_log"
+ ],
+ "fields": [
+  {
+   "default": "STMT-LOG-.YYYY.-.#####",
+   "fieldname": "naming_series",
+   "fieldtype": "Select",
+   "label": "Series",
+   "options": "STMT-LOG-.YYYY.-.#####",
+   "reqd": 1
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Message ID",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "received_on",
+   "fieldtype": "Datetime",
+   "in_list_view": 1,
+   "label": "Received On"
+  },
+  {
+   "default": "Fetched",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Fetched\nUnmatched\nParsed\nPartial\nImported\nFailed",
+   "reqd": 1
+  },
+  {
+   "fieldname": "from_address",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "From Address"
+  },
+  {
+   "fieldname": "subject",
+   "fieldtype": "Data",
+   "label": "Subject"
+  },
+  {
+   "fieldname": "statement_rule",
+   "fieldtype": "Link",
+   "label": "Statement Rule",
+   "options": "Statement Email Rule"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "target_account",
+   "fieldtype": "Link",
+   "label": "Target Account",
+   "options": "Account"
+  },
+  {
+   "fieldname": "attachment_file",
+   "fieldtype": "Attach",
+   "label": "Attachment File"
+  },
+  {
+   "fieldname": "file_hash",
+   "fieldtype": "Data",
+   "label": "File Hash",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "rows_parsed",
+   "fieldtype": "Int",
+   "label": "Rows Parsed",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "rows_imported",
+   "fieldtype": "Int",
+   "label": "Rows Imported",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "rows_skipped",
+   "fieldtype": "Int",
+   "label": "Rows Skipped",
+   "read_only": 1
+  },
+  {
+   "fieldname": "staged_rows",
+   "fieldtype": "Table",
+   "label": "Staged Rows",
+   "options": "Statement Staged Row"
+  },
+  {
+   "fieldname": "error_log",
+   "fieldtype": "Long Text",
+   "label": "Error Log",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-12 14:51:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Email Statement Log",
+ "naming_rule": "By \"Naming Series\" field",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

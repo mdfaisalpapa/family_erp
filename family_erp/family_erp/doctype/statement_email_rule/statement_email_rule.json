@@ -1,0 +1,151 @@
+{
+ "actions": [],
+ "autoname": "field:rule_name",
+ "creation": "2026-12-12 14:51:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "rule_name",
+  "enabled",
+  "priority",
+  "company",
+  "target_account",
+  "auto_import",
+  "from_pattern",
+  "subject_pattern",
+  "filename_pattern",
+  "parser_key",
+  "date_format",
+  "pdf_password",
+  "debit_tx_type",
+  "credit_tx_type",
+  "default_counter_account"
+ ],
+ "fields": [
+  {
+   "fieldname": "rule_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Rule Name",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Enabled"
+  },
+  {
+   "default": "100",
+   "fieldname": "priority",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Priority"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "target_account",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Target Account",
+   "options": "Account",
+   "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "auto_import",
+   "fieldtype": "Check",
+   "label": "Auto Import"
+  },
+  {
+   "fieldname": "from_pattern",
+   "fieldtype": "Data",
+   "label": "From Pattern",
+   "reqd": 1
+  },
+  {
+   "fieldname": "subject_pattern",
+   "fieldtype": "Data",
+   "label": "Subject Pattern"
+  },
+  {
+   "default": "*.pdf,*.xlsx,*.xls,*.csv",
+   "fieldname": "filename_pattern",
+   "fieldtype": "Data",
+   "label": "Filename Pattern"
+  },
+  {
+   "default": "auto",
+   "fieldname": "parser_key",
+   "fieldtype": "Select",
+   "label": "Parser Key",
+   "options": "auto\nexcel_generic\ncsv_generic\npdf_generic"
+  },
+  {
+   "default": "auto",
+   "fieldname": "date_format",
+   "fieldtype": "Select",
+   "label": "Date Format",
+   "options": "auto\nDD/MM/YYYY\nMM/DD/YYYY\nYYYY-MM-DD"
+  },
+  {
+   "fieldname": "pdf_password",
+   "fieldtype": "Password",
+   "label": "PDF Password"
+  },
+  {
+   "default": "Expense",
+   "fieldname": "debit_tx_type",
+   "fieldtype": "Select",
+   "label": "Debit Transaction Type",
+   "options": "Expense\nTransfer\nIncome"
+  },
+  {
+   "default": "Income",
+   "fieldname": "credit_tx_type",
+   "fieldtype": "Select",
+   "label": "Credit Transaction Type",
+   "options": "Income\nTransfer\nExpense"
+  },
+  {
+   "fieldname": "default_counter_account",
+   "fieldtype": "Link",
+   "label": "Default Counter Account",
+   "options": "Account"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-12 14:51:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Statement Email Rule",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "priority",
+ "sort_order": "ASC",
+ "states": []
+}

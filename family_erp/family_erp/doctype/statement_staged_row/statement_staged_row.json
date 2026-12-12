@@ -1,0 +1,120 @@
+{
+ "actions": [],
+ "creation": "2026-12-12 14:51:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "line_no",
+  "tx_date",
+  "value_date",
+  "tx_type",
+  "amount",
+  "narration",
+  "reference_no",
+  "balance_after",
+  "suggested_account",
+  "stage_status",
+  "imported_reference",
+  "row_hash",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "line_no",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Line No",
+   "reqd": 1
+  },
+  {
+   "fieldname": "tx_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Transaction Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "value_date",
+   "fieldtype": "Date",
+   "label": "Value Date"
+  },
+  {
+   "default": "Expense",
+   "fieldname": "tx_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Transaction Type",
+   "options": "Expense\nIncome\nTransfer",
+   "reqd": 1
+  },
+  {
+   "fieldname": "amount",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount",
+   "reqd": 1
+  },
+  {
+   "fieldname": "narration",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Narration",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reference_no",
+   "fieldtype": "Data",
+   "label": "Reference No"
+  },
+  {
+   "fieldname": "balance_after",
+   "fieldtype": "Currency",
+   "label": "Balance After"
+  },
+  {
+   "fieldname": "suggested_account",
+   "fieldtype": "Link",
+   "label": "Suggested Account",
+   "options": "Account"
+  },
+  {
+   "default": "Pending",
+   "fieldname": "stage_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Stage Status",
+   "options": "Pending\nDuplicate\nImported\nSkipped\nError",
+   "reqd": 1
+  },
+  {
+   "fieldname": "imported_reference",
+   "fieldtype": "Data",
+   "label": "Imported Reference",
+   "read_only": 1
+  },
+  {
+   "fieldname": "row_hash",
+   "fieldtype": "Data",
+   "label": "Row Hash",
+   "read_only": 1
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-12 14:51:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Statement Staged Row",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

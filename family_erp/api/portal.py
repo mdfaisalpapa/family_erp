@@ -2739,3 +2739,209 @@ def delete_transaction_attachment(file_name):
 	frappe.db.commit()
 
 	return {"ok": True, "deleted": file_name, "voucher_no": file_row.attached_to_name}
+
+
+def _validate_account_in_company(account: str | None, company: str, label: str = "Account"):
+	if not account:
+		return
+	acc_company = frappe.db.get_value("Account", account, "company")
+	if not acc_company:
+		frappe.throw(_("{0} '{1}' does not exist.").format(label, account))
+	if acc_company != company:
+		frappe.throw(_("{0} '{1}' does not belong to company '{2}'.").format(label, account, company), frappe.PermissionError)
+
+
+def _serialize_statement_rule(rule_doc) -> dict:
+	return {
+		"name": rule_doc.name,
+		"rule_name": rule_doc.rule_name,
+		"enabled": int(rule_doc.enabled or 0),
+		"priority": int(rule_doc.priority or 100),
+		"company": rule_doc.company,
+		"target_account": rule_doc.target_account,
+		"auto_import": int(rule_doc.auto_import or 0),
+		"from_pattern": rule_doc.from_pattern or "",
+		"subject_pattern": rule_doc.subject_pattern or "",
+		"filename_pattern": rule_doc.filename_pattern or "*.pdf,*.xlsx,*.xls,*.csv",
+		"parser_key": rule_doc.parser_key or "auto",
+		"date_format": rule_doc.date_format or "auto",
+		"debit_tx_type": rule_doc.debit_tx_type or "Expense",
+		"credit_tx_type": rule_doc.credit_tx_type or "Income",
+		"default_counter_account": rule_doc.default_counter_account or "",
+	}
+
+
+def _serialize_statement_log(log_doc) -> dict:
+	staged = [
+		{
+			"name": r.name,
+			"line_no": r.line_no,
+			"tx_date": str(r.tx_date) if r.tx_date else "",
+			"value_date": str(r.value_date) if r.value_date else "",
+			"tx_type": r.tx_type,
+			"amount": float(r.amount or 0),
+			"narration": r.narration or "",
+			"reference_no": r.reference_no or "",
+			"balance_after": float(r.balance_after) if r.balance_after is not None else None,
+			"suggested_account": r.suggested_account or "",
+			"stage_status": r.stage_status or "Pending",
+			"imported_reference": r.imported_reference or "",
+			"notes": r.notes or "",
+		}
+		for r in (log_doc.staged_rows or [])
+	]
+	return {
+		"name": log_doc.name,
+		"message_id": log_doc.message_id,
+		"received_on": str(log_doc.received_on) if log_doc.received_on else "",
+		"status": log_doc.status,
+		"from_address": log_doc.from_address or "",
+		"subject": log_doc.subject or "",
+		"statement_rule": log_doc.statement_rule or "",
+		"company": log_doc.company or "",
+		"target_account": log_doc.target_account or "",
+		"attachment_file": log_doc.attachment_file or "",
+		"rows_parsed": int(log_doc.rows_parsed or 0),
+		"rows_imported": int(log_doc.rows_imported or 0),
+		"rows_skipped": int(log_doc.rows_skipped or 0),
+		"error_log": log_doc.error_log or "",
+		"staged_rows": staged,
+	}
+
+
+@frappe.whitelist()
+def get_statement_rules():
+	company, can_write = _resolve_portal_company()
+	rule_names = frappe.get_all(
+		"Statement Email Rule",
+		filters={"company": company},
+		pluck="name",
+		order_by="priority asc, rule_name asc",
+	)
+	rules = [_serialize_statement_rule(frappe.get_doc("Statement Email Rule", n)) for n in rule_names]
+	accounts = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 0, "disabled": 0},
+		fields=["name", "account_name", "account_type", "root_type"],
+		order_by="account_name asc",
+	)
+	return {
+		"company": company,
+		"can_write": can_write,
+		"rules": rules,
+		"accounts": accounts,
+	}
+
+
+@frappe.whitelist()
+def save_statement_rule(
+	rule_name=None,
+	enabled=1,
+	priority=100,
+	target_account=None,
+	auto_import=0,
+	from_pattern="",
+	subject_pattern="",
+	filename_pattern="*.pdf,*.xlsx,*.xls,*.csv",
+	parser_key="auto",
+	date_format="auto",
+	pdf_password="",
+	debit_tx_type="Expense",
+	credit_tx_type="Income",
+	default_counter_account=None,
+):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	rule_name = (rule_name or "").strip()
+	if not rule_name:
+		frappe.throw(_("Rule Name is required."))
+	if not target_account:
+		frappe.throw(_("Target Account is required."))
+	if not (from_pattern or "").strip():
+		frappe.throw(_("From Pattern is required."))
+
+	_validate_account_in_company(target_account, company, "Target Account")
+	_validate_account_in_company(default_counter_account, company, "Default Counter Account")
+
+	if frappe.db.exists("Statement Email Rule", rule_name):
+		doc = frappe.get_doc("Statement Email Rule", rule_name)
+		if doc.company != company:
+			frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+	else:
+		doc = frappe.new_doc("Statement Email Rule")
+		doc.rule_name = rule_name
+		doc.company = company
+
+	doc.enabled = 1 if int(enabled or 0) else 0
+	doc.priority = int(priority or 100)
+	doc.target_account = target_account
+	doc.auto_import = 1 if int(auto_import or 0) else 0
+	doc.from_pattern = (from_pattern or "").strip()
+	doc.subject_pattern = (subject_pattern or "").strip()
+	doc.filename_pattern = (filename_pattern or "*.pdf,*.xlsx,*.xls,*.csv").strip()
+	doc.parser_key = parser_key or "auto"
+	doc.date_format = date_format or "auto"
+	if pdf_password:
+		doc.pdf_password = pdf_password
+	doc.debit_tx_type = debit_tx_type or "Expense"
+	doc.credit_tx_type = credit_tx_type or "Income"
+	doc.default_counter_account = default_counter_account or None
+	doc.save(ignore_permissions=True)
+	frappe.db.commit()
+
+	return {"ok": True, "rule": _serialize_statement_rule(doc)}
+
+
+@frappe.whitelist()
+def get_statement_logs(limit=25):
+	company, can_write = _resolve_portal_company()
+	lim = max(1, min(int(limit or 25), 100))
+	log_names = frappe.get_all(
+		"Email Statement Log",
+		filters={"company": company},
+		pluck="name",
+		order_by="received_on desc, creation desc",
+		limit_page_length=lim,
+	)
+	logs = [_serialize_statement_log(frappe.get_doc("Email Statement Log", n)) for n in log_names]
+	return {"company": company, "can_write": can_write, "logs": logs}
+
+
+@frappe.whitelist()
+def parse_statement_log_portal(log_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_company = frappe.db.get_value("Email Statement Log", log_name, "company")
+	if log_company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+
+	from family_erp.tasks.email_statements import parse_statement_log
+
+	parse_statement_log(log_name)
+	frappe.db.commit()
+	doc = frappe.get_doc("Email Statement Log", log_name)
+	return {"ok": True, "log": _serialize_statement_log(doc)}
+
+
+@frappe.whitelist()
+def import_statement_log_portal(log_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_company = frappe.db.get_value("Email Statement Log", log_name, "company")
+	if log_company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+
+	from family_erp.tasks.email_statements import import_staged_rows
+
+	import_staged_rows(log_name)
+	frappe.db.commit()
+	doc = frappe.get_doc("Email Statement Log", log_name)
+	return {"ok": True, "log": _serialize_statement_log(doc)}

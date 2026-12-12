@@ -2932,6 +2932,7 @@
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="recurring" onclick="switchSettingsTab('recurring')">Recurring Rules</button>
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="automation" onclick="switchSettingsTab('automation')">Automation Rules</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="statements" onclick="switchSettingsTab('statements')">Statements</button>
         <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">Settings</button>
       </div>
       <div class="settings-modal-body">
@@ -3123,6 +3124,33 @@
             <div id="rules-groups-container" class="rules-group-list">
               <div style="color: var(--text-muted); font-size: 0.85rem;">Open Settings to load automation rules...</div>
             </div>
+          </div>
+        </div>
+        <div class="settings-panel" data-settings-panel="statements" hidden>
+          <div class="panel-card" style="margin-bottom: 1rem;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">Statement Email Rules</h3>
+              <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
+            </div>
+            {% if can_write %}
+            <form id="stmt-rule-form" onsubmit="saveStatementRuleForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.55rem;margin-bottom:0.85rem;">
+              <input type="text" id="stmt-rule-name" class="form-control" placeholder="Rule Name *" required>
+              <input type="text" id="stmt-from-pattern" class="form-control" placeholder="From Pattern (regex) *" required>
+              <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
+              <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
+              <select id="stmt-target-account" class="form-control" required><option value="">Target Account *</option></select>
+              <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
+              <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
+              <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
+              <button type="submit" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save Rule</button>
+            </form>
+            {% endif %}
+            <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load rules...</div>
+          </div>
+          <div class="panel-card">
+            <div class="panel-header"><h3 class="panel-title">Email Statement Logs</h3></div>
+            <div id="stmt-logs-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load logs...</div>
           </div>
         </div>
       </div>
@@ -3671,6 +3699,142 @@
       if (tabKey === 'recurring' && !recurringLoadedOnce) {
         loadRecurringRules();
       }
+      if (tabKey === 'statements') {
+        loadStatementData();
+      }
+    }
+
+    let stmtRulesCache = [];
+    let stmtLogsCache = [];
+    function loadStatementData() {
+      frappe.call({
+        method: 'family_erp.api.portal.get_statement_rules',
+        callback: (r) => {
+          const data = r.message || {};
+          stmtRulesCache = data.rules || [];
+          const accounts = data.accounts || [];
+          const tSel = document.getElementById('stmt-target-account');
+          const cSel = document.getElementById('stmt-counter-account');
+          if (tSel && cSel) {
+            const opts = accounts.map(a => `<option value="${escapeHtml(a.name)}">${escapeHtml(a.account_name)} (${escapeHtml(a.account_type || a.root_type || '')})</option>`).join('');
+            tSel.innerHTML = '<option value="">Target Account *</option>' + opts;
+            cSel.innerHTML = '<option value="">Default Counter Account</option>' + opts;
+          }
+          renderStatementRules();
+        }
+      });
+      frappe.call({
+        method: 'family_erp.api.portal.get_statement_logs',
+        args: { limit: 25 },
+        callback: (r) => {
+          stmtLogsCache = (r.message && r.message.logs) || [];
+          renderStatementLogs();
+        }
+      });
+    }
+
+    function renderStatementRules() {
+      const el = document.getElementById('stmt-rules-list');
+      if (!el) return;
+      if (!stmtRulesCache.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);">No statement rules configured for this company.</div>';
+        return;
+      }
+      el.innerHTML = stmtRulesCache.map(r => `
+        <div style="display:flex;justify-content:space-between;align-items:center;padding:0.45rem 0;border-bottom:1px solid var(--border-color);gap:0.5rem;flex-wrap:wrap;">
+          <div>
+            <strong>${escapeHtml(r.rule_name)}</strong>
+            <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escapeHtml(r.from_pattern)} · ${escapeHtml(r.target_account)} ${r.auto_import ? '· Auto' : ''}</span>
+          </div>
+          {% if can_write %}<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="editStatementRule('${escapeHtml(r.rule_name)}')">Edit</button>{% endif %}
+        </div>
+      `).join('');
+    }
+
+    function editStatementRule(ruleName) {
+      const r = stmtRulesCache.find(x => x.rule_name === ruleName);
+      if (!r) return;
+      document.getElementById('stmt-rule-name').value = r.rule_name;
+      document.getElementById('stmt-from-pattern').value = r.from_pattern;
+      document.getElementById('stmt-subject-pattern').value = r.subject_pattern;
+      document.getElementById('stmt-filename-pattern').value = r.filename_pattern;
+      document.getElementById('stmt-target-account').value = r.target_account;
+      document.getElementById('stmt-counter-account').value = r.default_counter_account || '';
+      document.getElementById('stmt-debit-type').value = r.debit_tx_type;
+      document.getElementById('stmt-credit-type').value = r.credit_tx_type;
+      document.getElementById('stmt-auto-import').checked = !!r.auto_import;
+    }
+
+    function saveStatementRuleForm(ev) {
+      ev.preventDefault();
+      frappe.call({
+        method: 'family_erp.api.portal.save_statement_rule',
+        args: {
+          rule_name: document.getElementById('stmt-rule-name').value,
+          from_pattern: document.getElementById('stmt-from-pattern').value,
+          subject_pattern: document.getElementById('stmt-subject-pattern').value,
+          filename_pattern: document.getElementById('stmt-filename-pattern').value,
+          target_account: document.getElementById('stmt-target-account').value,
+          default_counter_account: document.getElementById('stmt-counter-account').value || null,
+          debit_tx_type: document.getElementById('stmt-debit-type').value,
+          credit_tx_type: document.getElementById('stmt-credit-type').value,
+          auto_import: document.getElementById('stmt-auto-import').checked ? 1 : 0,
+        },
+        callback: () => {
+          showToast('Statement rule saved');
+          loadStatementData();
+        }
+      });
+    }
+
+    function renderStatementLogs() {
+      const el = document.getElementById('stmt-logs-list');
+      if (!el) return;
+      if (!stmtLogsCache.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);">No statement logs found.</div>';
+        return;
+      }
+      el.innerHTML = stmtLogsCache.map((log, idx) => `
+        <div style="padding:0.5rem 0;border-bottom:1px solid var(--border-color);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <div>
+              <strong>${escapeHtml(log.name)}</strong> · <span class="pie-period-badge">${escapeHtml(log.status)}</span>
+              <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escapeHtml(log.subject || log.from_address)} · Parsed: ${log.rows_parsed}, Imported: ${log.rows_imported}, Skipped: ${log.rows_skipped}</span>
+            </div>
+            <div style="display:flex;gap:0.35rem;">
+              <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogRows(${idx})">Rows (${(log.staged_rows || []).length})</button>
+              {% if can_write %}
+              <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="parseStatementLogPortal('${escapeHtml(log.name)}')">Parse</button>
+              <button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="importStatementLogPortal('${escapeHtml(log.name)}')">Import</button>
+              {% endif %}
+            </div>
+          </div>
+          <div id="stmt-log-rows-${idx}" style="display:none;margin-top:0.45rem;overflow-x:auto;">
+            ${(log.staged_rows || []).length ? `<table style="width:100%;font-size:0.76rem;border-collapse:collapse;"><thead><tr><th align="left">Date</th><th align="left">Type</th><th align="right">Amount</th><th align="left">Narration</th><th align="left">Account</th><th align="left">Status</th><th align="left">Ref</th></tr></thead><tbody>${log.staged_rows.map(r => `<tr><td>${escapeHtml(r.tx_date)}</td><td>${escapeHtml(r.tx_type)}</td><td align="right">${r.amount}</td><td>${escapeHtml(r.narration)}</td><td>${escapeHtml(r.suggested_account)}</td><td>${escapeHtml(r.stage_status)}</td><td>${escapeHtml(r.imported_reference)}</td></tr>`).join('')}</tbody></table>` : '<div style="color:var(--text-muted);">No staged rows.</div>'}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function toggleStatementLogRows(idx) {
+      const el = document.getElementById(`stmt-log-rows-${idx}`);
+      if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    }
+
+    function parseStatementLogPortal(logName) {
+      frappe.call({
+        method: 'family_erp.api.portal.parse_statement_log_portal',
+        args: { log_name: logName },
+        callback: () => { showToast('Parsed statement log'); loadStatementData(); }
+      });
+    }
+
+    function importStatementLogPortal(logName) {
+      frappe.call({
+        method: 'family_erp.api.portal.import_statement_log_portal',
+        args: { log_name: logName },
+        callback: () => { showToast('Imported staged rows'); loadStatementData(); }
+      });
     }
 
     function toggleRecurringForm(forceState, isEdit) {
