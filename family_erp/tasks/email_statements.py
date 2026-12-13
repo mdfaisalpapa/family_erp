@@ -587,6 +587,129 @@ def _extract_excel_rows(raw_bytes, fname, rule):
     return _normalize_table_rows(matrix, rule)
 
 
+_HDFC_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\|\s*(?P<time>\d{2}:\d{2})\s+(?P<body>.+?)\s+(?:(?P<sign>[+-])\s*)?C\s*(?P<amt>[0-9,]+(?:\.[0-9]{1,2})?)\s+[a-zA-Z0-9]+$"
+)
+
+
+def _is_hdfc_cc_statement(pages_text, pkey="auto"):
+    if (pkey or "").lower() == "hdfc_cc_pdf":
+        return True
+    joined = "\n".join(pages_text or []).upper()
+    if "HDFC BANK CREDIT CARDS" in joined or "CREDIT CARD STATEMENT" in joined:
+        return True
+    return any(re.search(r"\d{2}/\d{2}/\d{4}\|\s*\d{2}:\d{2}\s+.+?\s+C\s*[0-9,]", t or "") for t in (pages_text or []))
+
+
+def _clean_hdfc_body(body):
+    text = re.sub(r"\s+", " ", (body or "").strip())
+    # Strip trailing rewards delta like '+ 50' or '- 5' when present right before amount
+    text = re.sub(r"\s+[+-]\s+\d+(?:\.\d+)?\s*$", "", text)
+    return text.strip()
+
+
+def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
+    debit_type = (getattr(rule, "debit_tx_type", None) or "Expense").strip()
+    credit_type = (getattr(rule, "credit_tx_type", None) or "Income").strip()
+    date_fmt = getattr(rule, "date_format", None) or "auto"
+    current_suffix = None
+    detected_suffixes = []
+    extracted = []
+
+    for page_txt in pages_text or []:
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings:
+                current_suffix = detected
+        if mappings and current_suffix is None:
+            continue
+
+        override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        eff_rule = _SectionRuleProxy(rule, override) if override else rule
+
+        lines = [ln.strip() for ln in page_txt.splitlines() if ln.strip()]
+        idx = 0
+        while idx < len(lines):
+            ln = lines[idx]
+            m = _HDFC_TX_LINE_RE.match(ln)
+            if m:
+                raw_dt = m.group("date")
+                try:
+                    tx_dt = _parse_date_val(raw_dt, date_fmt)
+                except Exception:
+                    idx += 1
+                    continue
+                amt = _parse_amount_val(m.group("amt"))
+                if amt is None or amt <= 0:
+                    idx += 1
+                    continue
+                body = _clean_hdfc_body(m.group("body"))
+                # Collect trailing continuation fragment if next line is an un-prefixed ref/suffix fragment
+                if idx + 1 < len(lines):
+                    nxt = lines[idx + 1]
+                    if not _HDFC_TX_LINE_RE.match(nxt) and not re.match(r"^[A-Z]{2,}[A-Z0-9\-_/\s]*\(Ref#\s*$", nxt) and not any(h in nxt.upper() for h in ("TRANSACTIONS TOTAL", "REWARDS PROGRAM", "GST SUMMARY", "IMPORTANT INFORMATION", "OFFERS ON YOUR CARD", "PAGE ")):
+                        if re.match(r"^[A-Za-z0-9_.-]+\)?$", nxt) or nxt.endswith(")"):
+                            body = f"{body} {nxt}".strip()
+                            idx += 1
+                # If the line immediately above this tx was a wrapped description/ref fragment belonging to the PREVIOUS tx,
+                # attach it to extracted[-1] instead of bleeding it into the current tx.
+                if extracted and idx > 0:
+                    prev = lines[idx - 1]
+                    is_prev_fragment = (
+                        not _HDFC_TX_LINE_RE.match(prev)
+                        and not prev.startswith("Page ")
+                        and "CKYC ID" not in prev
+                        and not any(h in prev.upper() for h in ("TRANSACTIONS TOTAL", "REWARDS PROGRAM", "GST SUMMARY", "IMPORTANT INFORMATION", "OFFERS ON YOUR CARD", "DATE & TIME", "PAYMENTS/CREDITS"))
+                        and not (prev.isupper() and len(prev.split()) <= 5 and "(REF#" not in prev.upper())
+                    )
+                    if is_prev_fragment:
+                        clean_prev = re.sub(r"\s+[+-]\s+\d+(?:\.\d+)?\s*$", "", prev).strip()
+                        if clean_prev and clean_prev not in extracted[-1]["narration"]:
+                            extracted[-1]["narration"] = f"{extracted[-1]['narration']} {clean_prev}"[:240]
+                            ref_p = re.search(r"\(Ref#\s*([^)]+)\)", extracted[-1]["narration"], flags=re.IGNORECASE)
+                            if ref_p:
+                                extracted[-1]["reference_no"] = ref_p.group(1).strip()
+
+                upper_body = body.upper()
+                has_plus_prefix = bool(re.match(r"^[+-]\s+", body)) or bool(re.search(r"\s+\+\s+[0-9,]", body))
+                is_credit = (
+                    m.group("sign") == "+"
+                    or has_plus_prefix
+                    or "BPPY PYMT" in upper_body
+                    or "CREDIT CARD PAYMENT" in upper_body
+                    or upper_body.startswith("REV ")
+                    or upper_body.startswith("REF ")
+                )
+                tx_type = credit_type if is_credit else debit_type
+                ref_m = re.search(r"\(Ref#\s*([^)]+)\)", body, flags=re.IGNORECASE)
+                ref_no = ref_m.group(1).strip() if ref_m else ""
+                item = {
+                    "tx_date": tx_dt,
+                    "value_date": tx_dt,
+                    "tx_type": tx_type,
+                    "amount": amt,
+                    "narration": body[:240],
+                    "reference_no": ref_no,
+                    "balance_after": None,
+                }
+                if override:
+                    item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        item["suggested_account"] = override["default_counter_account"]
+                extracted.append(item)
+            idx += 1
+
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
 def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
@@ -606,12 +729,15 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
         pdf_stream = io.BytesIO(writer.getvalue())
 
     mappings = _parse_account_mappings(rule)
+    pkey = (getattr(rule, "parser_key", "auto") or "auto").lower()
     current_suffix = None
     detected_suffixes = []
     extracted = []
     with pdfplumber.open(pdf_stream) as pdf:
-        for page in pdf.pages:
-            txt = page.extract_text() or ""
+        pages_text = [page.extract_text() or "" for page in pdf.pages]
+        if _is_hdfc_cc_statement(pages_text, pkey=pkey):
+            return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
+        for page, txt in zip(pdf.pages, pages_text):
             if "TRANSACTION DETAILS" in txt.upper():
                 detected = _detect_page_account_suffix(txt, mappings.keys() if mappings else None)
                 if detected:
