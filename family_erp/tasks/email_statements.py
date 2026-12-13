@@ -121,8 +121,9 @@ def parse_statement_log(log_name):
         log_doc.set("staged_rows", [])
         seen = set()
         for idx, item in enumerate(raw_rows, start=1):
-            rh = _compute_row_hash(log_doc.target_account, item)
-            dup = rh in seen or _is_duplicate_row(log_doc.target_account, item, rh)
+            row_target = item.get("target_account") or log_doc.target_account
+            rh = _compute_row_hash(row_target, item)
+            dup = rh in seen or _is_duplicate_row(row_target, item, rh)
             seen.add(rh)
             log_doc.append("staged_rows", {
                 "line_no": idx,
@@ -133,6 +134,7 @@ def parse_statement_log(log_name):
                 "narration": item["narration"],
                 "reference_no": item.get("reference_no"),
                 "balance_after": item.get("balance_after"),
+                "target_account": row_target,
                 "suggested_account": item.get("suggested_account") or rule.default_counter_account,
                 "stage_status": "Duplicate" if dup else "Pending",
                 "row_hash": rh,
@@ -285,7 +287,7 @@ def _parse_date_val(val, fmt_key="auto"):
         return None
     if fmt_key in DATE_FORMATS:
         return str(datetime.datetime.strptime(s, DATE_FORMATS[fmt_key]).date())
-    for pat in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d %b %Y", "%d %B %Y", "%m/%d/%Y"):
+    for pat in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d-%m-%y", "%d/%m/%y", "%d %b %Y", "%d %b %y", "%d %B %Y", "%m/%d/%Y"):
         try:
             return str(datetime.datetime.strptime(s[:20], pat).date())
         except ValueError:
@@ -431,6 +433,55 @@ def _effective_section_filter(rule):
     return "Interest & Charges Only" if _is_home_loan_rule(rule) else "All Rows"
 
 
+
+def _parse_account_mappings(rule):
+    raw = (getattr(rule, "account_mappings", None) or "").strip()
+    if not raw:
+        return {}
+    mappings = {}
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        suffix, rhs = line.split("=", 1)
+        suffix = re.sub(r"[^0-9A-Za-z]", "", suffix).upper()
+        parts = [p.strip() for p in rhs.split("|")]
+        target = parts[0] if len(parts) > 0 else ""
+        counter = parts[1] if len(parts) > 1 else ""
+        sfilter = parts[2] if len(parts) > 2 else ""
+        if suffix and target:
+            mappings[suffix] = {
+                "target_account": target,
+                "default_counter_account": counter,
+                "section_filter": sfilter or "Auto",
+            }
+    return mappings
+
+
+def _detect_page_account_suffix(page_text, known_suffixes=None):
+    if not page_text:
+        return None
+    upper = page_text.upper()
+    search_text = page_text[upper.find("TRANSACTION DETAILS"):] if "TRANSACTION DETAILS" in upper else page_text
+    matches = [m.upper() for m in re.findall(r"X{4,}(\d{4,6})", search_text)]
+    if known_suffixes:
+        for m in matches:
+            if m in known_suffixes:
+                return m
+    return matches[0] if matches else None
+
+
+class _SectionRuleProxy:
+    def __init__(self, base_rule, override):
+        self._base = base_rule
+        self._override = override or {}
+
+    def __getattr__(self, name):
+        if name in self._override and self._override[name]:
+            return self._override[name]
+        return getattr(self._base, name)
+
+
 def _is_interest_or_charge_row(item):
     narr = (item.get("narration") or "").lower()
     return any(kw in narr for kw in _INTEREST_CHARGE_KEYWORDS)
@@ -475,26 +526,47 @@ def _extract_pdf_rows(raw_bytes, rule):
         pw.write(writer)
         pdf_stream = io.BytesIO(writer.getvalue())
 
+    mappings = _parse_account_mappings(rule)
+    current_suffix = None
     extracted = []
     with pdfplumber.open(pdf_stream) as pdf:
         for page in pdf.pages:
+            txt = page.extract_text() or ""
+            if mappings:
+                if "TRANSACTION DETAILS" in txt.upper():
+                    detected = _detect_page_account_suffix(txt, mappings.keys())
+                    if detected:
+                        current_suffix = detected
+                if current_suffix is None:
+                    continue
+
+            override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+            eff_rule = _SectionRuleProxy(rule, override) if override else rule
+
+            page_rows = []
             tables = page.extract_tables() or []
             for tbl in tables:
-                extracted.extend(_normalize_table_rows(tbl, rule))
-            if not extracted:
-                txt = page.extract_text() or ""
+                page_rows.extend(_normalize_table_rows(tbl, eff_rule))
+            if not page_rows and not extracted:
                 if txt.strip():
                     lines = [line.split("  ") for line in txt.splitlines() if line.strip()]
-                    extracted.extend(_normalize_table_rows(lines, rule))
+                    page_rows.extend(_normalize_table_rows(lines, eff_rule))
                 else:
                     try:
                         import pytesseract
                         img = page.to_image(resolution=200).original
                         ocr_txt = pytesseract.image_to_string(img) or ""
                         lines = [line.split("  ") for line in ocr_txt.splitlines() if line.strip()]
-                        extracted.extend(_normalize_table_rows(lines, rule))
+                        page_rows.extend(_normalize_table_rows(lines, eff_rule))
                     except Exception:
                         pass
+
+            if override:
+                for r in page_rows:
+                    r["target_account"] = override["target_account"]
+                    if override.get("default_counter_account") and not r.get("suggested_account"):
+                        r["suggested_account"] = override["default_counter_account"]
+            extracted.extend(page_rows)
     return extracted
 
 
@@ -511,7 +583,7 @@ def _extract_rows_from_file(file_url, rule):
 
 def _create_ledger_entry_for_row(log_doc, row):
     company = log_doc.company
-    target_account = log_doc.target_account
+    target_account = getattr(row, "target_account", None) or log_doc.target_account
     if not company or not target_account:
         frappe.throw("Email Statement Log requires company and target_account before importing.")
 

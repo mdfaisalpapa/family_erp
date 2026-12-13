@@ -3170,6 +3170,7 @@
               <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
               <select id="stmt-section-filter" class="form-control"><option value="Auto">Filter: Auto (Loan = Interest &amp; Charges)</option><option value="Interest &amp; Charges Only">Filter: Interest &amp; Charges Only</option><option value="All Rows">Filter: All Rows</option></select>
               <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
+              <textarea id="stmt-account-mappings" class="form-control" rows="3" style="grid-column:1 / -1;font-family:monospace;font-size:0.78rem;" placeholder="Multi-Account PDF Mappings (optional, one per line): suffix = Target Account | Counter Account | Section Filter"></textarea>
               <button type="submit" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save Rule</button>
             </form>
             {% endif %}
@@ -3860,7 +3861,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;padding:0.45rem 0;border-bottom:1px solid var(--border-color);gap:0.5rem;flex-wrap:wrap;">
           <div>
             <strong>${escHtml(r.rule_name)}</strong>
-            <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escHtml(r.from_pattern)} · ${escHtml(r.target_account)} · ${escHtml(r.section_filter || 'Auto')} ${r.auto_import ? '· Auto' : ''}</span>
+            <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escHtml(r.from_pattern)} · ${escHtml(r.target_account)} · ${escHtml(r.section_filter || 'Auto')} ${r.has_pdf_password ? '· PDF pw saved' : ''} ${r.auto_import ? '· Auto' : ''}</span>${(r.account_mappings || '').trim() ? `<div class="stmt-rule-mappings" style="margin-top:0.35rem;display:flex;flex-wrap:wrap;gap:0.35rem;">${r.account_mappings.split('\n').map(l => l.trim()).filter(Boolean).map(line => { const [suf, rhs=''] = line.split('='); const parts = rhs.split('|').map(p => p.trim()); const tgt = parts[0] || ''; const ctr = parts[1] || ''; const flt = parts[2] || 'Auto'; return `<span style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:0.15rem 0.45rem;font-size:0.73rem;color:#334155;"><strong>${escHtml((suf||'').trim())}</strong> → ${escHtml(tgt)}${ctr ? ` · ${escHtml(ctr)}` : ''} · <em>${escHtml(flt)}</em></span>`; }).join('')}</div>` : ''}
           </div>
           {% if can_write %}<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="editStatementRule('${escHtml(r.rule_name)}')">Edit</button>{% endif %}
         </div>
@@ -3880,7 +3881,14 @@
       document.getElementById('stmt-credit-type').value = r.credit_tx_type;
       const sfEl = document.getElementById('stmt-section-filter');
       if (sfEl) sfEl.value = r.section_filter || 'Auto';
+      const amEl = document.getElementById('stmt-account-mappings');
+      if (amEl) amEl.value = r.account_mappings || '';
       document.getElementById('stmt-auto-import').checked = !!r.auto_import;
+      const pwEl = document.getElementById('stmt-pdf-password');
+      if (pwEl) {
+        pwEl.value = '';
+        pwEl.placeholder = r.has_pdf_password ? 'PDF Password saved (leave blank to keep)' : 'PDF Password (optional)';
+      }
     }
 
     async function saveStatementRuleForm(ev) {
@@ -3898,7 +3906,10 @@
           section_filter: (document.getElementById('stmt-section-filter') && document.getElementById('stmt-section-filter').value) || 'Auto',
           pdf_password: (document.getElementById('stmt-pdf-password') && document.getElementById('stmt-pdf-password').value) || null,
           auto_import: document.getElementById('stmt-auto-import').checked ? 1 : 0,
+          account_mappings: (document.getElementById('stmt-account-mappings') && document.getElementById('stmt-account-mappings').value) || '',
         });
+                const pwEl = document.getElementById('stmt-pdf-password');
+        if (pwEl) pwEl.value = '';
         showToast('Statement rule saved', 'success');
         await loadStatementData();
       } catch (e) {
@@ -3929,7 +3940,7 @@
             </div>
           </div>
           <div id="stmt-log-rows-${idx}" style="display:none;margin-top:0.45rem;overflow-x:auto;">
-            ${(log.staged_rows || []).length ? `<table style="width:100%;font-size:0.76rem;border-collapse:collapse;"><thead><tr><th align="left">Date</th><th align="left">Type</th><th align="right">Amount</th><th align="left">Narration</th><th align="left">Account</th><th align="left">Status</th><th align="left">Ref</th></tr></thead><tbody>${log.staged_rows.map(r => `<tr><td>${escHtml(r.tx_date)}</td><td>${escHtml(r.tx_type)}</td><td align="right">${r.amount}</td><td>${escHtml(r.narration)}</td><td>${escHtml(r.suggested_account)}</td><td>${escHtml(r.stage_status)}</td><td>${escHtml(r.imported_reference)}</td></tr>`).join('')}</tbody></table>` : '<div style="color:var(--text-muted);">No staged rows.</div>'}
+            ${(log.staged_rows || []).length ? `<table style="width:100%;font-size:0.76rem;border-collapse:collapse;"><thead><tr><th align="left">Date</th><th align="left">Type</th><th align="right">Amount</th><th align="left">Narration</th><th align="left">Target Account</th><th align="left">Counter Account</th><th align="left">Status</th><th align="left">Ref</th></tr></thead><tbody>${log.staged_rows.map(r => `<tr><td>${escHtml(r.tx_date)}</td><td>${escHtml(r.tx_type)}</td><td align="right">${r.amount}</td><td>${escHtml(r.narration)}</td><td>${escHtml(r.target_account)}</td><td>${escHtml(r.suggested_account)}</td><td>${escHtml(r.stage_status)}</td><td>${escHtml(r.imported_reference)}</td></tr>`).join('')}</tbody></table>` : '<div style="color:var(--text-muted);">No staged rows.</div>'}
           </div>
         </div>
       `).join('');

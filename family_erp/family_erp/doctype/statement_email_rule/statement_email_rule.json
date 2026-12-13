@@ -20,7 +20,8 @@
   "debit_tx_type",
   "credit_tx_type",
   "default_counter_account",
-  "section_filter"
+  "section_filter",
+  "account_mappings"
  ],
  "fields": [
   {
@@ -129,6 +130,12 @@
    "fieldtype": "Select",
    "label": "Section Filter",
    "options": "Auto\nInterest & Charges Only\nAll Rows"
+  },
+  {
+   "fieldname": "account_mappings",
+   "fieldtype": "Small Text",
+   "label": "Account Mappings (Multi-Account PDF)",
+   "description": "Optional: one per line as suffix = Target Account | Counter Account | Section Filter (e.g. 2300 = Loan - SBI Home Loan - TAISHA - FH | Interest Expense - FH | Interest & Charges Only)"
   }
  ],
  "index_web_pages_for_search": 1,

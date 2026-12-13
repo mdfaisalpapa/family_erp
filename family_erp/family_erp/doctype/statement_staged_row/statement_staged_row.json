@@ -13,6 +13,7 @@
   "narration",
   "reference_no",
   "balance_after",
+  "target_account",
   "suggested_account",
   "stage_status",
   "imported_reference",
@@ -71,6 +72,12 @@
    "fieldname": "balance_after",
    "fieldtype": "Currency",
    "label": "Balance After"
+  },
+  {
+   "fieldname": "target_account",
+   "fieldtype": "Link",
+   "label": "Target Account",
+   "options": "Account"
   },
   {
    "fieldname": "suggested_account",

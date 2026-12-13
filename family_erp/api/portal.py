@@ -2769,6 +2769,8 @@ def _serialize_statement_rule(rule_doc) -> dict:
 		"credit_tx_type": rule_doc.credit_tx_type or "Income",
 		"section_filter": getattr(rule_doc, "section_filter", None) or "Auto",
 		"default_counter_account": rule_doc.default_counter_account or "",
+		"account_mappings": getattr(rule_doc, "account_mappings", None) or "",
+		"has_pdf_password": 1 if bool(rule_doc.get_password("pdf_password", raise_exception=False)) else 0,
 	}
 
 
@@ -2784,6 +2786,7 @@ def _serialize_statement_log(log_doc) -> dict:
 			"narration": r.narration or "",
 			"reference_no": r.reference_no or "",
 			"balance_after": float(r.balance_after) if r.balance_after is not None else None,
+			"target_account": getattr(r, "target_account", None) or log_doc.target_account or "",
 			"suggested_account": r.suggested_account or "",
 			"stage_status": r.stage_status or "Pending",
 			"imported_reference": r.imported_reference or "",
@@ -2851,6 +2854,7 @@ def save_statement_rule(
 	credit_tx_type="Income",
 	default_counter_account=None,
 	section_filter="Auto",
+	account_mappings=None,
 ):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -2891,6 +2895,8 @@ def save_statement_rule(
 	doc.credit_tx_type = credit_tx_type or "Income"
 	doc.default_counter_account = default_counter_account or None
 	doc.section_filter = section_filter if section_filter in ("Auto", "Interest & Charges Only", "All Rows") else "Auto"
+	if account_mappings is not None:
+		doc.account_mappings = (account_mappings or "").strip()
 	doc.save(ignore_permissions=True)
 	frappe.db.commit()
 
