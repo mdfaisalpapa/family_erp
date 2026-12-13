@@ -2767,6 +2767,7 @@ def _serialize_statement_rule(rule_doc) -> dict:
 		"date_format": rule_doc.date_format or "auto",
 		"debit_tx_type": rule_doc.debit_tx_type or "Expense",
 		"credit_tx_type": rule_doc.credit_tx_type or "Income",
+		"section_filter": getattr(rule_doc, "section_filter", None) or "Auto",
 		"default_counter_account": rule_doc.default_counter_account or "",
 	}
 
@@ -2849,6 +2850,7 @@ def save_statement_rule(
 	debit_tx_type="Expense",
 	credit_tx_type="Income",
 	default_counter_account=None,
+	section_filter="Auto",
 ):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -2888,6 +2890,7 @@ def save_statement_rule(
 	doc.debit_tx_type = debit_tx_type or "Expense"
 	doc.credit_tx_type = credit_tx_type or "Income"
 	doc.default_counter_account = default_counter_account or None
+	doc.section_filter = section_filter if section_filter in ("Auto", "Interest & Charges Only", "All Rows") else "Auto"
 	doc.save(ignore_permissions=True)
 	frappe.db.commit()
 
@@ -2945,3 +2948,108 @@ def import_statement_log_portal(log_name):
 	frappe.db.commit()
 	doc = frappe.get_doc("Email Statement Log", log_name)
 	return {"ok": True, "log": _serialize_statement_log(doc)}
+
+
+@frappe.whitelist()
+def get_statement_inbox():
+	company, can_write = _resolve_portal_company()
+	from family_erp.tasks.email_statements import get_company_inbox_name
+
+	inbox_name = get_company_inbox_name(company)
+	if frappe.db.exists("Email Account", inbox_name):
+		ea = frappe.get_doc("Email Account", inbox_name)
+		return {
+			"company": company,
+			"can_write": can_write,
+			"configured": True,
+			"email_account": ea.name,
+			"email_id": ea.email_id or "",
+			"service": ea.service or "GMail",
+			"email_server": ea.email_server or "",
+			"enable_incoming": int(ea.enable_incoming or 0),
+		}
+	return {
+		"company": company,
+		"can_write": can_write,
+		"configured": False,
+		"email_account": inbox_name,
+		"email_id": "",
+		"service": "GMail",
+		"email_server": "",
+		"enable_incoming": 0,
+	}
+
+
+@frappe.whitelist()
+def save_statement_inbox(email_id, password=None, service="GMail", email_server=None):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	email_id = (email_id or "").strip()
+	if not email_id or "@" not in email_id:
+		frappe.throw(_("Please enter a valid email address."))
+
+	from family_erp.tasks.email_statements import get_company_inbox_name
+
+	inbox_name = get_company_inbox_name(company)
+	orig_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		exists = frappe.db.exists("Email Account", inbox_name)
+		if exists:
+			ea = frappe.get_doc("Email Account", inbox_name)
+		else:
+			if not (password or "").strip():
+				frappe.throw(_("App Password is required when configuring a new Statement Inbox."))
+			ea = frappe.new_doc("Email Account")
+			ea.email_account_name = inbox_name
+
+		ea.email_id = email_id
+		ea.service = (service or "GMail").strip()
+		if ea.service == "GMail":
+			ea.email_server = "imap.gmail.com"
+			ea.incoming_port = 993
+			ea.use_imap = 1
+			ea.use_ssl = 1
+		else:
+			ea.email_server = (email_server or "").strip()
+			ea.use_imap = 1
+			ea.use_ssl = 1
+		ea.enable_incoming = 1
+		ea.default_incoming = 0
+		ea.enable_outgoing = 0
+		ea.append_to = ""
+		if not ea.get("imap_folder"):
+			ea.append("imap_folder", {"folder_name": "INBOX", "append_to": ""})
+		if (password or "").strip():
+			ea.password = password.strip()
+		ea.flags.ignore_permissions = True
+		ea.save(ignore_permissions=True)
+		frappe.db.commit()
+	finally:
+		frappe.set_user(orig_user)
+	return {"ok": True, "inbox": get_statement_inbox()}
+
+
+@frappe.whitelist()
+def poll_statement_inbox_portal():
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	from family_erp.tasks.email_statements import get_company_inbox_name, poll_and_import_statements
+
+	inbox_name = get_company_inbox_name(company)
+	if not frappe.db.exists("Email Account", inbox_name):
+		frappe.throw(_("Please configure your Statement Inbox first."))
+
+	orig_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		ea = frappe.get_doc("Email Account", inbox_name)
+		ea.receive()
+		frappe.db.commit()
+		processed = poll_and_import_statements(company=company)
+		frappe.db.commit()
+	finally:
+		frappe.set_user(orig_user)
+	return {"ok": True, "processed": processed}

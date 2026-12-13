@@ -19,7 +19,8 @@
   "pdf_password",
   "debit_tx_type",
   "credit_tx_type",
-  "default_counter_account"
+  "default_counter_account",
+  "section_filter"
  ],
  "fields": [
   {
@@ -121,6 +122,13 @@
    "fieldtype": "Link",
    "label": "Default Counter Account",
    "options": "Account"
+  },
+  {
+   "default": "Auto",
+   "fieldname": "section_filter",
+   "fieldtype": "Select",
+   "label": "Section Filter",
+   "options": "Auto\nInterest & Charges Only\nAll Rows"
   }
  ],
  "index_web_pages_for_search": 1,

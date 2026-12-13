@@ -5,6 +5,7 @@
  "engine": "InnoDB",
  "field_order": [
   "primary_company",
+  "statement_email_account",
   "company_mappings"
  ],
  "fields": [
@@ -14,6 +15,13 @@
    "label": "Primary Company",
    "options": "Company",
    "reqd": 1
+  },
+  {
+   "description": "Dedicated incoming Email Account to poll for bank and credit card statements",
+   "fieldname": "statement_email_account",
+   "fieldtype": "Link",
+   "label": "Statement Email Account",
+   "options": "Email Account"
   },
   {
    "fieldname": "company_mappings",

@@ -17,10 +17,49 @@ DATE_FORMATS = {
 }
 
 
-def poll_and_import_statements():
-    rules = frappe.get_all(
+INBOX_PREFIX = "Statement Inbox - "
+
+
+def get_company_inbox_name(company):
+    return f"{INBOX_PREFIX}{company}"
+
+
+def _resolve_company_inboxes(company=None):
+    """Return list of (company_or_none, email_account_name) pairs to poll."""
+    pairs = []
+    seen = set()
+    if company:
+        inbox = get_company_inbox_name(company)
+        if frappe.db.exists("Email Account", {"name": inbox, "enable_incoming": 1}):
+            pairs.append((company, inbox))
+            seen.add(inbox)
+        primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+        if primary == company:
+            fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+            if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+                pairs.append((company, fallback))
+                seen.add(fallback)
+        return pairs
+
+    for ea in frappe.get_all("Email Account", filters={"enable_incoming": 1, "name": ["like", f"{INBOX_PREFIX}%"]}, pluck="name"):
+        comp = ea[len(INBOX_PREFIX):].strip()
+        if comp and ea not in seen:
+            pairs.append((comp, ea))
+            seen.add(ea)
+
+    fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+    if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+        pairs.append((None, fallback))
+    return pairs
+
+
+def poll_and_import_statements(company=None):
+    rule_filters = {"enabled": 1}
+    if company:
+        rule_filters["company"] = company
+    all_rules = frappe.get_all(
         "Statement Email Rule",
-        filters={"enabled": 1},
+        filters=rule_filters,
         fields=[
             "name", "priority", "company", "target_account",
             "from_pattern", "subject_pattern", "filename_pattern",
@@ -29,36 +68,47 @@ def poll_and_import_statements():
         ],
         order_by="priority asc, name asc"
     )
-    if not rules:
-        return
+    if not all_rules:
+        return 0
 
-    for msg in _fetch_unread_statement_messages():
-        mid = (msg.get("message_id") or "").strip()
-        if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
+    inboxes = _resolve_company_inboxes(company=company)
+    if not inboxes:
+        return 0
+
+    processed = 0
+    for inbox_company, email_account in inboxes:
+        rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
+        if not rules:
             continue
+        for msg in _fetch_unread_statement_messages(email_account=email_account):
+            mid = (msg.get("message_id") or "").strip()
+            if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
+                continue
 
-        matched = _match_rule(rules, msg)
-        log_doc = frappe.get_doc({
-            "doctype": "Email Statement Log",
-            "message_id": mid,
-            "received_on": msg.get("received_on"),
-            "from_address": (msg.get("from_address") or "").strip(),
-            "subject": (msg.get("subject") or "").strip(),
-            "statement_rule": matched["name"] if matched else None,
-            "company": matched["company"] if matched else None,
-            "target_account": matched["target_account"] if matched else None,
-            "status": "Fetched" if matched else "Unmatched"
-        })
+            matched = _match_rule(rules, msg)
+            log_doc = frappe.get_doc({
+                "doctype": "Email Statement Log",
+                "message_id": mid,
+                "received_on": msg.get("received_on"),
+                "from_address": (msg.get("from_address") or "").strip(),
+                "subject": (msg.get("subject") or "").strip(),
+                "statement_rule": matched["name"] if matched else None,
+                "company": matched["company"] if matched else inbox_company,
+                "target_account": matched["target_account"] if matched else None,
+                "status": "Fetched" if matched else "Unmatched"
+            })
 
-        att = _pick_matching_attachment(msg.get("attachments") or [], matched)
-        if att:
-            fdoc = _save_private_attachment(att["filename"], att["content"])
-            log_doc.attachment_file = fdoc.file_url
-            log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
+            att = _pick_matching_attachment(msg.get("attachments") or [], matched)
+            if att:
+                fdoc = _save_private_attachment(att["filename"], att["content"])
+                log_doc.attachment_file = fdoc.file_url
+                log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
 
-        log_doc.insert(ignore_permissions=True)
-        if matched and log_doc.attachment_file:
-            parse_statement_log(log_doc.name)
+            log_doc.insert(ignore_permissions=True)
+            processed += 1
+            if matched and log_doc.attachment_file:
+                parse_statement_log(log_doc.name)
+    return processed
 
 
 def parse_statement_log(log_name):
@@ -122,16 +172,53 @@ def import_staged_rows(log_name):
     return {"imported": imported, "skipped": skipped}
 
 
+def _strip_html(html_text):
+    if not html_text:
+        return ""
+    text = re.sub(r"<(br|p|div|tr|li)[^>]*>", "\n", html_text, flags=re.IGNORECASE)
+    text = re.sub(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?/?>", " ", text)
+    text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
+    return text
+
+
+def _extract_forwarded_senders(body):
+    """Extract original sender email addresses from forwarded email headers (Gmail, Outlook, Apple Mail)."""
+    if not body:
+        return []
+    plain = _strip_html(body)
+    candidates = []
+    # Match lines like 'From: HDFC Bank <alerts@hdfcbank.net>' or 'From: statements@icicibank.com'
+    for m in re.finditer(r"(?im)^\s*(?:>+\s*)?from\s*:\s*(.+)$", plain):
+        line = m.group(1).strip()
+        for email_match in re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", line):
+            addr = email_match.lower()
+            if addr not in candidates:
+                candidates.append(addr)
+    return candidates
+
+
+def _normalize_subject(subject):
+    """Strip leading Fwd:/FW:/Re: prefixes for rule matching."""
+    if not subject:
+        return ""
+    return re.sub(r"^(?:\s*(?:fwd|fw|re)\s*:\s*)+", "", subject, flags=re.IGNORECASE).strip()
+
+
 def _match_rule(rules, msg):
-    sender = (msg.get("from_address") or "").strip().lower()
-    subject = (msg.get("subject") or "").strip()
+    outer_sender = (msg.get("from_address") or "").strip().lower()
+    forwarded_senders = _extract_forwarded_senders(msg.get("body") or "")
+    senders = [s for s in [outer_sender] + forwarded_senders if s]
+    raw_subject = (msg.get("subject") or "").strip()
+    norm_subject = _normalize_subject(raw_subject)
+    subjects = [s for s in (raw_subject, norm_subject) if s] or [""]
     attachments = msg.get("attachments") or []
+
     for rule in rules:
         fp = (rule.get("from_pattern") or "").strip().lower()
-        if fp and not fnmatch.fnmatchcase(sender, fp) and fp not in sender:
+        if fp and not any(fnmatch.fnmatchcase(s, fp) or fp in s for s in senders):
             continue
         sp = (rule.get("subject_pattern") or "").strip()
-        if sp and not re.search(sp, subject, re.IGNORECASE):
+        if sp and not any(re.search(sp, subj, re.IGNORECASE) for subj in subjects):
             continue
         if attachments and rule.get("filename_pattern"):
             pats = [p.strip() for p in rule["filename_pattern"].split(",") if p.strip()]
@@ -317,7 +404,36 @@ def _normalize_table_rows(matrix, rule):
             "reference_no": ref_no,
             "balance_after": bal_after,
         })
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        out = [item for item in out if _is_interest_or_charge_row(item)]
     return out
+
+
+_INTEREST_CHARGE_KEYWORDS = (
+    "interest", "int.", "int ", "debit int", "penal", "penalty",
+    "charge", "fee", "gst", "cgst", "sgst", "igst", "cess",
+    "processing", "late", "bounce", "cheque return", "insurance",
+    "stamp duty", "legal", "valuation", "cersai", "inspection",
+)
+
+
+def _is_home_loan_rule(rule):
+    rule_name = (getattr(rule, "rule_name", None) or "").lower()
+    target_account = (getattr(rule, "target_account", None) or "").lower()
+    combined = f"{rule_name} {target_account}"
+    return "home loan" in combined or "loan" in combined
+
+
+def _effective_section_filter(rule):
+    mode = (getattr(rule, "section_filter", None) or "Auto").strip()
+    if mode in ("Interest & Charges Only", "All Rows"):
+        return mode
+    return "Interest & Charges Only" if _is_home_loan_rule(rule) else "All Rows"
+
+
+def _is_interest_or_charge_row(item):
+    narr = (item.get("narration") or "").lower()
+    return any(kw in narr for kw in _INTEREST_CHARGE_KEYWORDS)
 
 
 def _extract_csv_rows(raw_bytes, rule):
@@ -473,5 +589,50 @@ def _create_ledger_entry_for_row(log_doc, row):
     return "Journal Entry", je.name
 
 
-def _fetch_unread_statement_messages():
-    return []
+def _fetch_unread_statement_messages(email_account=None):
+    email_account = email_account or frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+    if not email_account:
+        return []
+
+    comms = frappe.get_all(
+        "Communication",
+        filters={
+            "communication_type": "Communication",
+            "sent_or_received": "Received",
+            "email_account": email_account,
+        },
+        fields=["name", "message_id", "sender", "subject", "content", "text_content", "communication_date", "creation"],
+        order_by="creation desc",
+        limit=50,
+    )
+    messages = []
+    for c in comms:
+        mid = (c.get("message_id") or c.get("name") or "").strip()
+        if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
+            continue
+
+        files = frappe.get_all(
+            "File",
+            filters={"attached_to_doctype": "Communication", "attached_to_name": c["name"]},
+            fields=["name", "file_name"],
+        )
+        attachments = []
+        for f in files:
+            try:
+                fdoc = frappe.get_doc("File", f["name"])
+                content = fdoc.get_content()
+                if isinstance(content, str):
+                    content = content.encode("utf-8")
+                attachments.append({"filename": f["file_name"], "content": content})
+            except Exception:
+                frappe.log_error(frappe.get_traceback(), f"Failed reading attachment {f['name']}")
+
+        messages.append({
+            "message_id": mid,
+            "received_on": c.get("communication_date") or c.get("creation"),
+            "from_address": (c.get("sender") or "").strip(),
+            "subject": (c.get("subject") or "").strip(),
+            "body": c.get("text_content") or c.get("content") or "",
+            "attachments": attachments,
+        })
+    return messages
