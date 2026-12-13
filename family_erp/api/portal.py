@@ -100,7 +100,7 @@ def _is_liquid_account(row):
 	return acc_type in ("Bank", "Cash") or "Credit Card" in acc_name or "Credit Card" in parent_acc
 
 
-def _infer_je_details(je, jea_rows, attachments_count):
+def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 	debits = [r for r in jea_rows if flt(r.debit) > 0]
 	credits = [r for r in jea_rows if flt(r.credit) > 0]
 
@@ -120,12 +120,25 @@ def _infer_je_details(je, jea_rows, attachments_count):
 	credit_roots = {r.root_type for r in credits}
 	debit_liquid = bool(debits) and all(_is_liquid_account(r) for r in debits)
 	credit_liquid = bool(credits) and all(_is_liquid_account(r) for r in credits)
+	bs_roots = {"Asset", "Liability", "Equity"}
+	all_balance_sheet = (
+		bool(debits and credits)
+		and debit_roots.issubset(bs_roots)
+		and credit_roots.issubset(bs_roots)
+	)
 
-	if "Expense" in debit_roots:
+	if family_tx:
+		if family_tx.get("primary_journal_entry") == je.name:
+			inferred_type = "Transfer"
+		elif family_tx.get("transaction_type") == "Expense Paid on Behalf" or "Expense" in debit_roots:
+			inferred_type = "Expense"
+		else:
+			inferred_type = "Transfer"
+	elif "Expense" in debit_roots:
 		inferred_type = "Expense"
 	elif "Income" in credit_roots:
 		inferred_type = "Income"
-	elif debit_liquid and credit_liquid:
+	elif all_balance_sheet or (debit_liquid and credit_liquid):
 		inferred_type = "Transfer"
 	elif credit_liquid and not debit_liquid:
 		inferred_type = "Expense"
@@ -150,6 +163,12 @@ def _infer_je_details(je, jea_rows, attachments_count):
 		"description": je.user_remark or je.remark or "",
 		"attachments_count": attachments_count,
 		"tags": _parse_csv_list(je.get("_user_tags")),
+		"is_family_tx": bool(family_tx),
+		"is_family_primary": bool(family_tx and family_tx.get("primary_journal_entry") == je.name),
+		"family_transaction": family_tx.get("name") if family_tx else "",
+		"family_company": family_tx.get("family_company") if family_tx else "",
+		"family_tx_type": family_tx.get("transaction_type") if family_tx else "",
+		"family_funding_account": family_tx.get("funding_account") if family_tx else "",
 	}
 
 
@@ -194,8 +213,26 @@ def _hydrate_je_list(je_rows):
 	)
 	att_map = {r.attached_to_name: int(r.cnt) for r in att_rows}
 
+	ft_rows = frappe.db.sql(
+		"""
+		SELECT name, primary_journal_entry, counterparty_journal_entry,
+			family_company, transaction_type, funding_account
+		FROM `tabFamily Transaction`
+		WHERE docstatus = 1
+			AND (primary_journal_entry IN %(je_names)s OR counterparty_journal_entry IN %(je_names)s)
+		""",
+		{"je_names": je_names},
+		as_dict=True,
+	)
+	ft_map = {}
+	for ft in ft_rows:
+		if ft.primary_journal_entry:
+			ft_map[ft.primary_journal_entry] = ft
+		if ft.counterparty_journal_entry:
+			ft_map[ft.counterparty_journal_entry] = ft
+
 	return [
-		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0))
+		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0), ft_map.get(je.name))
 		for je in je_rows
 	]
 
@@ -705,6 +742,18 @@ def get_form_options():
 	}
 
 
+def _resolve_family_mapping_for_account(company, account):
+	if not company or not account:
+		return None
+	settings = frappe.get_single("Family Accounting Settings")
+	if company != settings.primary_company:
+		return None
+	for m in (settings.company_mappings or []):
+		if m.family_company and m.primary_clearing_account == account:
+			return m
+	return None
+
+
 def _validate_account_belongs_to(account, expected_company, label):
 	if not account:
 		frappe.throw(_("{0} is required.").format(label))
@@ -757,6 +806,21 @@ def create_transaction(
 	posting_date = str(getdate(posting_date))
 	description = (description or "").strip()
 	tags_list = _parse_csv_list(tags)
+
+	if tx_type != "Family":
+		from_fam = _resolve_family_mapping_for_account(company, from_account)
+		to_fam = _resolve_family_mapping_for_account(company, to_account)
+		if to_fam:
+			tx_type = "Family"
+			family_company = to_fam.family_company
+			family_tx_type = family_tx_type or "Expense Paid on Behalf"
+			to_account = None
+		elif from_fam:
+			tx_type = "Family"
+			family_company = from_fam.family_company
+			family_tx_type = family_tx_type or "Settlement Received"
+			from_account = to_account
+			to_account = None
 
 	if tx_type == "Family" and family_company:
 		settings = frappe.get_single("Family Accounting Settings")
@@ -873,6 +937,9 @@ def update_transaction(
 	destination_account=None,
 	description=None,
 	tags=None,
+	tx_type=None,
+	family_company=None,
+	family_tx_type=None,
 ):
 	"""
 	Updates a submitted Journal Entry by cancelling it and creating/submitting an updated
@@ -897,20 +964,108 @@ def update_transaction(
 
 	ft_hit = frappe.db.sql(
 		"""
-		SELECT name FROM `tabFamily Transaction`
+		SELECT name, primary_journal_entry, counterparty_journal_entry
+		FROM `tabFamily Transaction`
 		WHERE docstatus = 1 AND (primary_journal_entry = %(v)s OR counterparty_journal_entry = %(v)s)
 		LIMIT 1
 		""",
 		{"v": voucher},
+		as_dict=True,
 	)
-	if ft_hit:
-		frappe.throw(_("Inter-company Family Transactions cannot be edited inline; cancel and recreate instead."))
+	ft_existing = ft_hit[0] if ft_hit else None
+	if ft_existing and ft_existing.primary_journal_entry != voucher:
+		frappe.throw(_("Family Transactions can only be edited from the primary company."))
 
 	hydrated_old = _hydrate_je_list([old_je])[0]
 	new_date = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
 	new_amt = flt(amount) if amount is not None and str(amount).strip() != "" else flt(hydrated_old.get("amount"))
 	if new_amt <= 0:
 		frappe.throw(_("Amount must be greater than zero."))
+
+	new_desc = (old_je.user_remark or old_je.remark or "") if description is None else str(description).strip()
+	tags_list = hydrated_old.get("tags", []) if tags is None else _parse_csv_list(tags)
+	raw_tx_type = (tx_type or "").strip()
+	if raw_tx_type.lower() == "regular":
+		norm_type = "Regular"
+	elif raw_tx_type:
+		norm_type = _normalize_tx_type(raw_tx_type)
+	else:
+		norm_type = "Family" if ft_existing else ""
+	family_company = (family_company or "").strip()
+	family_tx_type = (family_tx_type or "").strip()
+
+	if norm_type != "Family":
+		chk_src = (source_account or hydrated_old.get("from_account") or "").strip()
+		chk_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
+		src_fam = _resolve_family_mapping_for_account(company, chk_src)
+		dst_fam = _resolve_family_mapping_for_account(company, chk_dst)
+		if dst_fam:
+			norm_type = "Family"
+			family_company = dst_fam.family_company
+			family_tx_type = family_tx_type or "Expense Paid on Behalf"
+			source_account = chk_src
+		elif src_fam:
+			norm_type = "Family"
+			family_company = src_fam.family_company
+			family_tx_type = family_tx_type or "Settlement Received"
+			source_account = chk_dst
+
+	if norm_type == "Family":
+		settings = frappe.get_single("Family Accounting Settings")
+		if company != settings.primary_company:
+			frappe.throw(
+				_("Inter-company Family Transactions can only be created from {0}.").format(
+					settings.primary_company
+				),
+				frappe.PermissionError,
+			)
+		mapped = [m.family_company for m in settings.company_mappings if m.family_company]
+		if not family_company or family_company not in mapped:
+			frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
+		new_src = (source_account or hydrated_old.get("family_funding_account") or hydrated_old.get("from_account") or "").strip()
+		_validate_account_belongs_to(new_src, company, "Funding Account")
+
+		if ft_existing:
+			old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+			old_ft.flags.ignore_permissions = True
+			old_ft.cancel()
+		else:
+			qe_name = frappe.db.get_value(
+				"Quick Expense",
+				{"journal_entry": voucher, "docstatus": 1, "company": company},
+				"name",
+			)
+			if qe_name:
+				qe = frappe.get_doc("Quick Expense", qe_name)
+				qe.flags.ignore_permissions = True
+				qe.cancel()
+			else:
+				old_je.flags.ignore_permissions = True
+				old_je.cancel()
+
+		new_ft = frappe.new_doc("Family Transaction")
+		new_ft.posting_date = new_date
+		new_ft.transaction_type = family_tx_type or "Expense Paid on Behalf"
+		new_ft.primary_company = company
+		new_ft.funding_account = new_src
+		new_ft.family_company = family_company
+		new_ft.amount = new_amt
+		new_ft.description = new_desc
+		new_ft.flags.ignore_permissions = True
+		new_ft.insert()
+		new_ft.submit()
+
+		_apply_tags_to_je(new_ft.primary_journal_entry, tags_list)
+		frappe.db.commit()
+
+		new_je = frappe.get_doc("Journal Entry", new_ft.primary_journal_entry)
+		updated_tx = _hydrate_je_list([new_je])[0]
+		return {
+			"ok": True,
+			"old_voucher": voucher,
+			"voucher": new_je.name,
+			"transaction": updated_tx,
+		}
 
 	new_src = (source_account or hydrated_old.get("from_account") or "").strip()
 	new_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
@@ -919,28 +1074,31 @@ def update_transaction(
 	if new_src == new_dst:
 		frappe.throw(_("Source Account and Destination Account cannot be the same."))
 
-	new_desc = (old_je.user_remark or old_je.remark or "") if description is None else str(description).strip()
-	tags_list = hydrated_old.get("tags", []) if tags is None else _parse_csv_list(tags)
-
-	qe_name = frappe.db.get_value(
-		"Quick Expense",
-		{"journal_entry": voucher, "docstatus": 1, "company": company},
-		"name",
-	)
-	if qe_name:
-		qe = frappe.get_doc("Quick Expense", qe_name)
-		qe.flags.ignore_permissions = True
-		qe.cancel()
+	qe_name = None
+	if ft_existing:
+		old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+		old_ft.flags.ignore_permissions = True
+		old_ft.cancel()
 	else:
-		old_je.flags.ignore_permissions = True
-		old_je.cancel()
+		qe_name = frappe.db.get_value(
+			"Quick Expense",
+			{"journal_entry": voucher, "docstatus": 1, "company": company},
+			"name",
+		)
+		if qe_name:
+			qe = frappe.get_doc("Quick Expense", qe_name)
+			qe.flags.ignore_permissions = True
+			qe.cancel()
+		else:
+			old_je.flags.ignore_permissions = True
+			old_je.cancel()
 
 	new_je = frappe.new_doc("Journal Entry")
 	new_je.voucher_type = old_je.voucher_type or "Journal Entry"
 	new_je.company = company
 	new_je.posting_date = new_date
 	new_je.user_remark = new_desc or f"{new_src} -> {new_dst}"
-	if not qe_name:
+	if not qe_name and not ft_existing:
 		new_je.amended_from = old_je.name
 	new_je.append(
 		"accounts",
@@ -2788,6 +2946,8 @@ def _serialize_statement_log(log_doc) -> dict:
 			"balance_after": float(r.balance_after) if r.balance_after is not None else None,
 			"target_account": getattr(r, "target_account", None) or log_doc.target_account or "",
 			"suggested_account": r.suggested_account or "",
+			"family_company": getattr(r, "family_company", None) or "",
+			"family_tx_type": getattr(r, "family_tx_type", None) or "Expense Paid on Behalf",
 			"stage_status": r.stage_status or "Pending",
 			"imported_reference": r.imported_reference or "",
 			"notes": r.notes or "",
@@ -3059,3 +3219,102 @@ def poll_statement_inbox_portal():
 	finally:
 		frappe.set_user(orig_user)
 	return {"ok": True, "processed": processed}
+
+
+@frappe.whitelist(methods=["POST"])
+def update_staged_row_fields(
+	log_name,
+	row_name,
+	tx_type=None,
+	suggested_account=None,
+	narration=None,
+	family_company=None,
+	family_tx_type=None,
+):
+	"""Inline-update a Pending staged statement row's tx_type, suggested_account, narration,
+	and Family Transaction fields. When suggested_account matches a mapped Family clearing
+	account, automatically categorizes the row as Family with the mapped company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	log_name = (log_name or "").strip()
+	row_name = (row_name or "").strip()
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Statement Log '{0}' not found.").format(log_name))
+
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Statement Log does not belong to your company."), frappe.PermissionError)
+
+	target_row = next((r for r in (log_doc.staged_rows or []) if r.name == row_name), None)
+	if not target_row:
+		frappe.throw(_("Staged row '{0}' not found.").format(row_name))
+	if (target_row.stage_status or "Pending") != "Pending":
+		frappe.throw(_("Only Pending staged rows can be edited."))
+
+	prev_type = (target_row.tx_type or "Expense").strip()
+	old_acct = (target_row.suggested_account or "").strip()
+	new_acct = old_acct if suggested_account is None else str(suggested_account).strip()
+	acc_doc = None
+	if new_acct:
+		acc_doc = _validate_account_belongs_to(new_acct, company, "Counterparty Account")
+	target_row.suggested_account = new_acct
+
+	if narration is not None:
+		clean_narr = str(narration).strip()
+		if clean_narr:
+			target_row.narration = clean_narr
+
+	fam_map = _resolve_family_mapping_for_account(company, new_acct)
+	if fam_map:
+		target_row.tx_type = "Family"
+		target_row.family_company = fam_map.family_company
+		if family_tx_type and str(family_tx_type).strip() in (
+			"Expense Paid on Behalf",
+			"Settlement Received",
+			"Advance Given",
+		):
+			target_row.family_tx_type = str(family_tx_type).strip()
+		elif new_acct != old_acct or not getattr(target_row, "family_tx_type", None):
+			target_row.family_tx_type = "Settlement Received" if prev_type == "Income" else "Expense Paid on Behalf"
+	elif new_acct and new_acct != old_acct and acc_doc:
+		root = (acc_doc.root_type or "").strip()
+		if root == "Expense":
+			target_row.tx_type = "Expense"
+		elif root == "Income":
+			target_row.tx_type = "Income"
+		else:
+			target_row.tx_type = "Transfer"
+		target_row.family_company = ""
+	elif tx_type is not None:
+		clean_type = str(tx_type).strip()
+		if clean_type not in ("Expense", "Income", "Transfer", "Family"):
+			frappe.throw(_("Invalid row type '{0}'.").format(clean_type))
+		target_row.tx_type = clean_type
+		if clean_type == "Family":
+			settings = frappe.get_single("Family Accounting Settings")
+			mappings = [m for m in (settings.company_mappings or []) if m.family_company]
+			chosen_fc = (family_company or getattr(target_row, "family_company", None) or "").strip()
+			matched = next((m for m in mappings if m.family_company == chosen_fc), None)
+			if not matched and mappings:
+				matched = mappings[0]
+			if matched:
+				target_row.family_company = matched.family_company
+				if matched.primary_clearing_account:
+					target_row.suggested_account = matched.primary_clearing_account
+			if family_tx_type and str(family_tx_type).strip() in (
+				"Expense Paid on Behalf",
+				"Settlement Received",
+				"Advance Given",
+			):
+				target_row.family_tx_type = str(family_tx_type).strip()
+			elif not getattr(target_row, "family_tx_type", None):
+				target_row.family_tx_type = "Settlement Received" if prev_type == "Income" else "Expense Paid on Behalf"
+		else:
+			target_row.family_company = ""
+
+	log_doc.flags.ignore_permissions = True
+	log_doc.save()
+	frappe.db.commit()
+	return {"ok": True, "log": _serialize_statement_log(log_doc)}

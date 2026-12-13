@@ -117,31 +117,79 @@ def parse_statement_log(log_name):
         return
     rule = frappe.get_doc("Statement Email Rule", log_doc.statement_rule)
     try:
-        raw_rows = _extract_rows_from_file(log_doc.attachment_file, rule)
+        parse_meta = {}
+        raw_rows = _extract_rows_from_file(log_doc.attachment_file, rule, meta=parse_meta)
+        if hasattr(log_doc, "detected_accounts"):
+            log_doc.detected_accounts = ", ".join(parse_meta.get("detected_suffixes") or [])
         log_doc.set("staged_rows", [])
         seen = set()
         for idx, item in enumerate(raw_rows, start=1):
             row_target = item.get("target_account") or log_doc.target_account
             rh = _compute_row_hash(row_target, item)
-            dup = rh in seen or _is_duplicate_row(row_target, item, rh)
+            dup_reason = "Duplicate row" if rh in seen else _duplicate_reason(row_target, item, rh, exclude_log=log_doc.name)
+            dup = bool(dup_reason)
             seen.add(rh)
+            tx_type = item["tx_type"]
+            suggested = item.get("suggested_account") or rule.default_counter_account
+            stage_status = "Duplicate" if dup else "Pending"
+            notes = dup_reason or ""
+            if not dup:
+                desc = (item.get("narration") or "").strip()
+                ref_no = (item.get("reference_no") or "").strip()
+                if ref_no:
+                    desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
+                payload = {
+                    "transaction_type": tx_type,
+                    "description": desc,
+                    "amount": flt(item["amount"]),
+                    "source_account": row_target if tx_type in ("Expense", "Transfer") else (suggested or ""),
+                    "destination_account": (suggested or "") if tx_type == "Expense" else (row_target if tx_type == "Income" else (suggested or "")),
+                    "notes": desc,
+                    "tags": [],
+                }
+                rule_res = evaluate_rules(payload, company=log_doc.company)
+                mut = rule_res.get("payload") or payload
+                if rule_res.get("skipped"):
+                    stage_status = "Skipped"
+                    matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                    notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+                else:
+                    tx_type = mut.get("transaction_type") or tx_type
+                    if tx_type == "Income":
+                        suggested = mut.get("source_account") or suggested
+                    elif tx_type == "Transfer":
+                        src = mut.get("source_account") or ""
+                        dst = mut.get("destination_account") or ""
+                        suggested = (src if dst == row_target else dst) or suggested
+                    else:
+                        suggested = mut.get("destination_account") or suggested
+            fam_company = ""
+            fam_tx_type = ""
+            fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
+            if fam_map:
+                orig_dir = tx_type
+                tx_type = "Family"
+                fam_company = fam_map.family_company
+                fam_tx_type = "Settlement Received" if orig_dir == "Income" else "Expense Paid on Behalf"
             log_doc.append("staged_rows", {
                 "line_no": idx,
                 "tx_date": item["tx_date"],
                 "value_date": item.get("value_date"),
-                "tx_type": item["tx_type"],
+                "tx_type": tx_type,
                 "amount": item["amount"],
                 "narration": item["narration"],
                 "reference_no": item.get("reference_no"),
                 "balance_after": item.get("balance_after"),
                 "target_account": row_target,
-                "suggested_account": item.get("suggested_account") or rule.default_counter_account,
-                "stage_status": "Duplicate" if dup else "Pending",
+                "suggested_account": suggested,
+                "family_company": fam_company,
+                "family_tx_type": fam_tx_type or "Expense Paid on Behalf",
+                "stage_status": stage_status,
                 "row_hash": rh,
-                "notes": "Duplicate row" if dup else ""
+                "notes": notes
             })
         log_doc.rows_parsed = len(log_doc.staged_rows)
-        log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status == "Duplicate")
+        log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
         log_doc.status = "Parsed"
         log_doc.save(ignore_permissions=True)
         if rule.auto_import:
@@ -161,6 +209,14 @@ def import_staged_rows(log_name):
         if row.stage_status != "Pending":
             continue
         ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
+        if ref_doctype == "Skipped":
+            row.stage_status = "Skipped"
+            row.notes = ref_name or "Skipped by rule"
+            skipped += 1
+            continue
+        if ref_doctype == "Unmatched":
+            row.notes = ref_name or "No counter account resolved"
+            continue
         row.stage_status = "Imported"
         row.imported_reference = f"{ref_doctype}: {ref_name}"
         imported += 1
@@ -262,13 +318,36 @@ def _compute_row_hash(account, item):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _is_duplicate_row(account, item, row_hash):
+def _duplicate_reason(account, item, row_hash, exclude_log=None):
+    staged_filters = {"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]}
+    if exclude_log:
+        staged_filters["parent"] = ["!=", exclude_log]
     existing = frappe.get_all(
         "Statement Staged Row",
-        filters={"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]},
-        limit=1
+        filters=staged_filters,
+        limit=1,
     )
-    return bool(existing)
+    if existing:
+        return "Duplicate row"
+    tx_dt = item.get("tx_date")
+    tx_tp = item.get("tx_type")
+    amt = round(flt(item.get("amount") or 0), 2)
+    if account and tx_dt and amt > 0:
+        side_col = "debit" if tx_tp == "Income" else "credit"
+        gl_match = frappe.db.sql(
+            f"""SELECT name FROM `tabGL Entry`
+                WHERE account = %s AND posting_date = %s AND is_cancelled = 0
+                  AND ABS({side_col} - %s) < 0.01
+                LIMIT 1""",
+            (account, tx_dt, amt),
+        )
+        if gl_match:
+            return "Already in ledger"
+    return ""
+
+
+def _is_duplicate_row(account, item, row_hash):
+    return bool(_duplicate_reason(account, item, row_hash))
 
 
 def _resolve_file_bytes(file_url):
@@ -508,7 +587,7 @@ def _extract_excel_rows(raw_bytes, fname, rule):
     return _normalize_table_rows(matrix, rule)
 
 
-def _extract_pdf_rows(raw_bytes, rule):
+def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
 
@@ -528,17 +607,20 @@ def _extract_pdf_rows(raw_bytes, rule):
 
     mappings = _parse_account_mappings(rule)
     current_suffix = None
+    detected_suffixes = []
     extracted = []
     with pdfplumber.open(pdf_stream) as pdf:
         for page in pdf.pages:
             txt = page.extract_text() or ""
-            if mappings:
-                if "TRANSACTION DETAILS" in txt.upper():
-                    detected = _detect_page_account_suffix(txt, mappings.keys())
-                    if detected:
+            if "TRANSACTION DETAILS" in txt.upper():
+                detected = _detect_page_account_suffix(txt, mappings.keys() if mappings else None)
+                if detected:
+                    if detected not in detected_suffixes:
+                        detected_suffixes.append(detected)
+                    if mappings:
                         current_suffix = detected
-                if current_suffix is None:
-                    continue
+            if mappings and current_suffix is None:
+                continue
 
             override = mappings.get(current_suffix) if (mappings and current_suffix) else None
             eff_rule = _SectionRuleProxy(rule, override) if override else rule
@@ -567,10 +649,12 @@ def _extract_pdf_rows(raw_bytes, rule):
                     if override.get("default_counter_account") and not r.get("suggested_account"):
                         r["suggested_account"] = override["default_counter_account"]
             extracted.extend(page_rows)
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
     return extracted
 
 
-def _extract_rows_from_file(file_url, rule):
+def _extract_rows_from_file(file_url, rule, meta=None):
     raw_bytes, fname = _resolve_file_bytes(file_url)
     pkey = (getattr(rule, "parser_key", "auto") or "auto").lower()
     low_fn = (fname or "").lower()
@@ -578,7 +662,22 @@ def _extract_rows_from_file(file_url, rule):
         return _extract_csv_rows(raw_bytes, rule)
     if pkey == "excel_generic" or (pkey == "auto" and (low_fn.endswith(".xlsx") or low_fn.endswith(".xls"))):
         return _extract_excel_rows(raw_bytes, fname, rule)
-    return _extract_pdf_rows(raw_bytes, rule)
+    return _extract_pdf_rows(raw_bytes, rule, meta=meta)
+
+
+def _resolve_family_mapping_for_account(company, account):
+    if not company or not account:
+        return None
+    try:
+        settings = frappe.get_single("Family Accounting Settings")
+    except Exception:
+        return None
+    if company != settings.primary_company:
+        return None
+    for m in (settings.company_mappings or []):
+        if m.family_company and m.primary_clearing_account == account:
+            return m
+    return None
 
 
 def _create_ledger_entry_for_row(log_doc, row):
@@ -599,25 +698,63 @@ def _create_ledger_entry_for_row(log_doc, row):
     counter_acc = row.suggested_account
     tags = []
     payload = {
-        "tx_type": tx_type,
+        "transaction_type": tx_type,
         "description": desc,
         "amount": amt,
-        "source_account": target_account if tx_type in ("Expense", "Transfer") else "",
-        "destination_account": counter_acc if tx_type == "Expense" else (target_account if tx_type == "Income" else counter_acc or ""),
+        "source_account": target_account if tx_type in ("Expense", "Transfer") else (counter_acc or ""),
+        "destination_account": (counter_acc or "") if tx_type == "Expense" else (target_account if tx_type == "Income" else (counter_acc or "")),
         "notes": desc,
         "tags": tags,
     }
     rule_res = evaluate_rules(payload, company=company)
+    if rule_res.get("skipped"):
+        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+        return "Skipped", f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
     mut = rule_res.get("payload") or payload
-    tx_type = mut.get("tx_type") or tx_type
+    tx_type = mut.get("transaction_type") or tx_type
     amt = flt(mut.get("amount") or amt)
     desc = (mut.get("description") or desc).strip()
     tags = mut.get("tags") or []
-    if mut.get("destination_account"):
-        counter_acc = mut["destination_account"]
+    if tx_type == "Income":
+        if mut.get("source_account"):
+            counter_acc = mut["source_account"]
+    elif tx_type == "Transfer":
+        src = mut.get("source_account") or ""
+        dst = mut.get("destination_account") or ""
+        counter_acc = (src if dst == target_account else dst) or counter_acc
+    else:
+        if mut.get("destination_account"):
+            counter_acc = mut["destination_account"]
+
+    fam_map = _resolve_family_mapping_for_account(company, counter_acc)
+    fam_company = (getattr(row, "family_company", None) or "").strip()
+    fam_tx_type = (getattr(row, "family_tx_type", None) or "").strip()
+    if fam_map:
+        if not fam_company:
+            fam_company = fam_map.family_company
+        if not fam_tx_type:
+            fam_tx_type = "Settlement Received" if tx_type == "Income" else "Expense Paid on Behalf"
+        tx_type = "Family"
+
+    if tx_type == "Family" and fam_company:
+        post_date = str(getdate(row.tx_date))
+        ft = frappe.new_doc("Family Transaction")
+        ft.posting_date = post_date
+        ft.transaction_type = fam_tx_type or "Expense Paid on Behalf"
+        ft.primary_company = company
+        ft.funding_account = target_account
+        ft.family_company = fam_company
+        ft.amount = amt
+        ft.description = desc or f"Family: {fam_company}"
+        ft.flags.ignore_permissions = True
+        ft.insert()
+        ft.submit()
+        if getattr(ft, "primary_journal_entry", None) and tags:
+            DocTags("Journal Entry").add(ft.primary_journal_entry, *tags)
+        return "Family Transaction", ft.name
 
     if not counter_acc:
-        frappe.throw(f"No counter account resolved for row {row.line_no}: {desc}")
+        return "Unmatched", f"No counter account resolved for row {row.line_no}"
 
     post_date = str(getdate(row.tx_date))
     to_root_type = frappe.db.get_value("Account", counter_acc, "root_type")

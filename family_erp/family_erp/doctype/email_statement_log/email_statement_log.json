@@ -19,6 +19,7 @@
   "rows_parsed",
   "rows_imported",
   "rows_skipped",
+  "detected_accounts",
   "staged_rows",
   "error_log"
  ],
@@ -113,6 +114,12 @@
    "fieldname": "rows_skipped",
    "fieldtype": "Int",
    "label": "Rows Skipped",
+   "read_only": 1
+  },
+  {
+   "fieldname": "detected_accounts",
+   "fieldtype": "Small Text",
+   "label": "Detected Accounts",
    "read_only": 1
   },
   {
