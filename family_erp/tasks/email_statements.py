@@ -122,14 +122,17 @@ def parse_statement_log(log_name):
         if hasattr(log_doc, "detected_accounts"):
             log_doc.detected_accounts = ", ".join(parse_meta.get("detected_suffixes") or [])
         log_doc.set("staged_rows", [])
-        seen = set()
+        seen_counts = {}
         for idx, item in enumerate(raw_rows, start=1):
             row_target = item.get("target_account") or log_doc.target_account
-            rh = _compute_row_hash(row_target, item)
-            dup_reason = "Duplicate row" if rh in seen else _duplicate_reason(row_target, item, rh, exclude_log=log_doc.name)
+            base_rh = _compute_row_hash(row_target, item, occurrence=1)
+            occ = seen_counts.get(base_rh, 0) + 1
+            seen_counts[base_rh] = occ
+            rh = _compute_row_hash(row_target, item, occurrence=occ)
+            dup_reason = _duplicate_reason(row_target, item, rh, exclude_log=log_doc.name, occurrence=occ)
             dup = bool(dup_reason)
-            seen.add(rh)
-            tx_type = item["tx_type"]
+            orig_tx_type = item["tx_type"]
+            tx_type = orig_tx_type
             suggested = item.get("suggested_account") or rule.default_counter_account
             stage_status = "Duplicate" if dup else "Pending"
             notes = dup_reason or ""
@@ -176,6 +179,7 @@ def parse_statement_log(log_name):
                 "tx_date": item["tx_date"],
                 "value_date": item.get("value_date"),
                 "tx_type": tx_type,
+                "orig_tx_type": orig_tx_type,
                 "amount": item["amount"],
                 "narration": item["narration"],
                 "reference_no": item.get("reference_no"),
@@ -308,17 +312,19 @@ def _save_private_attachment(filename, content):
     }).save(ignore_permissions=True)
 
 
-def _compute_row_hash(account, item):
+def _compute_row_hash(account, item, occurrence=1):
     raw_narr = (item.get("narration") or "").strip().lower()
     norm_narr = " ".join(raw_narr.split())
     tx_dt = item.get("tx_date")
     tx_tp = item.get("tx_type")
     amt = flt(item.get("amount") or 0)
     payload = f"{account}|{tx_dt}|{tx_tp}|{amt:.2f}|{norm_narr}"
+    if occurrence and occurrence > 1:
+        payload = f"{payload}|#{occurrence}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _duplicate_reason(account, item, row_hash, exclude_log=None):
+def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     staged_filters = {"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]}
     if exclude_log:
         staged_filters["parent"] = ["!=", exclude_log]
@@ -334,14 +340,13 @@ def _duplicate_reason(account, item, row_hash, exclude_log=None):
     amt = round(flt(item.get("amount") or 0), 2)
     if account and tx_dt and amt > 0:
         side_col = "debit" if tx_tp == "Income" else "credit"
-        gl_match = frappe.db.sql(
-            f"""SELECT name FROM `tabGL Entry`
+        gl_count = frappe.db.sql(
+            f"""SELECT COUNT(*) FROM `tabGL Entry`
                 WHERE account = %s AND posting_date = %s AND is_cancelled = 0
-                  AND ABS({side_col} - %s) < 0.01
-                LIMIT 1""",
+                  AND ABS({side_col} - %s) < 0.01""",
             (account, tx_dt, amt),
-        )
-        if gl_match:
+        )[0][0]
+        if gl_count >= (occurrence or 1):
             return "Already in ledger"
     return ""
 
@@ -817,6 +822,8 @@ def _create_ledger_entry_for_row(log_doc, row):
         frappe.throw("Staged row amount must be positive.")
 
     tx_type = row.tx_type or "Expense"
+    orig_tx_type = getattr(row, "orig_tx_type", None) or ""
+    is_inflow_transfer = (tx_type == "Transfer" and orig_tx_type == "Income")
     desc = (row.narration or "").strip()
     if row.reference_no:
         desc = f"{desc} [Ref: {row.reference_no.strip()}]" if desc else f"Ref: {row.reference_no.strip()}"
@@ -827,8 +834,8 @@ def _create_ledger_entry_for_row(log_doc, row):
         "transaction_type": tx_type,
         "description": desc,
         "amount": amt,
-        "source_account": target_account if tx_type in ("Expense", "Transfer") else (counter_acc or ""),
-        "destination_account": (counter_acc or "") if tx_type == "Expense" else (target_account if tx_type == "Income" else (counter_acc or "")),
+        "source_account": (counter_acc or "") if (tx_type == "Income" or is_inflow_transfer) else target_account,
+        "destination_account": target_account if (tx_type == "Income" or is_inflow_transfer) else (counter_acc or ""),
         "notes": desc,
         "tags": tags,
     }
@@ -910,6 +917,9 @@ def _create_ledger_entry_for_row(log_doc, row):
         dr_acc, cr_acc = counter_acc, target_account
     elif tx_type == "Income":
         dr_acc, cr_acc = target_account, counter_acc
+    elif is_inflow_transfer:
+        dr_acc = mut.get("destination_account") or target_account
+        cr_acc = mut.get("source_account") or counter_acc
     else:
         dr_acc = mut.get("destination_account") or counter_acc
         cr_acc = mut.get("source_account") or target_account

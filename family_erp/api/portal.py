@@ -2725,6 +2725,54 @@ def get_fund_flow(monthly_expense=50000, inflation=0, years=2):
 			done += 1
 			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
 
+	# 3b. Planned Transactions (all open Planned items, whether due_date is past or future)
+	planned_txs = frappe.get_all(
+		"Planned Transaction",
+		filters={"company": company, "status": "Planned"},
+		fields=[
+			"name", "title", "transaction_type", "due_date", "amount",
+			"target_account", "preferred_payment_account",
+		],
+		order_by="due_date asc",
+	)
+	for pt in planned_txs:
+		amt = flt(pt.amount, 2)
+		if amt <= 0:
+			continue
+		tx_tp = (pt.transaction_type or "Expense").strip()
+		pay_acc = pt.preferred_payment_account
+		tgt_acc = pt.target_account
+		impact = None
+		if tx_tp == "Income":
+			if tgt_acc in liquid_accounts or pay_acc in liquid_accounts:
+				impact = amt
+		elif tx_tp == "Expense":
+			if pay_acc in liquid_accounts or tgt_acc in liquid_accounts:
+				impact = -amt
+		else:
+			pay_liq = pay_acc in liquid_accounts if pay_acc else False
+			tgt_liq = tgt_acc in liquid_accounts if tgt_acc else False
+			if pay_liq and not tgt_liq:
+				impact = -amt
+			elif tgt_liq and not pay_liq:
+				impact = amt
+		if impact is None or abs(impact) < 0.01:
+			continue
+		due_d = getdate(pt.due_date) if pt.due_date else today_d
+		if due_d > forecast_end_d:
+			continue
+		eff_date_str = today_str if due_d < today_d else str(due_d)
+		due_tag = " [Overdue]" if due_d < today_d else ""
+		rows.append(
+			{
+				"date": eff_date_str,
+				"description": f"{pt.title or pt.name}{due_tag}"[:120],
+				"source": "Planned",
+				"net_impact": impact,
+				"sort_priority": 1,
+			}
+		)
+
 	# 4. Assumed Monthly Expenditure (with optional annual inflation)
 	if monthly_exp > 0:
 		m_year, m_month = today_d.year, today_d.month
