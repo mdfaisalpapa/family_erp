@@ -1089,6 +1089,35 @@
       color: #92400e;
       border-color: #fde68a;
     }
+    .selected-tags-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.3rem;
+      margin-top: 0.35rem;
+    }
+    .selected-tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      padding: 0.16rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 600;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px solid #bfdbfe;
+    }
+    .selected-tag-remove {
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-size: 0.85rem;
+      line-height: 1;
+      cursor: pointer;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+    }
     .voice-pulse {
       display: inline-block;
       width: 12px;
@@ -2430,9 +2459,13 @@
             <input type="date" id="tx-from-date" class="date-input" title="From Date" onchange="loadTransactions(false)">
             <input type="date" id="tx-to-date" class="date-input" title="To Date" onchange="loadTransactions(false)">
             <button type="button" id="tx-clear-dates-btn" class="btn btn-outline" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearTxDates()">Clear Dates</button>
-            <select id="tx-tag-filter" class="company-select" onchange="loadTransactions(false)" style="max-width: 160px;">
-              <option value="">All Tags</option>
-            </select>
+            <div id="tx-tag-multi-wrap" style="position: relative; min-width: 185px; max-width: 240px;">
+              <div style="display: flex; align-items: center; gap: 0.25rem;">
+                <input type="text" id="tx-tag-filter" class="date-input" placeholder="Filter tags (multi)..." autocomplete="off" style="width: 100%;" onfocus="openTxTagDropdown()" oninput="filterTxTagDropdown()" onkeydown="onTxTagFilterKeydown(event)">
+                <button type="button" id="tx-tag-clear-btn" class="btn btn-outline" style="display: none; padding: 0.3rem 0.45rem; font-size: 0.75rem;" onclick="clearTxTagsFilter()" title="Clear selected tags">&times;</button>
+              </div>
+              <div id="tx-tag-dropdown" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40; max-height: 220px; overflow-y: auto; background: white; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12); padding: 0.3rem;"></div>
+            </div>
             <input type="search" id="tx-search" class="date-input" placeholder="Search description, account, JV..." oninput="debouncedLoadTransactions()" style="min-width: 190px;">
           </div>
         </div>
@@ -2933,6 +2966,22 @@
           </div>
           <div id="aqd-meta" style="font-size: 0.76rem; color: var(--text-muted); text-align: right;"></div>
         </div>
+        <div id="aqd-filter-bar" style="display:none;margin:0.65rem 0 0.85rem;padding:0.65rem 0.75rem;background:var(--bg-soft, #f8fafc);border:1px solid var(--border-color);border-radius:10px;">
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem;align-items:center;justify-content:space-between;">
+            <div class="pill-group" id="aqd-type-pills">
+              <button type="button" class="pill-btn active" data-type="" onclick="setAcctStmtTypeFilter('', this)">All</button>
+              <button type="button" class="pill-btn" data-type="Expense" onclick="setAcctStmtTypeFilter('Expense', this)">Expense</button>
+              <button type="button" class="pill-btn" data-type="Income" onclick="setAcctStmtTypeFilter('Income', this)">Income</button>
+              <button type="button" class="pill-btn" data-type="Transfer" onclick="setAcctStmtTypeFilter('Transfer', this)">Transfer</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:0.45rem;align-items:center;">
+              <input type="date" id="aqd-from-date" class="date-input" title="From Date" onchange="triggerAcctStmtServerFilter(false)">
+              <input type="date" id="aqd-to-date" class="date-input" title="To Date" onchange="triggerAcctStmtServerFilter(false)">
+              <input type="search" id="aqd-search" class="date-input" placeholder="Search all account tx..." oninput="debouncedAcctStmtSearch()" onkeydown="if(event.key===QEnterQ){triggerAcctStmtServerFilter(false)}" style="min-width:195px;">
+              <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.76rem;" onclick="resetAcctStmtFilters()">Reset</button>
+            </div>
+          </div>
+        </div>
         <div id="aqd-tx-list">
           <div style="color:var(--text-muted);font-size:0.84rem;">Select an account to view its statement.</div>
         </div>
@@ -3305,13 +3354,21 @@
         </div>
 
         <div class="form-field">
-          <label for="tx-from-account" id="tx-from-label">Paid From</label>
-          <select id="tx-from-account" class="form-control" required onchange="onNewTxAccountChange('from')"></select>
+          <label for="tx-from-account-search" id="tx-from-label">Paid From</label>
+          <div class="stmt-acct-combo" data-acct-combo="tx-from-account">
+            <input type="hidden" id="tx-from-account" value="" onchange="onNewTxAccountChange('from')">
+            <input type="text" id="tx-from-account-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('tx-from-account')" oninput="filterModalAcctSearch('tx-from-account')" onkeydown="handleModalAcctSearchKey(event, 'tx-from-account')" onblur="blurModalAcctSearch('tx-from-account')">
+            <div id="tx-from-account-menu" class="stmt-acct-combo-menu"></div>
+          </div>
         </div>
 
         <div class="form-field" id="tx-to-group">
-          <label for="tx-to-account" id="tx-to-label">To / Expense Account</label>
-          <select id="tx-to-account" class="form-control" required onchange="onNewTxAccountChange('to')"></select>
+          <label for="tx-to-account-search" id="tx-to-label">To / Expense Account</label>
+          <div class="stmt-acct-combo" data-acct-combo="tx-to-account">
+            <input type="hidden" id="tx-to-account" value="" onchange="onNewTxAccountChange('to')">
+            <input type="text" id="tx-to-account-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('tx-to-account')" oninput="filterModalAcctSearch('tx-to-account')" onkeydown="handleModalAcctSearchKey(event, 'tx-to-account')" onblur="blurModalAcctSearch('tx-to-account')">
+            <div id="tx-to-account-menu" class="stmt-acct-combo-menu"></div>
+          </div>
         </div>
 
         <div class="form-field">
@@ -3325,9 +3382,12 @@
         </div>
 
         <div class="form-field">
-          <label for="tx-tags-input">Tags (comma-separated)</label>
-          <input type="text" id="tx-tags-input" class="form-control" placeholder="e.g. Groceries, To-Pay">
-          <div class="chip-row" id="modal-tag-chips"></div>
+          <label>Tags</label>
+          <div class="selected-tags-row" id="tx-selected-tags" style="margin-top:0.15rem;"></div>
+          <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-top:0.35rem;">
+            <div class="chip-row" id="modal-tag-chips" style="margin-top:0;"></div>
+            <button type="button" class="chip-btn" onclick="createInlinePortalTag('tx-tags-input')">+ New Tag</button>
+          </div>
         </div>
 
         <div class="form-field">
@@ -3623,12 +3683,20 @@
           </div>
         </div>
         <div class="form-field">
-          <label for="txd-edit-from" id="txd-edit-from-label">Paid From (Bank/Cash/Card)</label>
-          <select id="txd-edit-from" class="form-control" required onchange="onEditTxAccountChange('from')"></select>
+          <label for="txd-edit-from-search" id="txd-edit-from-label">Paid From (Bank/Cash/Card)</label>
+          <div class="stmt-acct-combo" data-acct-combo="txd-edit-from">
+            <input type="hidden" id="txd-edit-from" value="" onchange="onEditTxAccountChange('from')">
+            <input type="text" id="txd-edit-from-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('txd-edit-from')" oninput="filterModalAcctSearch('txd-edit-from')" onkeydown="handleModalAcctSearchKey(event, 'txd-edit-from')" onblur="blurModalAcctSearch('txd-edit-from')">
+            <div id="txd-edit-from-menu" class="stmt-acct-combo-menu"></div>
+          </div>
         </div>
         <div class="form-field" id="txd-edit-to-group">
-          <label for="txd-edit-to" id="txd-edit-to-label">Expense Account</label>
-          <select id="txd-edit-to" class="form-control" required onchange="onEditTxAccountChange('to')"></select>
+          <label for="txd-edit-to-search" id="txd-edit-to-label">Expense Account</label>
+          <div class="stmt-acct-combo" data-acct-combo="txd-edit-to">
+            <input type="hidden" id="txd-edit-to" value="" onchange="onEditTxAccountChange('to')">
+            <input type="text" id="txd-edit-to-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('txd-edit-to')" oninput="filterModalAcctSearch('txd-edit-to')" onkeydown="handleModalAcctSearchKey(event, 'txd-edit-to')" onblur="blurModalAcctSearch('txd-edit-to')">
+            <div id="txd-edit-to-menu" class="stmt-acct-combo-menu"></div>
+          </div>
         </div>
         <div class="form-field">
           <label for="txd-edit-date">Posting Date <span id="txd-edit-date-disp" style="font-weight: 400; color: var(--primary);"></span></label>
@@ -3639,9 +3707,12 @@
           <input type="text" id="txd-edit-desc" class="form-control" placeholder="Notes / merchant / purpose">
         </div>
         <div class="form-field">
-          <label for="txd-edit-tags">Tags (comma-separated)</label>
-          <input type="text" id="txd-edit-tags" class="form-control" placeholder="e.g. Groceries, To-Pay">
-          <div class="chip-row" id="txd-edit-tag-chips"></div>
+          <label>Tags</label>
+          <div class="selected-tags-row" id="txd-edit-selected-tags" style="margin-top:0.15rem;"></div>
+          <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;margin-top:0.35rem;">
+            <div class="chip-row" id="txd-edit-tag-chips" style="margin-top:0;"></div>
+            <button type="button" class="chip-btn" onclick="createInlinePortalTag('txd-edit-tags')">+ New Tag</button>
+          </div>
         </div>
         <div style="display: flex; justify-content: flex-end; gap: 0.55rem; margin-top: 1rem;">
           <button type="button" class="btn btn-outline" onclick="cancelTxDetailEdit()">Back</button>
@@ -5434,6 +5505,7 @@
         b.classList.toggle('active', (b.dataset.type || '') === '');
       });
       renderTxActiveFilters();
+      saveTxFilterState();
       loadTransactions(false);
     }
 
@@ -5788,18 +5860,66 @@
       applyIeDrilldownPeriod('all');
     }
 
+    let txSelectedTags = [];
+    const TX_FILTER_STORAGE_KEY = 'family_erp_tx_filters_v1';
+    function saveTxFilterState() {
+      try {
+        const payload = {
+          txTypeFilter: txTypeFilter || '',
+          txAccountFilter: txAccountFilter || '',
+          txAccountsFilter: Array.isArray(txAccountsFilter) ? txAccountsFilter : [],
+          txAccountLabel: txAccountLabel || '',
+          txSelectedTags: Array.isArray(txSelectedTags) ? txSelectedTags : [],
+          from_date: document.getElementById('tx-from-date')?.value || '',
+          to_date: document.getElementById('tx-to-date')?.value || '',
+          search: document.getElementById('tx-search')?.value || ''
+        };
+        sessionStorage.setItem(TX_FILTER_STORAGE_KEY, JSON.stringify(payload));
+      } catch (e) {}
+    }
+    function restoreTxFilterState() {
+      try {
+        const raw = sessionStorage.getItem(TX_FILTER_STORAGE_KEY);
+        if (!raw) return;
+        const st = JSON.parse(raw);
+        txTypeFilter = st.txTypeFilter || '';
+        txAccountFilter = st.txAccountFilter || '';
+        txAccountsFilter = Array.isArray(st.txAccountsFilter) ? st.txAccountsFilter : [];
+        txAccountLabel = st.txAccountLabel || '';
+        txSelectedTags = Array.isArray(st.txSelectedTags) ? st.txSelectedTags : [];
+        const fEl = document.getElementById('tx-from-date');
+        const tEl = document.getElementById('tx-to-date');
+        const sEl = document.getElementById('tx-search');
+        if (fEl && st.from_date) fEl.value = st.from_date;
+        if (tEl && st.to_date) tEl.value = st.to_date;
+        if (sEl && st.search) sEl.value = st.search;
+        document.querySelectorAll('#tx-type-pills .pill-btn').forEach(b => {
+          b.classList.toggle('active', (b.dataset.type || '') === txTypeFilter);
+        });
+        if (typeof renderTxActiveFilters === 'function') renderTxActiveFilters();
+      } catch (e) {}
+    }
+
     function renderTxActiveFilters() {
       const box = document.getElementById('tx-active-filters');
       if (!box) return;
-      if (!txAccountFilter && !txAccountsFilter.length) {
+      const chips = [];
+      if (txAccountFilter || txAccountsFilter.length) {
+        const chipLabel = txAccountLabel || txAccountFilter || ('Others (' + txAccountsFilter.length + ')');
+        chips.push('<span class="tx-filter-chip">Category: ' + escHtml(chipLabel) +
+          ' <button type="button" onclick="clearTxAccountFilter()" aria-label="Clear category filter" title="Clear category filter">&times;</button></span>');
+      }
+      txSelectedTags.forEach(tName => {
+        chips.push('<span class="tx-filter-chip" data-tag="' + escHtml(tName) + '">Tag: ' + escHtml(tName) +
+          ' <button type="button" data-tag="' + escHtml(tName) + '" onclick="removeTxSelectedTag(this.dataset.tag)" aria-label="Remove tag filter" title="Remove tag filter">&times;</button></span>');
+      });
+      if (!chips.length) {
         box.style.display = 'none';
         box.innerHTML = '';
         return;
       }
       box.style.display = 'flex';
-      const chipLabel = txAccountLabel || txAccountFilter || ('Others (' + txAccountsFilter.length + ')');
-      box.innerHTML = '<span class="tx-filter-chip">Category: ' + escHtml(chipLabel) +
-        ' <button type="button" onclick="clearTxAccountFilter()" aria-label="Clear category filter" title="Clear category filter">&times;</button></span>';
+      box.innerHTML = chips.join('');
     }
 
     function clearTxAccountFilter() {
@@ -5807,6 +5927,7 @@
       txAccountsFilter = [];
       txAccountLabel = '';
       renderTxActiveFilters();
+      saveTxFilterState();
       loadTransactions(false);
     }
 
@@ -5844,6 +5965,7 @@
 
       _activateIeDrilldownIfNeeded((label || accountName) + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
       renderTxActiveFilters();
+      saveTxFilterState();
       loadTransactions(false);
     }
 
@@ -5863,6 +5985,7 @@
 
       _activateIeDrilldownIfNeeded(txAccountLabel + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
       renderTxActiveFilters();
+      saveTxFilterState();
       loadTransactions(false);
     }
 
@@ -5978,10 +6101,14 @@
       document.getElementById('aqd-meta').textContent = (acctInfo && acctInfo.tx_count != null) ? (acctInfo.tx_count + ' entries') : '';
 
       const filterBtn = document.getElementById('aqd-filter-tx-btn');
+      const filterBar = document.getElementById('aqd-filter-bar');
+      if (filterBar) filterBar.style.display = 'none';
       if (filterBtn) {
         filterBtn.onclick = () => {
-          showTab('dashboard');
-          drillDownCategoryTransactions(accountName, label, '', '');
+          if (!filterBar) return;
+          const nextOpen = filterBar.style.display === 'none';
+          filterBar.style.display = nextOpen ? 'block' : 'none';
+          if (nextOpen) { const sInp = document.getElementById('aqd-search'); if (sInp) sInp.focus(); }
         };
       }
       const adjBtn = document.getElementById('aqd-adjust-btn');
@@ -6004,9 +6131,14 @@
       await loadMoreAccountStatement(50);
     }
 
-    async function loadMoreAccountStatement(pageSize) {
+    async function loadMoreAccountStatement(pageSize, reset) {
       const st = window._acctStmtState;
       if (!st || !st.accountName || st.loading) return;
+      const prevCount = st.rawItems.length;
+      if (reset) {
+        st.rawItems = [];
+        st.total = 0;
+      }
       st.loading = true;
       const moreBtn = document.getElementById('aqd-load-more-btn');
       if (moreBtn) {
@@ -6015,7 +6147,7 @@
       }
       const listEl = document.getElementById('aqd-tx-list');
       try {
-        const limit = pageSize || 100;
+        const limit = reset ? Math.max(pageSize || 50, prevCount || 0) : (pageSize || 100);
         const offset = st.rawItems.length;
         const res = await fetch(apiUrl('get_transactions', { account: st.accountName, limit: limit, offset: offset }), { credentials: 'same-origin' });
         const json = await res.json();
@@ -6049,15 +6181,110 @@
       }
     }
 
+    let aqdStmtTypeFilter = '';
+    let aqdStmtSearchTimer = null;
+    function _getAcctStmtFilterParams() {
+      return {
+        tx_type: aqdStmtTypeFilter || '',
+        from_date: document.getElementById('aqd-from-date')?.value || '',
+        to_date: document.getElementById('aqd-to-date')?.value || '',
+        search: (document.getElementById('aqd-search')?.value || '').trim()
+      };
+    }
+    function _hasAcctStmtFilter(fp) {
+      return Boolean(fp && (fp.tx_type || fp.from_date || fp.to_date || fp.search));
+    }
+    function debouncedAcctStmtSearch() {
+      clearTimeout(aqdStmtSearchTimer);
+      aqdStmtSearchTimer = setTimeout(() => triggerAcctStmtServerFilter(false), 250);
+    }
+    function setAcctStmtTypeFilter(t, btn) {
+      aqdStmtTypeFilter = t || '';
+      document.querySelectorAll('#aqd-type-pills .pill-btn').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      triggerAcctStmtServerFilter(false);
+    }
+    function resetAcctStmtFilters() {
+      clearTimeout(aqdStmtSearchTimer);
+      aqdStmtTypeFilter = '';
+      document.querySelectorAll('#aqd-type-pills .pill-btn').forEach((b, idx) => b.classList.toggle('active', idx === 0));
+      const fEl = document.getElementById('aqd-from-date'); if (fEl) fEl.value = '';
+      const tEl = document.getElementById('aqd-to-date'); if (tEl) tEl.value = '';
+      const qEl = document.getElementById('aqd-search'); if (qEl) qEl.value = '';
+      triggerAcctStmtServerFilter(false);
+    }
+    async function triggerAcctStmtServerFilter(append) {
+      const st = window._acctStmtState;
+      if (!st || !st.accountName) return;
+      const fp = _getAcctStmtFilterParams();
+      if (!_hasAcctStmtFilter(fp)) {
+        st.filteredItems = null;
+        st.filteredTotal = 0;
+        _renderAccountStatement();
+        return;
+      }
+      if (!append) {
+        st.filteredItems = [];
+        st.filteredTotal = 0;
+      }
+      st.loading = true;
+      const listEl = document.getElementById('aqd-tx-list');
+      if (!append && listEl) {
+        listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Searching account transactions...</div>';
+      }
+      try {
+        const limit = 100;
+        const offset = append ? st.filteredItems.length : 0;
+        const params = { account: st.accountName, limit: limit, offset: offset };
+        if (fp.tx_type) params.tx_type = fp.tx_type;
+        if (fp.from_date) params.from_date = fp.from_date;
+        if (fp.to_date) params.to_date = fp.to_date;
+        if (fp.search) params.search = fp.search;
+        const res = await fetch(apiUrl('get_transactions', params), { credentials: 'same-origin' });
+        const json = await res.json();
+        const msg = json.message || {};
+        const batch = msg.items || [];
+        st.filteredTotal = Number(msg.total != null ? msg.total : (offset + batch.length));
+        const seen = new Set(st.filteredItems.map(x => x.name));
+        batch.forEach(item => {
+          if (!seen.has(item.name)) {
+            st.filteredItems.push(item);
+            seen.add(item.name);
+          }
+        });
+        _renderAccountStatement();
+      } catch (e) {
+        if (listEl) listEl.innerHTML = '<div style="color:var(--danger-text);font-size:0.84rem;">Failed to filter account transactions.</div>';
+      } finally {
+        st.loading = false;
+      }
+    }
     function _renderAccountStatement() {
       const st = window._acctStmtState;
       const listEl = document.getElementById('aqd-tx-list');
       if (!st || !listEl) return;
-      if (!st.rawItems.length) {
+      const fp = _getAcctStmtFilterParams();
+      const hasFilter = _hasAcctStmtFilter(fp);
+      if (hasFilter && Array.isArray(st.filteredItems) && !st.filteredItems.length) {
+        listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;padding:0.75rem 0;">No matching transactions found for this account.</div>';
+        return;
+      }
+      if (!hasFilter && !st.rawItems.length) {
         listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No recent transactions for this account.</div>';
         return;
       }
-      const rows = _computeStatementClosingBalances(st.rawItems, st.accountName, st.acctInfo);
+      const sourceItems = hasFilter ? (st.filteredItems || []) : st.rawItems;
+      const computedRows = _computeStatementClosingBalances(st.rawItems, st.accountName, st.acctInfo);
+      const closingMap = new Map(computedRows.map(r => [r.name, r._stmt_closing]));
+      const rows = sourceItems.map(tx => {
+        const isDebit = tx.from_account === st.accountName;
+        const isCredit = tx.to_account === st.accountName;
+        return Object.assign({}, tx, {
+          _stmt_debit: isDebit ? Number(tx.amount || 0) : 0,
+          _stmt_credit: isCredit ? Number(tx.amount || 0) : 0,
+          _stmt_closing: closingMap.has(tx.name) ? closingMap.get(tx.name) : null
+        });
+      });
       rows.forEach(tx => { txCacheByVoucher[tx.name] = tx; });
 
       const tableHtml = '<div class="acct-stmt-table-wrap"><table class="statement-table">' +
@@ -6092,12 +6319,15 @@
         '</div>';
       }).join('') + '</div>';
 
-      const remaining = Math.max(0, st.total - st.rawItems.length);
+      const activeLoaded = hasFilter ? rows.length : st.rawItems.length;
+      const activeTotal = hasFilter ? Number(st.filteredTotal || rows.length) : Number(st.total || st.rawItems.length);
+      const remaining = Math.max(0, activeTotal - activeLoaded);
+      const moreAction = hasFilter ? 'triggerAcctStmtServerFilter(true)' : 'loadMoreAccountStatement(100)';
       const footerHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-top:0.9rem;padding-top:0.75rem;border-top:1px solid var(--border-subtle);">' +
-        '<span style="font-size:0.78rem;color:var(--text-muted);">Showing ' + st.rawItems.length + ' of ' + st.total + ' entries</span>' +
+        '<span style="font-size:0.78rem;color:var(--text-muted);">Showing ' + activeLoaded + ' of ' + activeTotal + (hasFilter ? ' matching entries' : ' entries') + '</span>' +
         (remaining > 0
-          ? '<button type="button" id="aqd-load-more-btn" class="btn btn-outline" style="padding:0.38rem 0.9rem;font-size:0.82rem;" onclick="loadMoreAccountStatement(100)">Load More (' + Math.min(remaining, 100) + ' of ' + remaining + ' remaining)</button>'
-          : '<span style="font-size:0.76rem;color:var(--text-muted);">All entries loaded</span>') +
+          ? '<button type="button" id="aqd-load-more-btn" class="btn btn-outline" style="padding:0.38rem 0.9rem;font-size:0.82rem;" onclick="' + moreAction + '">Load More (' + Math.min(remaining, 100) + ' of ' + remaining + ' remaining)</button>'
+          : '<span style="font-size:0.76rem;color:var(--text-muted);">' + (hasFilter ? 'All matching entries loaded' : 'All entries loaded') + '</span>') +
       '</div>';
 
       listEl.innerHTML = tableHtml + cardsHtml + footerHtml;
@@ -6177,13 +6407,14 @@
       const clearBtn = document.getElementById('tx-clear-dates-btn');
       if (clearBtn) clearBtn.style.display = (fromDate || toDate) ? 'inline-flex' : 'none';
       try {
-        const tagFilter = document.getElementById('tx-tag-filter') ? document.getElementById('tx-tag-filter').value : '';
         renderTxActiveFilters();
+        saveTxFilterState();
         const isOthersFilter = !txAccountFilter && txAccountsFilter.length > 0;
         const params = {
           search: search,
           tx_type: txTypeFilter,
-          tag: tagFilter,
+          tag: txSelectedTags.length === 1 ? txSelectedTags[0] : '',
+          tags: JSON.stringify(txSelectedTags),
           limit: isOthersFilter ? 200 : TX_LIMIT,
           offset: isOthersFilter ? 0 : txOffset
         };
@@ -6209,6 +6440,9 @@
         } else {
           const frag = items.map(tx => {
             txCacheByVoucher[tx.name] = tx;
+            const ruleBtn = CAN_WRITE
+              ? '<button type="button" class="btn btn-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); openCreateRuleFromTx(this.dataset.vno)">Create Rule</button>'
+              : '';
             const delBtn = CAN_WRITE
               ? '<button type="button" class="btn btn-danger-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); deleteTransaction(this.dataset.vno)">Cancel</button>'
               : '';
@@ -6225,6 +6459,7 @@
               '</div>' +
               '<div style="display:flex;align-items:center;gap:0.75rem;">' +
                 '<div style="font-size:1.05rem;font-weight:800;">' + fmtInr(tx.amount) + '</div>' +
+                ruleBtn +
                 delBtn +
               '</div>' +
             '</div>';
@@ -6490,8 +6725,49 @@
         const found = allOpts.find(a => a.name === selVal);
         list.unshift({ name: selVal, account_name: found ? (found.account_name || selVal) : selVal });
       }
-      fillSelect(selEl, list, false);
-      if (selVal) selEl.value = selVal;
+      if (modalAcctOptionsMap.hasOwnProperty(selEl.id)) { const mapped = list.map(a => ({ value: a.name, label: a.account_name || a.name })); modalAcctOptionsMap[selEl.id] = mapped; setModalAccountValue(selEl.id, selVal, false); } else { fillSelect(selEl, list, false); if (selVal) selEl.value = selVal; }
+    }
+
+    const selectedTagsState = {
+      'tx-tags-input': [],
+      'txd-edit-tags': []
+    };
+
+    function _pillContainerForInput(inputId) {
+      return inputId === 'txd-edit-tags' ? 'txd-edit-selected-tags' : 'tx-selected-tags';
+    }
+
+    function setSelectedTags(inputId, tags) {
+      const list = Array.isArray(tags) ? tags : String(tags || '').split(',');
+      const clean = [];
+      list.forEach(item => {
+        const s = String(item || '').trim();
+        if (s && !clean.some(x => x.toLowerCase() === s.toLowerCase())) clean.push(s);
+      });
+      selectedTagsState[inputId] = clean;
+      renderSelectedTagPills(inputId);
+    }
+
+    function getSelectedTagsCsv(inputId) {
+      return (selectedTagsState[inputId] || []).join(', ');
+    }
+
+    function renderSelectedTagPills(inputId, containerId) {
+      const box = document.getElementById(containerId || _pillContainerForInput(inputId));
+      if (!box) return;
+      const tags = selectedTagsState[inputId] || [];
+      box.innerHTML = tags.length
+        ? tags.map((tag, idx) =>
+            '<span class="selected-tag-pill">' + escHtml(tag) + ' <button type="button" class="selected-tag-remove" title="Remove tag" aria-label="Remove ' + escHtml(tag) + '" data-input="' + escHtml(inputId) + '" data-idx="' + idx + '" onclick="removeTagFromInput(this.dataset.input, Number(this.dataset.idx))">&times;</button></span>'
+          ).join('')
+        : '<span style="color:var(--text-muted);font-size:0.78rem;">No tags selected</span>';
+    }
+
+    function removeTagFromInput(inputId, idx) {
+      const tags = selectedTagsState[inputId] || [];
+      if (idx < 0 || idx >= tags.length) return;
+      tags.splice(idx, 1);
+      renderSelectedTagPills(inputId);
     }
 
     function renderEditTagChips() {
@@ -6500,14 +6776,11 @@
       el.innerHTML = tagsCache.map(t =>
         '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="appendEditTag(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
       ).join('');
+      renderSelectedTagPills('txd-edit-tags', 'txd-edit-selected-tags');
     }
 
     function appendEditTag(tagName) {
-      const inp = document.getElementById('txd-edit-tags');
-      if (!inp) return;
-      const existing = inp.value.split(',').map(s => s.trim()).filter(Boolean);
-      if (!existing.includes(tagName)) existing.push(tagName);
-      inp.value = existing.join(', ');
+      _appendTagToInput('txd-edit-tags', tagName);
     }
 
     function _findFamilyMappingForAccount(acctName) {
@@ -6549,7 +6822,7 @@
       const fundingAcct = side === 'from' ? toVal : fromVal;
       setModalTxType('Family', null);
       const newFrom = document.getElementById('tx-from-account');
-      if (newFrom && fundingAcct && [...newFrom.options].some(o => o.value === fundingAcct)) {
+      if (newFrom && fundingAcct && hasModalAccountOption('tx-from-account', fundingAcct)) {
         newFrom.value = fundingAcct;
       }
     }
@@ -6654,7 +6927,7 @@
       const amtPrev = document.getElementById('txd-edit-amount-preview');
       if (amtPrev) amtPrev.textContent = '';
       document.getElementById('txd-edit-desc').value = tx.description || '';
-      document.getElementById('txd-edit-tags').value = (tx.tags || []).join(', ');
+      setSelectedTags('txd-edit-tags', tx.tags || []);
       renderEditTagChips();
       setTxDetailEditType(initType, null, initFrom, initTo);
 
@@ -6685,7 +6958,7 @@
             source_account: document.getElementById('txd-edit-from').value,
             destination_account: isFam ? null : document.getElementById('txd-edit-to').value,
             description: document.getElementById('txd-edit-desc').value,
-            tags: document.getElementById('txd-edit-tags').value,
+            tags: getSelectedTagsCsv('txd-edit-tags'),
             tx_type: txDetailEditType,
             family_company: isFam ? document.getElementById('txd-edit-family-company').value : null,
             family_tx_type: isFam ? document.getElementById('txd-edit-family-tx-type').value : null
@@ -6700,11 +6973,30 @@
           showToast(errMsg, 'error');
           return;
         }
+        const oldVoucher = document.getElementById('txd-edit-voucher') ? document.getElementById('txd-edit-voucher').value : '';
+        if (oldVoucher && txCacheByVoucher[oldVoucher]) {
+          delete txCacheByVoucher[oldVoucher];
+        }
+        if (json.message.transaction && json.message.transaction.name) {
+          txCacheByVoucher[json.message.transaction.name] = json.message.transaction;
+        }
         closeTxDetailModal();
         showToast('Updated transaction ' + json.message.voucher, 'success');
-        loadDashboard();
-        loadRecentTransactions();
-        loadTransactions(false);
+        await Promise.allSettled([
+          typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve(),
+          typeof loadRecentTransactions === 'function' ? loadRecentTransactions() : Promise.resolve(),
+          typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve()
+        ]);
+        const aqdModal = document.getElementById('acct-quick-drawer');
+        if (aqdModal && aqdModal.style.display !== 'none' && window._acctStmtState && window._acctStmtState.accountName && typeof loadMoreAccountStatement === 'function') {
+          await loadMoreAccountStatement(50, true);
+          if (typeof _hasAcctStmtFilter === 'function' && typeof _getAcctStmtFilterParams === 'function' && typeof triggerAcctStmtServerFilter === 'function') {
+            const fp = _getAcctStmtFilterParams();
+            if (_hasAcctStmtFilter(fp)) {
+              await triggerAcctStmtServerFilter(false);
+            }
+          }
+        }
       } catch (err) {
         showToast('Error updating transaction', 'error');
       } finally {
@@ -6747,7 +7039,106 @@
       return formOptionsCache;
     }
 
+    const modalAcctOptionsMap = { 'tx-from-account': [], 'tx-to-account': [], 'txd-edit-from': [], 'txd-edit-to': [] };
+    function hasModalAccountOption(fieldId, val) {
+      return (modalAcctOptionsMap[fieldId] || []).some(it => it.value === val);
+    }
+    function setModalAccountValue(fieldId, val, triggerChange = false) {
+      const hid = document.getElementById(fieldId);
+      const inp = document.getElementById(fieldId + '-search');
+      const clean = (val || '').trim();
+      const items = modalAcctOptionsMap[fieldId] || [];
+      const found = items.find(it => it.value === clean);
+      if (hid) hid.value = clean;
+      if (inp) {
+        inp.value = found ? found.label : clean;
+        inp.setAttribute('data-selected-value', clean);
+      }
+      if (triggerChange && hid) {
+        hid.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    function openModalAcctSearch(fieldId) {
+      document.querySelectorAll('.stmt-acct-combo-menu').forEach(m => { m.style.display = 'none'; });
+      filterModalAcctSearch(fieldId, true);
+    }
+    function filterModalAcctSearch(fieldId, showAll = false) {
+      const inp = document.getElementById(fieldId + '-search');
+      const menu = document.getElementById(fieldId + '-menu');
+      if (!inp || !menu) return;
+      const rawQ = (inp.value || '').trim().toLowerCase();
+      const selVal = (document.getElementById(fieldId)?.value || '').trim();
+      const selItem = (modalAcctOptionsMap[fieldId] || []).find(it => it.value === selVal);
+      const q = showAll && selItem && rawQ === selItem.label.toLowerCase() ? '' : rawQ;
+      let list = modalAcctOptionsMap[fieldId] || []; if (!list.length && formOptionsCache) { const fb = fieldId.endsWith('-to') ? (formOptionsCache.expense || []) : (formOptionsCache.bank_cash || []); const allFb = [].concat(formOptionsCache.expense || [], formOptionsCache.bank_cash || [], formOptionsCache.income || [], formOptionsCache.other_assets_liabilities || []); const src = fb.length ? fb : allFb; list = src.map(a => ({ value: a.name, label: a.account_name || a.name })); modalAcctOptionsMap[fieldId] = list; }
+      const matches = q ? list.filter(it => it.value.toLowerCase().includes(q) || it.label.toLowerCase().includes(q)) : list;
+      if (!matches.length) {
+        menu.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">No matching accounts</div>';
+      } else {
+        menu.innerHTML = matches.slice(0, 60).map((it, i) => '<div class="stmt-acct-combo-item' + (i === 0 && q ? ' is-active' : '') + ' data-val="' + escHtml(it.value) + '" onmousedown="pickModalAcctSearch(event, &#39;' + fieldId + '&#39;, &#39;' + escHtml(it.value).replace(/&quot;/g, '&amp;quot;') + '&#39;)">' + escHtml(it.label) + '</div>').join('');
+      }
+      menu.style.display = 'block';
+    }
+    function pickModalAcctSearch(ev, fieldId, val) {
+      if (ev) ev.preventDefault();
+      const menu = document.getElementById(fieldId + '-menu');
+      if (menu) menu.style.display = 'none';
+      const prev = (document.getElementById(fieldId)?.value || '').trim();
+      setModalAccountValue(fieldId, val, val !== prev);
+    }
+    function handleModalAcctSearchKey(ev, fieldId) {
+      const menu = document.getElementById(fieldId + '-menu');
+      if (!menu || menu.style.display === 'none') {
+        if (ev.key === 'ArrowDown') { ev.preventDefault(); openModalAcctSearch(fieldId); }
+        return;
+      }
+      const items = Array.from(menu.querySelectorAll('.stmt-acct-combo-item'));
+      if (!items.length) return;
+      let activeIdx = items.findIndex(el => el.classList.contains('is-active'));
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        activeIdx = (activeIdx + 1) % items.length;
+        items.forEach((el, i) => el.classList.toggle('is-active', i === activeIdx));
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        activeIdx = activeIdx <= 0 ? items.length - 1 : activeIdx - 1;
+        items.forEach((el, i) => el.classList.toggle('is-active', i === activeIdx));
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const pick = items[activeIdx >= 0 ? activeIdx : 0];
+        if (pick) pickModalAcctSearch(ev, fieldId, pick.getAttribute('data-val') || '');
+      } else if (ev.key === 'Escape') {
+        menu.style.display = 'none';
+      }
+    }
+    function blurModalAcctSearch(fieldId) {
+      setTimeout(() => {
+        const menu = document.getElementById(fieldId + '-menu');
+        if (menu) menu.style.display = 'none';
+        const hid = document.getElementById(fieldId);
+        const inp = document.getElementById(fieldId + '-search');
+        if (!hid || !inp) return;
+        const q = (inp.value || '').trim().toLowerCase();
+        const list = modalAcctOptionsMap[fieldId] || [];
+        if (!q) { setModalAccountValue(fieldId, '', Boolean(hid.value)); return; }
+        const exact = list.find(it => it.label.toLowerCase() === q || it.value.toLowerCase() === q);
+        if (exact) { setModalAccountValue(fieldId, exact.value, exact.value !== hid.value); return; }
+        const prev = (hid.value || '').trim();
+        const prevItem = list.find(it => it.value === prev);
+        inp.value = prevItem ? prevItem.label : prev;
+      }, 120);
+    }
+
     function fillSelect(selEl, items, includeBlank) {
+      if (selEl && modalAcctOptionsMap.hasOwnProperty(selEl.id)) {
+        const mapped = (items || []).map(a => ({ value: a.name, label: a.account_name || a.name }));
+        modalAcctOptionsMap[selEl.id] = mapped;
+        const curVal = (document.getElementById(selEl.id)?.value || '').trim();
+        setModalAccountValue(selEl.id, curVal, false);
+        return;
+      }
       let opts = includeBlank ? '<option value="">Auto / Select Account</option>' : '';
       opts += (items || []).map(a =>
         '<option value="' + escHtml(a.name) + '">' + escHtml(a.account_name) + '</option>'
@@ -7012,12 +7403,12 @@
         const normType = normalizeTxType(t.tx_type);
         const pill = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="' + normType + '"]');
         setModalTxType(normType, pill);
-        if (t.from_account) document.getElementById('tx-from-account').value = t.from_account;
+        if (t.from_account) setModalAccountValue('tx-from-account', t.from_account, false);
         if (normType === 'Family' && t.family_company) {
           document.getElementById('tx-family-company').value = t.family_company;
           if (t.family_tx_type) document.getElementById('tx-family-tx-type').value = t.family_tx_type;
         } else if (t.to_account) {
-          document.getElementById('tx-to-account').value = t.to_account;
+          setModalAccountValue('tx-to-account', t.to_account, false);
         }
         if (parsed.amount === null && t.default_amount > 0) {
           document.getElementById('tx-amount-expr').value = String(t.default_amount);
@@ -7032,15 +7423,12 @@
         const pill = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="' + targetType + '"]');
         setModalTxType(targetType, pill);
         if (targetType === 'Income') {
-          document.getElementById('tx-from-account').value = parsed.category;
+          setModalAccountValue('tx-from-account', parsed.category, false);
         } else {
-          if (preferencesCache.default_from_account) {
-            const fromSel = document.getElementById('tx-from-account');
-            if ([...fromSel.options].some(o => o.value === preferencesCache.default_from_account)) {
-              fromSel.value = preferencesCache.default_from_account;
-            }
+          if (preferencesCache.default_from_account && hasModalAccountOption('tx-from-account', preferencesCache.default_from_account)) {
+            setModalAccountValue('tx-from-account', preferencesCache.default_from_account, false);
           }
-          document.getElementById('tx-to-account').value = parsed.category;
+          setModalAccountValue('tx-to-account', parsed.category, false);
         }
       } else if (parsed.tag) {
         addTag(parsed.tag.tag_name);
@@ -7060,8 +7448,8 @@
         const todoTagObj = (tagsCache || []).find(tg => tg.is_todo);
         addTag(todoTagObj ? todoTagObj.tag_name : 'To-Do');
       }
-      if (tagsSet.length && document.getElementById('tx-tags-input')) {
-        document.getElementById('tx-tags-input').value = tagsSet.join(', ');
+      if (tagsSet.length) {
+        setSelectedTags('tx-tags-input', tagsSet);
       }
     }
 
@@ -7098,16 +7486,13 @@
           '<option value="' + escHtml(f.family_company) + '">' + escHtml(f.family_company) + '</option>'
         ).join('');
       }
-      if (document.getElementById('tx-tags-input')) document.getElementById('tx-tags-input').value = '';
+      setSelectedTags('tx-tags-input', []);
       renderModalTagChips();
       renderTemplateBars();
       renderDynamicQuickChips();
       setModalTxType('Expense', document.querySelector('#modal-tx-type-pills .pill-btn[data-type="Expense"]'));
-      if (preferencesCache.default_from_account && document.getElementById('tx-from-account')) {
-        const fromSel = document.getElementById('tx-from-account');
-        if ([...fromSel.options].some(o => o.value === preferencesCache.default_from_account)) {
-          fromSel.value = preferencesCache.default_from_account;
-        }
+      if (preferencesCache.default_from_account && hasModalAccountOption('tx-from-account', preferencesCache.default_from_account)) {
+        setModalAccountValue('tx-from-account', preferencesCache.default_from_account, false);
       }
     }
 
@@ -7136,7 +7521,7 @@
         description: document.getElementById('tx-description').value,
         family_company: modalTxType === 'Family' ? document.getElementById('tx-family-company').value : null,
         family_tx_type: modalTxType === 'Family' ? document.getElementById('tx-family-tx-type').value : null,
-        tags: document.getElementById('tx-tags-input') ? document.getElementById('tx-tags-input').value : '',
+        tags: getSelectedTagsCsv('tx-tags-input'),
         company: PORTAL_COMPANY
       };
 
@@ -7334,7 +7719,7 @@
         document.getElementById('tx-to-account').value = t.to_account;
       }
       if (t.description) document.getElementById('tx-description').value = t.description;
-      if (document.getElementById('tx-tags-input')) document.getElementById('tx-tags-input').value = t.default_tags || '';
+      setSelectedTags('tx-tags-input', t.default_tags || '');
     }
 
     async function syncTemplateModalAccounts() {
@@ -7464,13 +7849,105 @@
       } catch (e) { console.error('Tags load error', e); }
     }
 
+    function _syncTxTagFilterUI() {
+      const input = document.getElementById('tx-tag-filter');
+      const clearBtn = document.getElementById('tx-tag-clear-btn');
+      if (clearBtn) clearBtn.style.display = txSelectedTags.length ? 'inline-flex' : 'none';
+      if (input && document.activeElement !== input) {
+        input.placeholder = txSelectedTags.length ? (txSelectedTags.length + ' tag(s) selected...') : 'Filter tags (multi)...';
+      }
+      renderTxTagDropdownList();
+    }
+
+    function renderTxTagDropdownList() {
+      const dd = document.getElementById('tx-tag-dropdown');
+      const input = document.getElementById('tx-tag-filter');
+      if (!dd) return;
+      const q = (input ? input.value : '').trim().toLowerCase();
+      const knownNames = new Set(tagsCache.map(t => t.tag_name));
+      const extraSelected = txSelectedTags.filter(name => !knownNames.has(name)).map(name => ({ tag_name: name, is_todo: 0 }));
+      const combined = extraSelected.concat(tagsCache);
+      const matches = q ? combined.filter(t => String(t.tag_name || '').toLowerCase().includes(q)) : combined;
+      if (!matches.length) {
+        dd.innerHTML = '<div style="padding:0.45rem 0.6rem;font-size:0.8rem;color:var(--text-muted);">No matching tags</div>';
+        return;
+      }
+      dd.innerHTML = matches.map(t => {
+        const checked = txSelectedTags.includes(t.tag_name);
+        return '<label style="display:flex;align-items:center;gap:0.45rem;padding:0.35rem 0.5rem;border-radius:6px;cursor:pointer;font-size:0.82rem;background:' + (checked ? 'var(--bg-hover, #f1f5f9)' : 'transparent') + ';">' +
+          '<input type="checkbox" data-tag="' + escHtml(t.tag_name) + '" ' + (checked ? 'checked' : '') + ' onchange="toggleTxSelectedTag(this.dataset.tag)">' +
+          '<span style="flex:1;">' + escHtml(t.tag_name) + '</span>' +
+          (t.is_todo ? '<span style="font-size:0.7rem;color:var(--text-muted);">To-Do</span>' : '') +
+        '</label>';
+      }).join('');
+    }
+
+    function openTxTagDropdown() {
+      const dd = document.getElementById('tx-tag-dropdown');
+      if (!dd) return;
+      renderTxTagDropdownList();
+      dd.style.display = 'block';
+    }
+
+    function filterTxTagDropdown() {
+      openTxTagDropdown();
+      renderTxTagDropdownList();
+    }
+
+    function onTxTagFilterKeydown(e) {
+      if (e.key === 'Escape') {
+        const dd = document.getElementById('tx-tag-dropdown');
+        if (dd) dd.style.display = 'none';
+      } else if (e.key === 'Enter') {
+        const input = document.getElementById('tx-tag-filter');
+        const q = (input ? input.value : '').trim().toLowerCase();
+        if (!q) return;
+        const exact = tagsCache.find(t => String(t.tag_name || '').toLowerCase() === q) ||
+          tagsCache.find(t => String(t.tag_name || '').toLowerCase().includes(q));
+        if (exact) {
+          e.preventDefault();
+          toggleTxSelectedTag(exact.tag_name);
+          if (input) input.value = '';
+          renderTxTagDropdownList();
+        }
+      }
+    }
+
+    function toggleTxSelectedTag(tagName) {
+      const clean = String(tagName || '').trim();
+      if (!clean) return;
+      const idx = txSelectedTags.indexOf(clean);
+      if (idx >= 0) txSelectedTags.splice(idx, 1);
+      else txSelectedTags.push(clean);
+      _syncTxTagFilterUI();
+      loadTransactions(false);
+    }
+
+    function removeTxSelectedTag(tagName) {
+      txSelectedTags = txSelectedTags.filter(t => t !== tagName);
+      _syncTxTagFilterUI();
+      loadTransactions(false);
+    }
+
+    function clearTxTagsFilter() {
+      txSelectedTags = [];
+      const input = document.getElementById('tx-tag-filter');
+      if (input) input.value = '';
+      _syncTxTagFilterUI();
+      loadTransactions(false);
+    }
+
+    document.addEventListener('click', function(ev) {
+      const wrap = document.getElementById('tx-tag-multi-wrap');
+      const dd = document.getElementById('tx-tag-dropdown');
+      if (wrap && dd && !wrap.contains(ev.target)) {
+        dd.style.display = 'none';
+      }
+    });
+
     function renderTagFilterDropdown() {
-      const sel = document.getElementById('tx-tag-filter');
-      if (!sel) return;
-      const cur = sel.value;
-      sel.innerHTML = '<option value="">All Tags</option>' +
-        tagsCache.map(t => '<option value="' + escHtml(t.tag_name) + '">' + escHtml(t.tag_name) + (t.is_todo ? ' (To-Do)' : '') + '</option>').join('');
-      sel.value = cur;
+      txSelectedTags = txSelectedTags.filter(Boolean);
+      _syncTxTagFilterUI();
     }
 
     function renderModalTagChips() {
@@ -7479,14 +7956,61 @@
       el.innerHTML = tagsCache.map(t =>
         '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="appendModalTag(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
       ).join('');
+      renderSelectedTagPills('tx-tags-input', 'tx-selected-tags');
+    }
+
+    function _appendTagToInput(inputId, tagName) {
+      const clean = String(tagName || '').trim();
+      if (!clean) return;
+      const existing = selectedTagsState[inputId] || [];
+      if (!existing.some(x => x.toLowerCase() === clean.toLowerCase())) existing.push(clean);
+      selectedTagsState[inputId] = existing;
+      renderSelectedTagPills(inputId);
     }
 
     function appendModalTag(tagName) {
-      const inp = document.getElementById('tx-tags-input');
-      if (!inp) return;
-      const existing = inp.value.split(',').map(s => s.trim()).filter(Boolean);
-      if (!existing.includes(tagName)) existing.push(tagName);
-      inp.value = existing.join(', ');
+      _appendTagToInput('tx-tags-input', tagName);
+    }
+
+    async function createInlinePortalTag(targetInputId) {
+      if (!CAN_WRITE) {
+        showToast('Read-only access: cannot create tags', 'error');
+        return;
+      }
+      const raw = prompt('New tag name (e.g. JK Ladakh):');
+      if (raw === null) return;
+      const tagName = raw.trim();
+      if (!tagName || tagName.includes(',')) {
+        showToast('Enter a valid tag name without commas', 'error');
+        return;
+      }
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.save_tag', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            tag_name: tagName,
+            color: '#2563eb',
+            is_todo: 0,
+            company: PORTAL_COMPANY
+          })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc) {
+          let msg = 'Failed to create tag';
+          if (json._server_messages) {
+            try { msg = JSON.parse(JSON.parse(json._server_messages)[0]).message; } catch (_) {}
+          }
+          showToast(msg, 'error');
+          return;
+        }
+        await loadTags();
+        _appendTagToInput(targetInputId, tagName);
+        showToast('Created and added tag: ' + tagName, 'success');
+      } catch (e) {
+        showToast('Error creating tag', 'error');
+      }
     }
 
     function renderTagsTab() {
@@ -7721,9 +8245,7 @@
         document.getElementById('tx-to-account').value = parsed.to_account;
       }
       document.getElementById('tx-description').value = parsed.description || '';
-      if (document.getElementById('tx-tags-input') && parsed.tags) {
-        document.getElementById('tx-tags-input').value = parsed.tags;
-      }
+      setSelectedTags('tx-tags-input', parsed.tags || '');
       showToast('Voice command parsed—review and save', 'success');
     }
 
@@ -8423,6 +8945,57 @@
       }
     }
 
+    function openCreateRuleFromTx(voucherNo) {
+      const tx = txCacheByVoucher[voucherNo] || {};
+      const desc = (tx.description || '').trim();
+      const snippet = desc ? desc.split(/[|\/]/)[0].trim().slice(0, 40) : voucherNo;
+      if (document.getElementById('txr-title')) document.getElementById('txr-title').value = 'Auto Rule: ' + snippet;
+      if (document.getElementById('txr-match-text')) document.getElementById('txr-match-text').value = snippet;
+      if (document.getElementById('txr-match-account')) document.getElementById('txr-match-account').value = tx.from_account || '';
+      if (document.getElementById('txr-tags')) document.getElementById('txr-tags').value = Array.isArray(tx.tags) ? tx.tags.join(', ') : (tx.tags || '');
+      if (document.getElementById('txr-apply-existing')) document.getElementById('txr-apply-existing').checked = true;
+      const m = document.getElementById('tx-rule-modal');
+      if (m) m.style.display = 'flex';
+    }
+    function closeTxRuleModal() {
+      const m = document.getElementById('tx-rule-modal');
+      if (m) m.style.display = 'none';
+    }
+    async function submitTxAutomationRule(e) {
+      e.preventDefault();
+      const btn = document.getElementById('txr-submit-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        const res = await fetch('/api/method/family_erp.api.automation_rules.create_automation_rule_from_tx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            title: document.getElementById('txr-title')?.value || '',
+            match_text: document.getElementById('txr-match-text')?.value || '',
+            match_account: document.getElementById('txr-match-account')?.value || '',
+            tags: document.getElementById('txr-tags')?.value || '',
+            apply_existing: document.getElementById('txr-apply-existing')?.checked ? 1 : 0
+          })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc || !json.message?.ok) {
+          showToast('Failed to save automation rule', 'error');
+          return;
+        }
+        closeTxRuleModal();
+        const cnt = json.message.updated_existing_count || 0;
+        showToast('Automation rule saved (' + cnt + ' existing tx matched)', 'success');
+        await Promise.allSettled([
+          typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve(),
+          typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve()
+        ]);
+      } catch (err) {
+        showToast('Error saving automation rule', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save & Apply Rule'; }
+      }
+    }
     document.addEventListener('DOMContentLoaded', async () => {
       const qs = new URLSearchParams(window.location.search);
       if (qs.has('account')) {
@@ -8439,12 +9012,14 @@
       loadRecentTransactions();
       loadAccountsOverview();
       loadBudgets();
+      restoreTxFilterState();
       loadTransactions(false);
       syncBsToggleAllLabel();
       syncIeToggleAllLabel();
     });
   </script>
 
+  <div id="tx-rule-modal" class="modal-backdrop" style="display:none;z-index:1060;" onclick="if(event.target===this) closeTxRuleModal()"><div class="modal-card" style="max-width:480px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;"><h3 style="margin:0;font-size:1.05rem;">Create Automation Rule</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="closeTxRuleModal()">&times;</button></div><form id="tx-rule-form" onsubmit="submitTxAutomationRule(event)"><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Rule Title</label><input type="text" id="txr-title" class="date-input" style="width:100%;" required></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Description Contains</label><input type="text" id="txr-match-text" class="date-input" style="width:100%;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Match Account (optional)</label><input type="text" id="txr-match-account" class="date-input" style="width:100%;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Apply Tags (comma separated)</label><input type="text" id="txr-tags" class="date-input" style="width:100%;"></div><label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;margin:0.75rem 0 1rem;cursor:pointer;"><input type="checkbox" id="txr-apply-existing" checked><span>Apply to existing matching transactions now</span></label><div style="display:flex;justify-content:flex-end;gap:0.5rem;"><button type="button" class="btn btn-outline" onclick="closeTxRuleModal()">Cancel</button><button type="submit" id="txr-submit-btn" class="btn btn-primary">Save &amp; Apply Rule</button></div></form></div></div>
   <!-- Receipt Lightbox -->
   <div id="att-lightbox" class="att-lightbox" onclick="if(event.target===this) closeAttachmentLightbox()">
     <div class="att-lightbox-inner">

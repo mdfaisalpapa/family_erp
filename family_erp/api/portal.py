@@ -587,7 +587,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 
 
 @frappe.whitelist()
-def get_transactions(search="", account="", tx_type="", tag="", from_date=None, to_date=None, limit=50, offset=0):
+def get_transactions(search="", account="", tx_type="", tag="", tags="", from_date=None, to_date=None, limit=50, offset=0):
 	"""
 	Queries non-cancelled Journal Entries for the locked company and returns structured transactions with tags.
 	"""
@@ -599,6 +599,26 @@ def get_transactions(search="", account="", tx_type="", tag="", from_date=None, 
 	account = (account or "").strip()
 	tx_type = _normalize_tx_type(tx_type)
 	tag = (tag or "").strip()
+	selected_tags = []
+	if tags:
+		if isinstance(tags, (list, tuple)):
+			raw_tags = list(tags)
+		else:
+			raw_str = str(tags).strip()
+			if raw_str.startswith("["):
+				try:
+					parsed = frappe.parse_json(raw_str)
+					raw_tags = parsed if isinstance(parsed, list) else [raw_str]
+				except Exception:
+					raw_tags = raw_str.split(",")
+			else:
+				raw_tags = raw_str.split(",")
+		for item in raw_tags:
+			cleaned = str(item or "").strip()
+			if cleaned and cleaned not in selected_tags:
+				selected_tags.append(cleaned)
+	elif tag and tag not in selected_tags:
+		selected_tags.append(tag)
 
 	conds = ["je.company = %(company)s", "je.docstatus = 1"]
 	params = {"company": company}
@@ -613,9 +633,13 @@ def get_transactions(search="", account="", tx_type="", tag="", from_date=None, 
 			"EXISTS (SELECT 1 FROM `tabJournal Entry Account` j WHERE j.parent = je.name AND j.account = %(account)s)"
 		)
 		params["account"] = account
-	if tag:
-		conds.append("CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%,', %(tag)s, ',%')")
-		params["tag"] = tag
+	if selected_tags:
+		tag_clauses = []
+		for idx, t_name in enumerate(selected_tags):
+			t_key = f"filter_tag_{idx}"
+			tag_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({t_key})s, ',%%')")
+			params[t_key] = t_name
+		conds.append("(" + " OR ".join(tag_clauses) + ")")
 	if search:
 		conds.append(
 			"""(
