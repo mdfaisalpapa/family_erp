@@ -3189,6 +3189,54 @@ def import_statement_log_portal(log_name):
 
 
 @frappe.whitelist()
+def toggle_statement_log_imported_portal(log_name, mark_imported=1):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	log_name = (log_name or "").strip()
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+
+	mark_flag = bool(frappe.utils.cint(mark_imported))
+	marked_note = "Marked as already imported"
+	rows = list(log_doc.staged_rows or [])
+
+	if mark_flag:
+		for r in rows:
+			if (r.stage_status or "Pending") == "Pending":
+				r.stage_status = "Skipped"
+				if not (r.notes or "").strip():
+					r.notes = marked_note
+		log_doc.status = "Imported"
+	else:
+		for r in rows:
+			if r.stage_status == "Skipped" and (r.notes or "").strip() == marked_note:
+				r.stage_status = "Pending"
+				r.notes = ""
+		has_imported = any(r.stage_status == "Imported" for r in rows)
+		has_pending = any((r.stage_status or "Pending") == "Pending" for r in rows)
+		if has_imported and has_pending:
+			log_doc.status = "Partial"
+		elif has_imported:
+			log_doc.status = "Imported"
+		elif rows:
+			log_doc.status = "Parsed"
+		else:
+			log_doc.status = "Fetched"
+
+	log_doc.rows_imported = sum(1 for r in rows if r.stage_status == "Imported")
+	log_doc.rows_skipped = sum(1 for r in rows if r.stage_status in ("Duplicate", "Skipped"))
+	log_doc.flags.ignore_permissions = True
+	log_doc.save()
+	frappe.db.commit()
+	return {"ok": True, "log": _serialize_statement_log(log_doc)}
+
+
+@frappe.whitelist()
 def get_statement_inbox():
 	company, can_write = _resolve_portal_company()
 	from family_erp.tasks.email_statements import get_company_inbox_name
