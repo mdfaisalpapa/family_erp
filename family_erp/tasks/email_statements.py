@@ -280,7 +280,12 @@ def _match_rule(rules, msg):
         if fp and not any(fnmatch.fnmatchcase(s, fp) or fp in s for s in senders):
             continue
         sp = (rule.get("subject_pattern") or "").strip()
-        if sp and not any(re.search(sp, subj, re.IGNORECASE) for subj in subjects):
+        if sp and not any(
+            re.search(sp, subj, re.IGNORECASE)
+            or sp.lower() in subj.lower()
+            or fnmatch.fnmatchcase(subj.lower(), sp.lower())
+            for subj in subjects
+        ):
             continue
         if attachments and rule.get("filename_pattern"):
             pats = [p.strip() for p in rule["filename_pattern"].split(",") if p.strip()]
@@ -719,7 +724,14 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
 
-    pwd = rule.get_password("pdf_password") if hasattr(rule, "get_password") else None
+    pwd = None
+    if hasattr(rule, "get_password"):
+        try:
+            pwd = rule.get_password("pdf_password")
+        except frappe.ValidationError:
+            pwd = None
+    elif isinstance(rule, dict):
+        pwd = rule.get("pdf_password")
     pdf_stream = io.BytesIO(raw_bytes)
     if pwd:
         reader = PdfReader(pdf_stream)

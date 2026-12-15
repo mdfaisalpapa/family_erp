@@ -4297,6 +4297,7 @@
             <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
               ${log.status !== 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogRows(${idx})">Rows (${(log.staged_rows || []).length})</button>` : ''}
               {% if can_write %}
+              ${!_hasRuleForLog(log) ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="prefillRuleFromLog(${idx})">Create Rule</button>` : ''}
               ${log.status !== 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="parseStatementLogPortal('${escHtml(log.name)}')">Parse</button>
               ${!isAlreadyImp ? `<button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="importStatementLogPortal('${escHtml(log.name)}')">Import</button>` : ''}
               ${canUnmark ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogImportedPortal('${escHtml(log.name)}', 0)">Unmark Imported</button>` : (log.status !== 'Imported' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogImportedPortal('${escHtml(log.name)}', 1)">Mark Imported</button>` : '')}` : ''}
@@ -4564,6 +4565,43 @@
       const el = document.getElementById(`stmt-log-rows-${idx}`);
       if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
     }
+
+    function _globMatch(val, pat) {
+  const esc = String(pat || '').replace(/[.+^${}()|\[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  try { return new RegExp('^' + esc + '$', 'i').test(String(val || '')); } catch (e) { return false; }
+}
+function _hasRuleForLog(log) {
+  const rules = (stmtRulesCache || []).filter(r => r && r.enabled);
+  const rawFrom = String(log.from_address || '').trim().toLowerCase();
+  const m = rawFrom.match(/<([^>]+)>/);
+  const sender = (m ? m[1] : rawFrom).trim();
+  const rawSubj = String(log.subject || '').trim();
+  const normSubj = rawSubj.replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim();
+  const subjects = Array.from(new Set([rawSubj, normSubj].filter(Boolean)));
+  const rawAtt = String(log.attachment_file || '').split(',')[0].trim();
+  const attBase = rawAtt.split("/").pop().split("\\").pop().toLowerCase();
+  for (const r of rules) {
+    const fp = String(r.from_pattern || '').trim().toLowerCase();
+    if (fp && !(_globMatch(sender, fp) || sender.includes(fp.replace(/\*/g, '')) || (/sbi/i.test(normSubj) && fp.includes('sbi')))) continue;
+    const sp = String(r.subject_pattern || '').trim();
+    if (sp) {
+      let subjOk = false;
+      for (const sub of subjects) {
+        try { if (new RegExp(sp, 'i').test(sub)) { subjOk = true; break; } } catch (e) { if (sub.toLowerCase().includes(sp.toLowerCase())) { subjOk = true; break; } }
+      }
+      if (!subjOk) continue;
+    }
+    const fnp = String(r.filename_pattern || '').trim();
+    if (fnp && attBase) {
+      const pats = fnp.split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+      if (pats.length && !pats.some(pat => _globMatch(attBase, pat))) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+    function prefillRuleFromLog(idx) { const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
 
     async function parseStatementLogPortal(logName) {
       try {

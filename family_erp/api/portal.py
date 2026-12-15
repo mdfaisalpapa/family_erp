@@ -3130,9 +3130,80 @@ def save_statement_rule(
 	if account_mappings is not None:
 		doc.account_mappings = (account_mappings or "").strip()
 	doc.save(ignore_permissions=True)
+
+	matched_logs = []
+	if doc.enabled:
+		from family_erp.tasks.email_statements import _match_rule, parse_statement_log
+
+		rule_rows = frappe.get_all(
+			"Statement Email Rule",
+			filters={"company": company, "enabled": 1},
+			fields=[
+				"name",
+				"rule_name",
+				"enabled",
+				"priority",
+				"target_account",
+				"auto_import",
+				"from_pattern",
+				"subject_pattern",
+				"filename_pattern",
+				"parser_key",
+				"date_format",
+				"debit_tx_type",
+				"credit_tx_type",
+				"default_counter_account",
+				"section_filter",
+				"account_mappings",
+			],
+			order_by="priority asc, creation asc",
+		)
+		unmatched_logs = frappe.get_all(
+			"Email Statement Log",
+			filters={
+				"company": company,
+				"status": "Unmatched",
+				"attachment_file": ["is", "set"],
+			},
+			fields=["name", "from_address", "subject", "attachment_file", "message_id"],
+			order_by="received_on asc, creation asc",
+		)
+		for ulog in unmatched_logs:
+			body = ""
+			if ulog.get("message_id"):
+				body = (
+					frappe.db.get_value(
+						"Communication",
+						{"message_id": ulog.get("message_id")},
+						"content",
+					)
+					or ""
+				)
+			att_raw = (ulog.get("attachment_file") or "").split(",")[0].strip()
+			att_name = att_raw.split("/")[-1].split("\\")[-1]
+			msg = {
+				"from_address": ulog.get("from_address") or "",
+				"subject": ulog.get("subject") or "",
+				"body": body,
+				"attachments": ([{"filename": att_name}] if att_name else []),
+			}
+			matched = _match_rule(rule_rows, msg)
+			if matched and matched.get("name") == doc.name:
+				log_doc = frappe.get_doc("Email Statement Log", ulog.name)
+				log_doc.statement_rule = matched.get("name")
+				log_doc.target_account = matched.get("target_account") or log_doc.target_account
+				log_doc.status = "Parsed"
+				log_doc.save(ignore_permissions=True)
+				parse_statement_log(log_doc.name)
+				matched_logs.append(log_doc.name)
+
 	frappe.db.commit()
 
-	return {"ok": True, "rule": _serialize_statement_rule(doc)}
+	return {
+		"ok": True,
+		"rule": _serialize_statement_rule(doc),
+		"auto_parsed_logs": matched_logs,
+	}
 
 
 @frappe.whitelist()
