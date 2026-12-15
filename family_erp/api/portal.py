@@ -3072,6 +3072,7 @@ def get_statement_rules():
 @frappe.whitelist()
 def save_statement_rule(
 	rule_name=None,
+	original_rule_name=None,
 	enabled=1,
 	priority=100,
 	target_account=None,
@@ -3103,7 +3104,18 @@ def save_statement_rule(
 	_validate_account_in_company(target_account, company, "Target Account")
 	_validate_account_in_company(default_counter_account, company, "Default Counter Account")
 
-	if frappe.db.exists("Statement Email Rule", rule_name):
+	original_rule_name = (original_rule_name or "").strip()
+	if original_rule_name and frappe.db.exists("Statement Email Rule", original_rule_name):
+		existing = frappe.get_doc("Statement Email Rule", original_rule_name)
+		if existing.company != company:
+			frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+		if original_rule_name != rule_name:
+			if frappe.db.exists("Statement Email Rule", rule_name):
+				frappe.throw(_("A Statement Email Rule named '{0}' already exists.").format(rule_name))
+			frappe.rename_doc("Statement Email Rule", original_rule_name, rule_name, force=True)
+		doc = frappe.get_doc("Statement Email Rule", rule_name)
+		doc.rule_name = rule_name
+	elif frappe.db.exists("Statement Email Rule", rule_name):
 		doc = frappe.get_doc("Statement Email Rule", rule_name)
 		if doc.company != company:
 			frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
@@ -3204,6 +3216,26 @@ def save_statement_rule(
 		"rule": _serialize_statement_rule(doc),
 		"auto_parsed_logs": matched_logs,
 	}
+
+
+@frappe.whitelist()
+def delete_statement_rule(rule_name=None):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	rule_name = (rule_name or "").strip()
+	if not rule_name or not frappe.db.exists("Statement Email Rule", rule_name):
+		frappe.throw(_("Statement Email Rule not found."))
+	doc = frappe.get_doc("Statement Email Rule", rule_name)
+	if doc.company != company:
+		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+	frappe.db.sql(
+		"UPDATE `tabEmail Statement Log` SET statement_rule = NULL WHERE statement_rule = %s AND company = %s",
+		(rule_name, company),
+	)
+	frappe.delete_doc("Statement Email Rule", rule_name, ignore_permissions=True)
+	frappe.db.commit()
+	return {"status": "deleted", "rule_name": rule_name}
 
 
 @frappe.whitelist()

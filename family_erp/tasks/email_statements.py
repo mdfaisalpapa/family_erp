@@ -720,6 +720,90 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
     return extracted
 
 
+_SBI_CC_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}\s+[A-Za-z]{3}\s+\d{2})\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>[CD])(?:\s+.*)?$"
+)
+
+
+def _is_sbi_cc_statement(pages_text, pkey="auto"):
+    if pkey == "sbi_cc":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    return "SBI CARD" in joined and (
+        "GSTIN OF SBI CARD" in joined
+        or "CREDIT CARD NUMBER" in joined
+        or "CARD CASHBACK SUMMARY" in joined
+    )
+
+
+def _extract_sbi_cc_rows(pages_text, rule, mappings, meta=None):
+    from datetime import datetime
+
+    date_fmt = getattr(rule, "date_format", "auto") or "auto"
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings:
+                current_suffix = detected
+        override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+
+        for raw_ln in page_txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            m = _SBI_CC_TX_LINE_RE.match(ln)
+            if not m:
+                continue
+            raw_dt = m.group("date").strip()
+            try:
+                tx_dt = _parse_date_val(raw_dt, date_fmt)
+            except Exception:
+                try:
+                    tx_dt = datetime.strptime(raw_dt, "%d %b %y").date().isoformat()
+                except Exception:
+                    continue
+            amt = _parse_amount_val(m.group("amt"))
+            if amt is None or amt <= 0:
+                continue
+            body = re.sub(r"\s+", " ", m.group("body")).strip()
+            is_credit = m.group("dc").upper() == "C"
+            tx_type = credit_type if is_credit else debit_type
+            ref_m = re.search(r"\b([0-9A-Z]{16,})\b", body)
+            ref_no = ref_m.group(1) if ref_m else ""
+            item = {
+                "tx_date": tx_dt,
+                "value_date": tx_dt,
+                "tx_type": tx_type,
+                "amount": amt,
+                "narration": body[:240],
+                "reference_no": ref_no,
+                "balance_after": None,
+            }
+            if override:
+                item["target_account"] = override["target_account"]
+                if override.get("default_counter_account"):
+                    item["suggested_account"] = override["default_counter_account"]
+            extracted.append(item)
+
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
 def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
@@ -752,6 +836,8 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
     extracted = []
     with pdfplumber.open(pdf_stream) as pdf:
         pages_text = [page.extract_text() or "" for page in pdf.pages]
+        if _is_sbi_cc_statement(pages_text, pkey=pkey):
+            return _extract_sbi_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_hdfc_cc_statement(pages_text, pkey=pkey):
             return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
         for page, txt in zip(pdf.pages, pages_text):

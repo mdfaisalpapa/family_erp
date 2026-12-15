@@ -3997,14 +3997,30 @@
             <strong>${escHtml(r.rule_name)}</strong>
             <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escHtml(r.from_pattern)} · ${escHtml(r.target_account)} · ${escHtml(r.section_filter || 'Auto')} ${r.has_pdf_password ? '· PDF pw saved' : ''} ${r.auto_import ? '· Auto' : ''}</span>${(r.account_mappings || '').trim() ? `<div class="stmt-rule-mappings" style="margin-top:0.35rem;display:flex;flex-wrap:wrap;gap:0.35rem;">${r.account_mappings.split('\n').map(l => l.trim()).filter(Boolean).map(line => { const [suf, rhs=''] = line.split('='); const parts = rhs.split('|').map(p => p.trim()); const tgt = parts[0] || ''; const ctr = parts[1] || ''; const flt = parts[2] || 'Auto'; return `<span style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:0.15rem 0.45rem;font-size:0.73rem;color:#334155;"><strong>${escHtml((suf||'').trim())}</strong> → ${escHtml(tgt)}${ctr ? ` · ${escHtml(ctr)}` : ''} · <em>${escHtml(flt)}</em></span>`; }).join('')}</div>` : ''}
           </div>
-          {% if can_write %}<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="editStatementRule('${escHtml(r.rule_name)}')">Edit</button>{% endif %}
+          {% if can_write %}<div style="display:flex;gap:0.35rem;align-items:center;"><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="editStatementRule('${escHtml(r.rule_name).replace(/'/g, '&#39;')}')">Edit</button><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;color:#dc2626;border-color:#fca5a5;" onclick="deleteStatementRule('${escHtml(r.rule_name).replace(/'/g, '&#39;')}')">Delete</button></div>{% endif %}
         </div>
       `).join('');
+    }
+
+    let editingStatementRuleName = null;
+
+    async function deleteStatementRule(ruleName) {
+      if (!ruleName) return;
+      if (!confirm(`Delete statement rule "${ruleName}"?`)) return;
+      try {
+        await _stmtPost('delete_statement_rule', { rule_name: ruleName });
+        if (editingStatementRuleName === ruleName) editingStatementRuleName = null;
+        showToast('Statement rule deleted', 'success');
+        await loadStatementData();
+      } catch (e) {
+        showToast(e.message || 'Failed to delete rule', 'error');
+      }
     }
 
     function editStatementRule(ruleName) {
       const r = stmtRulesCache.find(x => x.rule_name === ruleName);
       if (!r) return;
+      editingStatementRuleName = r.rule_name;
       document.getElementById('stmt-rule-name').value = r.rule_name;
       document.getElementById('stmt-from-pattern').value = r.from_pattern;
       document.getElementById('stmt-subject-pattern').value = r.subject_pattern;
@@ -4141,6 +4157,7 @@
       try {
         await _stmtPost('save_statement_rule', {
           rule_name: document.getElementById('stmt-rule-name').value,
+          original_rule_name: editingStatementRuleName || null,
           from_pattern: document.getElementById('stmt-from-pattern').value,
           subject_pattern: document.getElementById('stmt-subject-pattern').value,
           filename_pattern: document.getElementById('stmt-filename-pattern').value,
@@ -4153,7 +4170,8 @@
           auto_import: document.getElementById('stmt-auto-import').checked ? 1 : 0,
           account_mappings: (document.getElementById('stmt-account-mappings') && document.getElementById('stmt-account-mappings').value) || '',
         });
-                const pwEl = document.getElementById('stmt-pdf-password');
+                editingStatementRuleName = null;
+        const pwEl = document.getElementById('stmt-pdf-password');
         if (pwEl) pwEl.value = '';
         showToast('Statement rule saved', 'success');
         await loadStatementData();
@@ -4713,7 +4731,7 @@ function _hasRuleForLog(log) {
   return false;
 }
 
-    function prefillRuleFromLog(idx) { const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
+    function prefillRuleFromLog(idx) { editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
 
     async function parseStatementLogPortal(logName) {
       try {
