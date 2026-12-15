@@ -1,20 +1,18 @@
 # Progress (family_erp)
-_Updated: 2026-12-15T00:44:07Z · handoff:architect_idle_handoff_
+_Updated: 2026-12-15T03:43:21Z · handoff:architect_idle_handoff_
 
-Handoff reason: architect_idle_handoff (Prior architect turns: 41/55)
-
-Recently referenced spans: Line 727
+Handoff reason: architect_idle_handoff (Prior architect turns: 42/55)
 
 Recent architect context:
-0.
+action table.
 
-Once decrypted and parsed, review the staged rows and account mappings (Bank - SBI Saba - FH or any multi-account loan suffixes if present) before importing.
+Both the AU LIT Credit Card (80 rows across 00039–00044) and Kotak Cashback+ (36 rows across 00045–00047) parsers are live in family_erp/tasks/email_statements.py and ready to review in the Statements tab on family.local.
 
-Would you like to set the PDF password on SBI Saba and re-parse STMT-LOG-2026-00026 through 00030?
-All five logs (STMT-LOG-2026-00026 through 00030) matched SBI Saba and moved past the missing-password exception, but each PDF is encrypted and requires a PDF password (pdfminer.pdfdocument.PDFPasswordIncorrect / PdfminerException when opening with pdfplumber).
+ Next steps for the AU LIT and Kotak parsers: 
+ Commit and push AU LIT and Kotak parsers to GitHub 
+ Run unit tests for email_statements 
+ Verify all 6 AU LIT statement totals against Bill Summaries
+All 3 Kotak Cashback+ statements (STMT-LOG-2026-00045 – 00047) are now parsed cleanly—36 transactions staged, with net purchases matching every PDF's Total Purchases to the exact paisa.
 
-Current Status of STMT-LOG-2026-00026 – 00030
-
-Rule match: All five matched SBI Saba (statement_rule = 'SBI Saba', target_account = 'Bank - SBI Saba - FH').
-
-Parsing outcome: status = 'Failed' with rows_parsed = 0 because the attached SBI PDFs (856143718633...pdf) are passwo
+Log	Statement Month	Status	Parsed	Debits (Gross)	Purchase Refunds (Cr)	Net Purchases (Matches PDF)	Payments & Cashback Credits
+STMT-LOG-2026-00045	Sep 2026	Parsed	15	₹9,484.00
