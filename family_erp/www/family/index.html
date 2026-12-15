@@ -3234,7 +3234,7 @@
               <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
               <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
               <input type="password" id="stmt-pdf-password" class="form-control" placeholder="PDF Password (optional)" autocomplete="new-password">
-              <select id="stmt-target-account" class="form-control" required><option value="">Target Account *</option></select>
+              <div class="stmt-acct-combo"><input type="text" id="stmt-target-account" class="form-control" autocomplete="off" placeholder="Target Account *" data-saved-value="" required onfocus="openStmtRuleAcctSearch('stmt-target-account')" oninput="filterStmtRuleAcctSearch('stmt-target-account')" onkeydown="handleStmtRuleAcctKey(event, 'stmt-target-account')" onblur="blurStmtRuleAcctSearch('stmt-target-account')"><div id="stmt-target-account-menu" class="stmt-acct-combo-menu"></div></div>
               <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
               <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
               <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
@@ -3963,12 +3963,13 @@
         const data = await _stmtGet('get_statement_rules');
         stmtRulesCache = data.rules || [];
         const accounts = data.accounts || [];
-        const tSel = document.getElementById('stmt-target-account');
+        window.stmtRuleAccountsCache = accounts;
         const cSel = document.getElementById('stmt-counter-account');
-        if (tSel && cSel) {
+        if (cSel) {
+          const prevCounter = cSel.value || '';
           const opts = accounts.map(a => `<option value="${escHtml(a.name)}">${escHtml(a.account_name)} (${escHtml(a.account_type || a.root_type || '')})</option>`).join('');
-          tSel.innerHTML = '<option value="">Target Account *</option>' + opts;
           cSel.innerHTML = '<option value="">Default Counter Account</option>' + opts;
+          if (prevCounter) cSel.value = prevCounter;
         }
         renderStatementRules();
       } catch (e) {
@@ -4008,7 +4009,11 @@
       document.getElementById('stmt-from-pattern').value = r.from_pattern;
       document.getElementById('stmt-subject-pattern').value = r.subject_pattern;
       document.getElementById('stmt-filename-pattern').value = r.filename_pattern;
-      document.getElementById('stmt-target-account').value = r.target_account;
+      const tAcctEl = document.getElementById('stmt-target-account');
+      if (tAcctEl) {
+        tAcctEl.value = r.target_account || '';
+        tAcctEl.setAttribute('data-saved-value', r.target_account || '');
+      }
       document.getElementById('stmt-counter-account').value = r.default_counter_account || '';
       document.getElementById('stmt-debit-type').value = r.debit_tx_type;
       document.getElementById('stmt-credit-type').value = r.credit_tx_type;
@@ -4024,15 +4029,122 @@
       }
     }
 
+    function _getStmtRuleAccountList() {
+      const raw = window.stmtRuleAccountsCache || [];
+      if (raw.length) {
+        return raw.map(a => ({
+          value: a.name,
+          label: `${a.account_name || a.name}${a.account_type || a.root_type ? ' (' + (a.account_type || a.root_type) + ')' : ''}`
+        }));
+      }
+      return typeof _getStmtAccountList === 'function' ? _getStmtAccountList() : [];
+    }
+
+    function openStmtRuleAcctSearch(inputId) {
+      document.querySelectorAll('.stmt-acct-combo-menu').forEach(m => { m.style.display = 'none'; });
+      filterStmtRuleAcctSearch(inputId);
+    }
+
+    function filterStmtRuleAcctSearch(inputId) {
+      const inp = document.getElementById(inputId);
+      const menu = document.getElementById(`${inputId}-menu`);
+      if (!inp || !menu) return;
+      const q = (inp.value || '').trim().toLowerCase();
+      const list = _getStmtRuleAccountList();
+      const matches = q ? list.filter(it => it.value.toLowerCase().includes(q) || it.label.toLowerCase().includes(q)) : list;
+      let html = '';
+      if (!matches.length) {
+        html = '<div style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--text-muted);">No matching accounts</div>';
+      } else {
+        html = matches.slice(0, 60).map((it, i) => `<div class="stmt-acct-combo-item${i === 0 && q ? ' is-active' : ''}" data-val="${escHtml(it.value)}" onmousedown="pickStmtRuleAcctSearch(event, '${inputId}', '${escHtml(it.value).replace(/'/g, '&#39;')}')">${escHtml(it.label)}</div>`).join('');
+      }
+      menu.innerHTML = html;
+      menu.style.display = 'block';
+    }
+
+    function pickStmtRuleAcctSearch(ev, inputId, val) {
+      if (ev) ev.preventDefault();
+      const inp = document.getElementById(inputId);
+      const menu = document.getElementById(`${inputId}-menu`);
+      if (menu) menu.style.display = 'none';
+      if (!inp) return;
+      inp.value = val;
+      inp.setAttribute('data-saved-value', val);
+    }
+
+    function handleStmtRuleAcctKey(ev, inputId) {
+      const menu = document.getElementById(`${inputId}-menu`);
+      if (!menu || menu.style.display === 'none') return;
+      const items = Array.from(menu.querySelectorAll('.stmt-acct-combo-item'));
+      if (!items.length) return;
+      let activeIdx = items.findIndex(el => el.classList.contains('is-active'));
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (activeIdx >= 0) items[activeIdx].classList.remove('is-active');
+        activeIdx = (activeIdx + 1) % items.length;
+        items[activeIdx].classList.add('is-active');
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (activeIdx >= 0) items[activeIdx].classList.remove('is-active');
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        items[activeIdx].classList.add('is-active');
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const chosen = activeIdx >= 0 ? items[activeIdx] : items[0];
+        if (chosen) pickStmtRuleAcctSearch(null, inputId, chosen.getAttribute('data-val') || '');
+      } else if (ev.key === 'Escape') {
+        menu.style.display = 'none';
+      }
+    }
+
+    function blurStmtRuleAcctSearch(inputId) {
+      setTimeout(() => {
+        const inp = document.getElementById(inputId);
+        const menu = document.getElementById(`${inputId}-menu`);
+        if (menu) menu.style.display = 'none';
+        if (!inp) return;
+        const typed = (inp.value || '').trim();
+        const prev = (inp.getAttribute('data-saved-value') || '').trim();
+        if (!typed) {
+          inp.setAttribute('data-saved-value', '');
+          return;
+        }
+        const list = _getStmtRuleAccountList();
+        const exact = list.find(it => it.value.toLowerCase() === typed.toLowerCase() || it.label.toLowerCase() === typed.toLowerCase());
+        if (exact) {
+          inp.value = exact.value;
+          inp.setAttribute('data-saved-value', exact.value);
+        } else if (prev) {
+          inp.value = prev;
+        }
+      }, 140);
+    }
+
     async function saveStatementRuleForm(ev) {
       ev.preventDefault();
+      const tAcctEl = document.getElementById('stmt-target-account');
+      const rawTarget = (tAcctEl && tAcctEl.value || '').trim();
+      const acctList = _getStmtRuleAccountList();
+      const matchedTarget = acctList.find(it => it.value.toLowerCase() === rawTarget.toLowerCase() || it.label.toLowerCase() === rawTarget.toLowerCase());
+      const resolvedTarget = matchedTarget ? matchedTarget.value : ((tAcctEl && tAcctEl.getAttribute('data-saved-value')) || rawTarget).trim();
+      if (!resolvedTarget) {
+        showToast('Please select a valid Target Account', 'error');
+        if (tAcctEl) tAcctEl.focus();
+        return;
+      }
+      if (tAcctEl) {
+        tAcctEl.value = resolvedTarget;
+        tAcctEl.setAttribute('data-saved-value', resolvedTarget);
+      }
       try {
         await _stmtPost('save_statement_rule', {
           rule_name: document.getElementById('stmt-rule-name').value,
           from_pattern: document.getElementById('stmt-from-pattern').value,
           subject_pattern: document.getElementById('stmt-subject-pattern').value,
           filename_pattern: document.getElementById('stmt-filename-pattern').value,
-          target_account: document.getElementById('stmt-target-account').value,
+          target_account: resolvedTarget,
           default_counter_account: document.getElementById('stmt-counter-account').value || null,
           debit_tx_type: document.getElementById('stmt-debit-type').value,
           credit_tx_type: document.getElementById('stmt-credit-type').value,
