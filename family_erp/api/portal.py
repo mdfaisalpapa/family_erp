@@ -7,97 +7,16 @@ from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import add_days, cint, flt, get_first_day, get_last_day, getdate, nowdate, today
 from family_erp.utils.rules_engine import evaluate_rules, serialize_rule_doc
+from family_erp.api.portal_common import (
+	classify_account_group as _classify_account_group,
+	is_liquid_account as _is_liquid_account,
+	normalize_tx_type as _normalize_tx_type,
+	parse_csv_list as _parse_csv_list,
+	resolve_portal_company as _resolve_portal_company,
+)
 
 
 CREDIT_CARD_SQL = "(acc.account_name LIKE 'Credit Card%%' OR acc.parent_account LIKE '%%Credit Card%%')"
-
-
-def _resolve_portal_company():
-	"""
-	Resolves the authenticated user's locked Company and write capability.
-	- Rejects Guest with PermissionError.
-	- System Manager without Company User Permission may select via ?company= (defaults to primary_company).
-	- All other users are hard-locked to their Company User Permission[0].
-	Returns (company, can_write).
-	"""
-	user = frappe.session.user
-	if not user or user == "Guest":
-		frappe.throw(_("Authentication required."), frappe.PermissionError)
-
-	user_roles = set(frappe.get_roles(user))
-	is_system_manager = "System Manager" in user_roles
-
-	user_allowed_companies = frappe.get_all(
-		"User Permission",
-		filters={"user": user, "allow": "Company"},
-		pluck="for_value",
-		order_by="is_default DESC, creation ASC",
-	)
-
-	if is_system_manager and not user_allowed_companies:
-		company = frappe.form_dict.get("company")
-		if not company:
-			settings = frappe.get_single("Family Accounting Settings")
-			company = settings.primary_company
-			if not company and settings.company_mappings:
-				company = settings.company_mappings[0].family_company
-			if not company:
-				company = "Faisal Household"
-	else:
-		if not user_allowed_companies:
-			frappe.throw(_("No Company User Permission linked to your account."), frappe.PermissionError)
-		company = user_allowed_companies[0]
-
-	if not frappe.db.exists("Company", company):
-		frappe.throw(_("Company '{0}' does not exist.").format(company), frappe.ValidationError)
-
-	can_write = ("Family Portal User" in user_roles) or is_system_manager
-	return company, can_write
-
-
-def _parse_csv_list(raw, split_newlines=False):
-	if not raw:
-		return []
-	txt = str(raw).replace("\r\n", "\n")
-	if split_newlines:
-		txt = txt.replace("\n", ",")
-	seen = []
-	for part in txt.split(","):
-		val = part.strip()
-		if val and val not in seen:
-			seen.append(val)
-	return seen
-
-
-def _normalize_tx_type(tx_type):
-	val = (tx_type or "").strip()
-	if val == "Withdrawal":
-		return "Expense"
-	if val == "Deposit":
-		return "Income"
-	return val
-
-
-def _classify_account_group(acc):
-	acc_type = acc.get("account_type") or ""
-	acc_name = acc.get("account_name") or ""
-	parent_acc = acc.get("parent_account") or ""
-	root_type = acc.get("root_type") or ""
-
-	if acc_type in ("Bank", "Cash"):
-		return acc_type
-	if "Credit Card" in acc_name or "Credit Card" in parent_acc:
-		return "Credit Card"
-	if acc_name.startswith("Due from") or acc_name.startswith("Due to"):
-		return "Family Clearing"
-	return root_type or "Other"
-
-
-def _is_liquid_account(row):
-	acc_type = row.get("account_type") or ""
-	acc_name = row.get("account_name") or ""
-	parent_acc = row.get("parent_account") or ""
-	return acc_type in ("Bank", "Cash") or "Credit Card" in acc_name or "Credit Card" in parent_acc
 
 
 def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
@@ -1966,7 +1885,9 @@ def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly
 	if period_type not in ("Monthly", "Yearly"):
 		frappe.throw(_("Period Type must be Monthly or Yearly."))
 
-	_validate_account_belongs_to(expense_account, company, "Expense Account")
+	row = _validate_account_belongs_to(expense_account, company, "Expense Account")
+	if row.root_type != "Expense":
+		frappe.throw(_("Expense Account '{0}' must have root type Expense.").format(expense_account))
 
 	if name:
 		if not frappe.db.exists("Family Budget Limit", name):

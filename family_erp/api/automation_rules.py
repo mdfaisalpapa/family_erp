@@ -1,47 +1,86 @@
 import frappe
 from frappe import _
 from frappe.utils import cint, cstr
-from frappe.desk.doctype.tag.tag import DocTags
+from family_erp.utils.tags import apply_tags_to_doc, parse_tags
 
 
-def _parse_tags(raw):
-	if not raw:
-		return []
-	if isinstance(raw, (list, tuple)):
-		parts = [cstr(x).strip() for x in raw]
-	else:
-		parts = [cstr(x).strip() for x in cstr(raw).split(",")]
-	out = []
-	for p in parts:
-		if p and p not in out:
-			out.append(p)
-	return out
-
-
-def _apply_tags(voucher_no, tags_list):
-	if not voucher_no or not tags_list:
-		return []
-	doc_tags = DocTags("Journal Entry")
-	for t in tags_list:
-		clean = cstr(t).strip()
-		if clean:
-			doc_tags.add(voucher_no, clean)
-	return _parse_tags(doc_tags.get_tags(voucher_no))
-
-
-def _je_matches(je, match_text="", match_account=""):
-	haystack = " ".join([
-		cstr(getattr(je, "user_remark", "") or ""),
-		cstr(getattr(je, "remark", "") or ""),
-		cstr(getattr(je, "name", "") or ""),
-	]).lower()
-	if match_text and match_text.strip().lower() not in haystack:
+def _trigger_matches(je, trigger_type, trigger_value):
+	"""Evaluate a single automation rule trigger against a Journal Entry."""
+	t_type = cstr(trigger_type or "").strip()
+	t_val = cstr(trigger_value or "").strip()
+	if not t_val:
 		return False
-	if match_account and match_account.strip():
-		acct = match_account.strip()
-		if not any(row.account == acct for row in (getattr(je, "accounts", None) or [])):
-			return False
-	return True
+
+	t_val_lower = t_val.lower()
+	desc_fields = [
+		cstr(getattr(je, "user_remark", "") or "").strip(),
+		cstr(getattr(je, "remark", "") or "").strip(),
+		cstr(getattr(je, "name", "") or "").strip(),
+	]
+	haystack = " ".join(desc_fields).lower()
+
+	if t_type in ("description_contains", "notes_contains"):
+		return t_val_lower in haystack
+	if t_type == "description_is":
+		return any(f.lower() == t_val_lower for f in desc_fields if f)
+	if t_type == "description_starts":
+		return any(f.lower().startswith(t_val_lower) for f in desc_fields if f)
+	if t_type == "description_ends":
+		return any(f.lower().endswith(t_val_lower) for f in desc_fields if f)
+	if t_type in ("source_account_is", "destination_account_is"):
+		return any(row.account == t_val for row in (getattr(je, "accounts", None) or []))
+	return False
+
+
+def _rule_matches_je(je, triggers, match_all=True):
+	"""Evaluate a rule's trigger list against a Journal Entry."""
+	valid_triggers = [tr for tr in (triggers or []) if cstr(tr.get("trigger_value") or "").strip()]
+	if not valid_triggers:
+		return False
+	results = [
+		_trigger_matches(je, tr.get("trigger_type"), tr.get("trigger_value"))
+		for tr in valid_triggers
+	]
+	return all(results) if cint(match_all) else any(results)
+
+
+def _load_active_rules():
+	"""Batch-load active Family Automation Rules with their triggers and actions."""
+	rules = frappe.get_all(
+		"Family Automation Rule",
+		filters={"is_active": 1},
+		fields=["name", "match_all", "stop_processing"],
+		order_by="sort_order asc, creation asc",
+	)
+	if not rules:
+		return []
+
+	rule_names = [r.name for r in rules]
+	triggers = frappe.get_all(
+		"Family Rule Trigger",
+		filters={"parent": ["in", rule_names], "parenttype": "Family Automation Rule"},
+		fields=["parent", "trigger_type", "trigger_value"],
+		order_by="idx asc",
+	)
+	actions = frappe.get_all(
+		"Family Rule Action",
+		filters={"parent": ["in", rule_names], "parenttype": "Family Automation Rule"},
+		fields=["parent", "action_type", "action_value"],
+		order_by="idx asc",
+	)
+
+	triggers_by_rule = {}
+	for tr in triggers:
+		triggers_by_rule.setdefault(tr.parent, []).append(tr)
+
+	actions_by_rule = {}
+	for act in actions:
+		actions_by_rule.setdefault(act.parent, []).append(act)
+
+	for r in rules:
+		r["triggers"] = triggers_by_rule.get(r.name, [])
+		r["actions"] = actions_by_rule.get(r.name, [])
+	return rules
 
 
 def apply_automation_rules_to_je(doc, method=None):
@@ -51,41 +90,41 @@ def apply_automation_rules_to_je(doc, method=None):
 		return []
 	frappe.flags._in_family_automation_rules = True
 	try:
-		rules = frappe.get_all(
-			"Family Automation Rule",
-			filters={"is_active": 1},
-			fields=["name"],
-			order_by="sort_order asc, creation asc",
-		)
+		rules = _load_active_rules()
 		matched = []
-		for r in rules:
-			rule_doc = frappe.get_doc("Family Automation Rule", r.name)
-			match_text = ""
-			match_account = ""
-			add_tags = []
-			for tr in (rule_doc.triggers or []):
-				t_type = cstr(getattr(tr, "trigger_type", "") or "").strip()
-				t_val = cstr(getattr(tr, "trigger_value", "") or "").strip()
-				if not t_val:
-					continue
-				if t_type in ("description_contains", "description_is", "description_starts", "description_ends", "notes_contains") and not match_text:
-					match_text = t_val
-				elif t_type in ("source_account_is", "destination_account_is") and not match_account:
-					match_account = t_val
-			if _je_matches(doc, match_text=match_text, match_account=match_account):
-				for act in (rule_doc.actions or []):
-					a_type = cstr(getattr(act, "action_type", "") or "").strip()
-					a_val = cstr(getattr(act, "action_value", "") or "").strip()
+		for rule in rules:
+			if _rule_matches_je(doc, rule["triggers"], match_all=rule.get("match_all", 1)):
+				add_tags = []
+				for act in rule["actions"]:
+					a_type = cstr(act.get("action_type") or "").strip()
+					a_val = cstr(act.get("action_value") or "").strip()
 					if a_type == "add_tag" and a_val:
-						add_tags.extend(_parse_tags(a_val))
+						add_tags.extend(parse_tags(a_val))
 				if add_tags:
-					_apply_tags(doc.name, add_tags)
-				matched.append(rule_doc.name)
-				if cint(getattr(rule_doc, "stop_processing", 0)):
+					apply_tags_to_doc("Journal Entry", doc.name, add_tags)
+				matched.append(rule.name)
+				if cint(rule.get("stop_processing", 0)):
 					break
 		return matched
 	finally:
 		frappe.flags._in_family_automation_rules = False
+
+
+def _apply_rule_to_existing_jes(company, triggers, tag_list, match_all=1):
+	"""Background worker to backfill tags onto existing submitted Journal Entries."""
+	je_names = frappe.get_all(
+		"Journal Entry",
+		filters={"company": company, "docstatus": 1},
+		pluck="name",
+	)
+	updated_count = 0
+	for je_name in je_names:
+		je_doc = frappe.get_doc("Journal Entry", je_name)
+		if _rule_matches_je(je_doc, triggers, match_all=match_all):
+			if tag_list:
+				apply_tags_to_doc("Journal Entry", je_doc.name, tag_list)
+			updated_count += 1
+	return updated_count
 
 
 @frappe.whitelist(methods=["POST"])
@@ -107,7 +146,7 @@ def create_automation_rule_from_tx(
 	if not match_text and not match_account:
 		frappe.throw(_("Provide a description match or account match for the rule."))
 
-	tag_list = _parse_tags(tags)
+	tag_list = parse_tags(tags)
 	grp = (rule_group or "").strip()
 	if not grp:
 		grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value("Family Rule Group", {}, "name")
@@ -125,33 +164,35 @@ def create_automation_rule_from_tx(
 	rule.is_active = 1
 	rule.match_all = 1
 
+	triggers = []
 	if match_text:
-		rule.append("triggers", {"trigger_type": "description_contains", "trigger_value": match_text})
+		tr = {"trigger_type": "description_contains", "trigger_value": match_text}
+		rule.append("triggers", tr)
+		triggers.append(tr)
 	if match_account:
-		rule.append("triggers", {"trigger_type": "source_account_is", "trigger_value": match_account})
+		tr = {"trigger_type": "source_account_is", "trigger_value": match_account}
+		rule.append("triggers", tr)
+		triggers.append(tr)
 	for t in tag_list:
 		rule.append("actions", {"action_type": "add_tag", "action_value": t})
 
 	rule.flags.ignore_permissions = True
 	rule.insert()
 
-	updated_count = 0
+	backfill_queued = False
 	if cint(apply_existing):
-		je_names = frappe.get_all(
-			"Journal Entry",
-			filters={"company": company, "docstatus": 1},
-			pluck="name",
+		frappe.enqueue(
+			"family_erp.api.automation_rules._apply_rule_to_existing_jes",
+			company=company,
+			triggers=triggers,
+			tag_list=tag_list,
+			match_all=1,
+			queue="default",
 		)
-		for je_name in je_names:
-			je_doc = frappe.get_doc("Journal Entry", je_name)
-			if _je_matches(je_doc, match_text=match_text, match_account=match_account):
-				if tag_list:
-					_apply_tags(je_doc.name, tag_list)
-				updated_count += 1
+		backfill_queued = True
 
-	frappe.db.commit()
 	return {
 		"ok": True,
 		"rule_name": rule.name,
-		"updated_existing_count": updated_count,
+		"backfill_queued": backfill_queued,
 	}
