@@ -1,12 +1,19 @@
 import types
 import unittest
-from family_erp.api.automation_rules import _rule_matches_je, _trigger_matches
+from unittest.mock import patch
+import frappe
+from family_erp.api.automation_rules import _load_active_rules, _rule_matches_je, _trigger_matches
 from family_erp.utils.tags import parse_tags
 
 
 class TestAutomationRules(unittest.TestCase):
 	def _make_je(self, user_remark="", remark="", name="ACC-JV-0001", accounts=None):
-		acc_rows = [types.SimpleNamespace(account=a) for a in (accounts or [])]
+		acc_rows = []
+		for a in (accounts or []):
+			if isinstance(a, dict):
+				acc_rows.append(types.SimpleNamespace(**a))
+			else:
+				acc_rows.append(types.SimpleNamespace(account=a, credit=100, debit=0))
 		return types.SimpleNamespace(
 			user_remark=user_remark,
 			remark=remark,
@@ -38,3 +45,29 @@ class TestAutomationRules(unittest.TestCase):
 		]
 		self.assertFalse(_rule_matches_je(je, triggers, match_all=1))
 		self.assertTrue(_rule_matches_je(je, triggers, match_all=0))
+
+	def test_finding_a_source_vs_destination_account(self):
+		je = self._make_je(
+			accounts=[
+				{"account": "HDFC Bank - FH", "credit_in_account_currency": 500, "debit_in_account_currency": 0},
+				{"account": "Groceries - FH", "credit_in_account_currency": 0, "debit_in_account_currency": 500},
+			]
+		)
+		self.assertTrue(_trigger_matches(je, "source_account_is", "HDFC Bank - FH"))
+		self.assertFalse(_trigger_matches(je, "destination_account_is", "HDFC Bank - FH"))
+		self.assertTrue(_trigger_matches(je, "destination_account_is", "Groceries - FH"))
+		self.assertFalse(_trigger_matches(je, "source_account_is", "Groceries - FH"))
+
+	def test_finding_b_description_ignores_je_name(self):
+		je = self._make_je(user_remark="Coffee Shop", name="ACC-JV-2026-0001")
+		self.assertFalse(_trigger_matches(je, "description_contains", "ACC-JV"))
+		self.assertTrue(_trigger_matches(je, "description_contains", "coffee"))
+
+	def test_finding_d_load_active_rules_filters_inactive_groups(self):
+		with patch.object(frappe, "get_all", return_value=[]) as mock_get_all:
+			self.assertEqual(_load_active_rules(), [])
+			mock_get_all.assert_called_once_with(
+				"Family Rule Group",
+				filters={"is_active": 1},
+				pluck="name",
+			)

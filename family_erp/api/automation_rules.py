@@ -1,6 +1,6 @@
 import frappe
 from frappe import _
-from frappe.utils import cint, cstr
+from frappe.utils import cint, cstr, flt
 from family_erp.utils.tags import apply_tags_to_doc, parse_tags
 
 
@@ -15,7 +15,6 @@ def _trigger_matches(je, trigger_type, trigger_value):
 	desc_fields = [
 		cstr(getattr(je, "user_remark", "") or "").strip(),
 		cstr(getattr(je, "remark", "") or "").strip(),
-		cstr(getattr(je, "name", "") or "").strip(),
 	]
 	haystack = " ".join(desc_fields).lower()
 
@@ -27,8 +26,18 @@ def _trigger_matches(je, trigger_type, trigger_value):
 		return any(f.lower().startswith(t_val_lower) for f in desc_fields if f)
 	if t_type == "description_ends":
 		return any(f.lower().endswith(t_val_lower) for f in desc_fields if f)
-	if t_type in ("source_account_is", "destination_account_is"):
-		return any(row.account == t_val for row in (getattr(je, "accounts", None) or []))
+	if t_type == "source_account_is":
+		return any(
+			row.account == t_val
+			and flt(getattr(row, "credit_in_account_currency", 0) or getattr(row, "credit", 0)) > 0
+			for row in (getattr(je, "accounts", None) or [])
+		)
+	if t_type == "destination_account_is":
+		return any(
+			row.account == t_val
+			and flt(getattr(row, "debit_in_account_currency", 0) or getattr(row, "debit", 0)) > 0
+			for row in (getattr(je, "accounts", None) or [])
+		)
 	return False
 
 
@@ -45,10 +54,18 @@ def _rule_matches_je(je, triggers, match_all=True):
 
 
 def _load_active_rules():
-	"""Batch-load active Family Automation Rules with their triggers and actions."""
+	"""Batch-load active Family Automation Rules (in active groups) with their triggers and actions."""
+	active_groups = frappe.get_all(
+		"Family Rule Group",
+		filters={"is_active": 1},
+		pluck="name",
+	)
+	if not active_groups:
+		return []
+
 	rules = frappe.get_all(
 		"Family Automation Rule",
-		filters={"is_active": 1},
+		filters={"is_active": 1, "rule_group": ["in", active_groups]},
 		fields=["name", "match_all", "stop_processing"],
 		order_by="sort_order asc, creation asc",
 	)
@@ -136,8 +153,8 @@ def create_automation_rule_from_tx(
 	apply_existing=1,
 	rule_group=None,
 ):
-	from family_erp.api.portal import _resolve_portal_company
-	company, can_write = _resolve_portal_company()
+	from family_erp.api.portal_common import resolve_portal_company
+	company, can_write = resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
@@ -187,7 +204,8 @@ def create_automation_rule_from_tx(
 			triggers=triggers,
 			tag_list=tag_list,
 			match_all=1,
-			queue="default",
+			queue="long",
+			timeout=600,
 		)
 		backfill_queued = True
 

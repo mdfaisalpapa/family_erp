@@ -3290,7 +3290,7 @@ def get_statement_inbox():
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_statement_inbox(email_id, password=None, service="GMail", email_server=None):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3322,7 +3322,18 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		else:
-			ea.email_server = (email_server or "").strip()
+			import re
+			server = (email_server or "").strip()
+			if (
+				not server
+				or len(server) > 253
+				or not re.match(r"^[A-Za-z0-9.-]+$", server)
+				or server.startswith(".")
+				or server.endswith(".")
+				or ".." in server
+			):
+				frappe.throw(_("Please enter a valid IMAP server hostname (e.g. imap.example.com)."))
+			ea.email_server = server
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		ea.enable_incoming = 1
@@ -3341,7 +3352,7 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 	return {"ok": True, "inbox": get_statement_inbox()}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def poll_statement_inbox_portal():
 	company, can_write = _resolve_portal_company()
 	if not can_write:

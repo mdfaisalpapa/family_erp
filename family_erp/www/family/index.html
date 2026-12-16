@@ -9152,12 +9152,19 @@ function _hasRuleForLog(log) {
           return;
         }
         closeTxRuleModal();
-        const cnt = json.message.updated_existing_count || 0;
-        showToast('Automation rule saved (' + cnt + ' existing tx matched)', 'success');
-        await Promise.allSettled([
+        if (json.message.backfill_queued) {
+          showToast('Automation rule saved. Applying to existing transactions in the background.', 'success');
+        } else {
+          showToast('Automation rule saved', 'success');
+        }
+        const refreshLists = () => Promise.allSettled([
           typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve(),
           typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve()
         ]);
+        await refreshLists();
+        if (json.message.backfill_queued) {
+          setTimeout(refreshLists, 3500);
+        }
       } catch (err) {
         showToast('Error saving automation rule', 'error');
       } finally {
