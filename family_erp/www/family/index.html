@@ -3911,13 +3911,17 @@
       const btn = document.getElementById('stmt-inbox-save-btn');
       if (btn) { btn.disabled = true; btn.textContent = 'Testing...'; }
       try {
-        await _stmtPost('save_statement_inbox', {
+        const payload = {
           email_id: document.getElementById('stmt-inbox-email').value,
           password: document.getElementById('stmt-inbox-password').value || null,
           service: document.getElementById('stmt-inbox-service').value,
           email_server: document.getElementById('stmt-inbox-server').value || null,
-          forwarder_emails: (document.getElementById('stmt-inbox-forwarders') && document.getElementById('stmt-inbox-forwarders').value) || '',
-        });
+        };
+        const fwdEl = document.getElementById('stmt-inbox-forwarders');
+        if (fwdEl && window.stmtInboxLoaded) {
+          payload.forwarder_emails = fwdEl.value || '';
+        }
+        await _stmtPost('save_statement_inbox', payload);
         document.getElementById('stmt-inbox-password').value = '';
         showToast('Statement inbox connected', 'success');
         await loadStatementData();
@@ -3950,7 +3954,7 @@
         if (badge) badge.textContent = d.configured ? `Connected: ${d.email_id}` : 'Not configured';
         const emailEl = document.getElementById('stmt-inbox-email');
         const fwdEl = document.getElementById('stmt-inbox-forwarders');
-        if (fwdEl) fwdEl.value = Array.isArray(inbox.forwarders) ? inbox.forwarders.join(', ') : '';
+        if (fwdEl) fwdEl.value = Array.isArray(d.forwarders) ? d.forwarders.join(', ') : '';
         const svcEl = document.getElementById('stmt-inbox-service');
         const srvEl = document.getElementById('stmt-inbox-server');
         if (emailEl && d.email_id) emailEl.value = d.email_id;
@@ -3959,6 +3963,7 @@
         toggleInboxServerField();
         const ro = document.getElementById('stmt-inbox-readonly');
         if (ro) ro.textContent = d.configured ? `Connected to ${d.email_id}` : 'No statement inbox configured.';
+        window.stmtInboxLoaded = true;
       } catch (e) {
         const badge = document.getElementById('stmt-inbox-badge');
         if (badge) badge.textContent = 'Error loading';

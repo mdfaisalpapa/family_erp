@@ -136,7 +136,7 @@ def poll_and_import_statements(company=None):
                     "company": matched["company"] if matched else inbox_company,
                     "target_account": matched["target_account"] if matched else None,
                     "status": "Fetched" if matched else "Unmatched",
-                    "error_message": "" if sender_trusted else "Sender not trusted",
+                    "error_log": "" if sender_trusted else "Sender not trusted",
                 })
 
                 att = _pick_matching_attachment(msg.get("attachments") or [], matched)
@@ -325,12 +325,7 @@ def retry_error_rows(log_name):
         if row.stage_status == "Error":
             row.stage_status = "Pending"
             row.notes = ""
-            item = {
-                "tx_date": row.tx_date,
-                "tx_type": row.tx_type,
-                "amount": row.amount,
-            }
-            dup = _duplicate_reason(row.target_account, item, row.row_hash, exclude_log=log_name)
+            dup = _staged_duplicate_reason(row.row_hash, exclude_log=log_name)
             if dup:
                 row.stage_status = "Duplicate"
                 row.notes = dup
@@ -450,7 +445,7 @@ def _compute_row_hash(account, item, occurrence=1):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
+def _staged_duplicate_reason(row_hash, exclude_log=None):
     staged_filters = {"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]}
     if exclude_log:
         staged_filters["parent"] = ["!=", exclude_log]
@@ -461,6 +456,13 @@ def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     )
     if existing:
         return "Duplicate row"
+    return ""
+
+
+def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
+    staged_dup = _staged_duplicate_reason(row_hash, exclude_log=exclude_log)
+    if staged_dup:
+        return staged_dup
     tx_dt = item.get("tx_date")
     tx_tp = item.get("tx_type")
     amt = round(flt(item.get("amount") or 0), 2)
@@ -1154,6 +1156,7 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             pw.add_page(page)
         pw.write(writer)
         pdf_stream = io.BytesIO(writer.getvalue())
+    pdf_stream.seek(0)
 
     mappings = _parse_account_mappings(rule)
     pkey = (getattr(rule, "parser_key", "auto") or "auto").lower()

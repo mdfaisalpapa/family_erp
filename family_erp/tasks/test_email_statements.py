@@ -9,6 +9,7 @@ from family_erp.tasks.email_statements import (
     _normalize_subject,
     _pick_matching_attachment,
     poll_and_import_statements,
+    retry_error_rows,
 )
 
 
@@ -127,7 +128,8 @@ class TestEmailStatements(unittest.TestCase):
             count = poll_and_import_statements(company="FH")
             self.assertEqual(count, 1)
             self.assertEqual(inserted[0]["status"], "Unmatched")
-            self.assertEqual(inserted[0]["error_message"], "Sender not trusted")
+            self.assertEqual(inserted[0]["error_log"], "Sender not trusted")
+            self.assertNotIn("error_message", inserted[0])
             mock_parse.assert_not_called()
 
     def test_empty_forwarder_list_keeps_permissive_matching(self):
@@ -158,6 +160,43 @@ class TestEmailStatements(unittest.TestCase):
             ):
                 with self.assertRaises(Exception):
                     _validate_imap_hostname(bad)
+
+    def test_retry_error_rows_with_identical_imported_twin(self):
+        row1 = MagicMock(
+            stage_status="Imported",
+            row_hash="same-hash",
+            target_account="Bank - FH",
+            tx_date="2026-12-01",
+            tx_type="Expense",
+            amount=500.0,
+            notes="",
+        )
+        row2 = MagicMock(
+            stage_status="Error",
+            row_hash="same-hash",
+            target_account="Bank - FH",
+            tx_date="2026-12-01",
+            tx_type="Expense",
+            amount=500.0,
+            notes="Previous error",
+        )
+        log_doc = MagicMock(
+            name="LOG-TWIN",
+            company="FH",
+            statement_rule="R1",
+            staged_rows=[row1, row2],
+        )
+        mock_db = MagicMock()
+        with (
+            patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=log_doc),
+            patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[]),
+            patch("family_erp.tasks.email_statements.frappe.db", mock_db),
+            patch("family_erp.tasks.email_statements._create_ledger_entry_for_row", return_value=("Journal Entry", "ACC-JV-0099")) as mock_create,
+        ):
+            res = retry_error_rows("LOG-TWIN")
+            self.assertEqual(res["imported"], 1)
+            self.assertEqual(row2.stage_status, "Imported")
+            mock_create.assert_called_once()
 
     def test_invalid_regex_in_subject_pattern_falls_back(self):
         rules = [
