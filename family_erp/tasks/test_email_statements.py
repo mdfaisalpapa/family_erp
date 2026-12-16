@@ -1,11 +1,14 @@
 import unittest
 from unittest.mock import MagicMock, patch
+import frappe
+from family_erp.api.portal import _validate_imap_hostname
 from family_erp.tasks.email_statements import (
     _extract_forwarded_senders,
     _extract_pdf_rows,
     _match_rule,
     _normalize_subject,
     _pick_matching_attachment,
+    poll_and_import_statements,
 )
 
 
@@ -84,6 +87,78 @@ class TestEmailStatements(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _extract_pdf_rows(b"%PDF-1.4", {"pdf_password": "wrong"})
 
+    def test_pdf_encrypted_no_password_raises_value_error(self):
+        mock_reader = MagicMock()
+        mock_reader.is_encrypted = True
+        with patch("pypdf.PdfReader", return_value=mock_reader):
+            with self.assertRaises(ValueError) as ctx:
+                _extract_pdf_rows(b"%PDF-1.4", {})
+            self.assertIn("password protected", str(ctx.exception).lower())
+
+    def test_match_rule_exact_domain_blocks_spoofed_suffix(self):
+        rules = [{"name": "HDFC", "from_pattern": "hdfcbank.net", "subject_pattern": "", "filename_pattern": ""}]
+        self.assertIsNotNone(_match_rule(rules, {"from_address": "alerts@hdfcbank.net", "subject": "Stmt"}))
+        self.assertIsNotNone(_match_rule(rules, {"from_address": "alerts@mail.hdfcbank.net", "subject": "Stmt"}))
+        self.assertIsNone(_match_rule(rules, {"from_address": "alerts@hdfcbank.net.evil.com", "subject": "Stmt"}))
+
+    def test_untrusted_outer_sender_logged_as_unmatched(self):
+        inserted = []
+        mock_doc = MagicMock()
+        mock_doc.name = "LOG-1"
+        mock_doc.attachment_file = None
+        mock_doc.insert.side_effect = lambda **kw: inserted.append(kw)
+
+        def fake_get_doc(arg):
+            inserted.append(arg)
+            return mock_doc
+
+        msg = {"message_id": "m1", "from_address": "Evil <evil@attacker.com>", "subject": "Credit Card Statement"}
+        with (
+            patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[
+                [{"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "*"}],
+                ["trusted@example.com"],
+            ]),
+            patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("FH", "Inbox-FH")]),
+            patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg]),
+            patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False))),
+            patch("family_erp.tasks.email_statements.frappe.get_doc", side_effect=fake_get_doc),
+            patch("family_erp.tasks.email_statements.parse_statement_log") as mock_parse,
+        ):
+            count = poll_and_import_statements(company="FH")
+            self.assertEqual(count, 1)
+            self.assertEqual(inserted[0]["status"], "Unmatched")
+            self.assertEqual(inserted[0]["error_message"], "Sender not trusted")
+            mock_parse.assert_not_called()
+
+    def test_empty_forwarder_list_keeps_permissive_matching(self):
+        mock_doc = MagicMock(name="LOG-2", attachment_file=None)
+        msg = {"message_id": "m2", "from_address": "alerts@hdfcbank.net", "subject": "Credit Card Statement"}
+        with (
+            patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[
+                [{"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "hdfcbank.net", "subject_pattern": "Statement"}],
+                [],
+            ]),
+            patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("FH", "Inbox-FH")]),
+            patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg]),
+            patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False))),
+            patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=mock_doc) as mock_get_doc,
+            patch("family_erp.tasks.email_statements.frappe.log_error") as mock_log_err,
+        ):
+            count = poll_and_import_statements(company="FH")
+            self.assertEqual(count, 1)
+            mock_log_err.assert_called_once()
+            self.assertEqual(mock_get_doc.call_args[0][0]["status"], "Fetched")
+
+    def test_validate_imap_hostname_rejects_localhost_and_private_ips(self):
+        self.assertEqual(_validate_imap_hostname("imap.gmail.com"), "imap.gmail.com")
+        for bad in ("localhost", "127.0.0.1", "10.0.0.1", "192.168.1.1", "172.16.0.1", "169.254.169.254", "bad host"):
+            with (
+                patch("family_erp.api.portal._", side_effect=lambda s: s),
+                patch.object(frappe, "throw", side_effect=lambda msg, exc=Exception: (_ for _ in ()).throw(exc(msg))),
+            ):
+                with self.assertRaises(Exception):
+                    _validate_imap_hostname(bad)
+
     def test_invalid_regex_in_subject_pattern_falls_back(self):
         rules = [
             {
@@ -150,7 +225,7 @@ class TestEmailStatements(unittest.TestCase):
 
         self.assertEqual(processed, 1)
         mock_db.rollback.assert_called_once()
-        mock_log.assert_called_once()
+        self.assertTrue(any("Statement poll failed" in str(c) for c in mock_log.call_args_list))
         mock_parse.assert_called_once_with("LOG-002")
 
     def test_import_staged_rows_isolates_row_errors(self):

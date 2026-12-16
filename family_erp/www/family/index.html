@@ -3216,6 +3216,7 @@
               </select>
               <input type="text" id="stmt-inbox-server" class="form-control" placeholder="IMAP Server (e.g. imap.domain.com)" style="display:none;">
               <input type="password" id="stmt-inbox-password" class="form-control" placeholder="App Password (leave blank to keep)" autocomplete="new-password">
+              <input type="text" id="stmt-inbox-forwarders" class="form-control" placeholder="Trusted forwarders (comma-separated)">
               <button type="submit" id="stmt-inbox-save-btn" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save &amp; Test</button>
             </form>
             {% else %}
@@ -3915,6 +3916,7 @@
           password: document.getElementById('stmt-inbox-password').value || null,
           service: document.getElementById('stmt-inbox-service').value,
           email_server: document.getElementById('stmt-inbox-server').value || null,
+          forwarder_emails: (document.getElementById('stmt-inbox-forwarders') && document.getElementById('stmt-inbox-forwarders').value) || '',
         });
         document.getElementById('stmt-inbox-password').value = '';
         showToast('Statement inbox connected', 'success');
@@ -3947,6 +3949,8 @@
         const badge = document.getElementById('stmt-inbox-badge');
         if (badge) badge.textContent = d.configured ? `Connected: ${d.email_id}` : 'Not configured';
         const emailEl = document.getElementById('stmt-inbox-email');
+        const fwdEl = document.getElementById('stmt-inbox-forwarders');
+        if (fwdEl) fwdEl.value = Array.isArray(inbox.forwarders) ? inbox.forwarders.join(', ') : '';
         const svcEl = document.getElementById('stmt-inbox-service');
         const srvEl = document.getElementById('stmt-inbox-server');
         if (emailEl && d.email_id) emailEl.value = d.email_id;

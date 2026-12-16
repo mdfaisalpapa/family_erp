@@ -1,7 +1,9 @@
 # Copyright (c) 2026, Mohammed Faisal and contributors
 # For license information, please see license.txt
 
+import ipaddress
 import json
+import re
 import frappe
 from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
@@ -3260,10 +3262,40 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
 
 
+def _validate_imap_hostname(email_server):
+	server = (email_server or "").strip()
+	if (
+		not server
+		or len(server) > 253
+		or not re.match(r"^[A-Za-z0-9.-]+$", server)
+		or server.startswith(".")
+		or server.endswith(".")
+		or ".." in server
+	):
+		frappe.throw(_("Please enter a valid IMAP server hostname (e.g. imap.example.com)."))
+	lower = server.lower()
+	if lower == "localhost" or lower.endswith(".localhost"):
+		frappe.throw(_("Localhost is not allowed as an IMAP server."))
+	try:
+		ip = ipaddress.ip_address(server)
+		if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+			frappe.throw(_("Private or loopback IP addresses are not allowed as an IMAP server."))
+	except ValueError:
+		pass
+	return server
+
+
 @frappe.whitelist()
 def get_statement_inbox():
 	company, can_write = _resolve_portal_company()
 	from family_erp.tasks.email_statements import get_company_inbox_name
+
+	settings = frappe.get_single("Family Accounting Settings")
+	forwarders = [
+		(r.email or "").strip().lower()
+		for r in (getattr(settings, "statement_forwarders", None) or [])
+		if r.company == company and (r.email or "").strip()
+	]
 
 	inbox_name = get_company_inbox_name(company)
 	if frappe.db.exists("Email Account", inbox_name):
@@ -3277,6 +3309,7 @@ def get_statement_inbox():
 			"service": ea.service or "GMail",
 			"email_server": ea.email_server or "",
 			"enable_incoming": int(ea.enable_incoming or 0),
+			"forwarders": forwarders,
 		}
 	return {
 		"company": company,
@@ -3287,11 +3320,12 @@ def get_statement_inbox():
 		"service": "GMail",
 		"email_server": "",
 		"enable_incoming": 0,
+		"forwarders": forwarders,
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def save_statement_inbox(email_id, password=None, service="GMail", email_server=None):
+def save_statement_inbox(email_id, password=None, service="GMail", email_server=None, forwarder_emails=None):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -3322,18 +3356,7 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		else:
-			import re
-			server = (email_server or "").strip()
-			if (
-				not server
-				or len(server) > 253
-				or not re.match(r"^[A-Za-z0-9.-]+$", server)
-				or server.startswith(".")
-				or server.endswith(".")
-				or ".." in server
-			):
-				frappe.throw(_("Please enter a valid IMAP server hostname (e.g. imap.example.com)."))
-			ea.email_server = server
+			ea.email_server = _validate_imap_hostname(email_server)
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		ea.enable_incoming = 1
@@ -3346,10 +3369,40 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.password = password.strip()
 		ea.flags.ignore_permissions = True
 		ea.save(ignore_permissions=True)
+
+		if forwarder_emails is not None:
+			parsed_forwarders = [e.lower() for e in _parse_csv_list(forwarder_emails, split_newlines=True)]
+			for addr in parsed_forwarders:
+				frappe.utils.validate_email_address(addr, throw=True)
+			settings = frappe.get_single("Family Accounting Settings")
+			kept = [r for r in (getattr(settings, "statement_forwarders", None) or []) if r.company != company]
+			settings.set("statement_forwarders", [])
+			for r in kept:
+				settings.append("statement_forwarders", {"company": r.company, "email": r.email})
+			for addr in parsed_forwarders:
+				settings.append("statement_forwarders", {"company": company, "email": addr})
+			settings.flags.ignore_permissions = True
+			settings.save(ignore_permissions=True)
+
 		frappe.db.commit()
 	finally:
 		frappe.set_user(orig_user)
 	return {"ok": True, "inbox": get_statement_inbox()}
+
+
+@frappe.whitelist(methods=["POST"])
+def retry_statement_error_rows_portal(log_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	log_name = (log_name or "").strip()
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+	from family_erp.tasks.email_statements import retry_error_rows
+	return retry_error_rows(log_name)
 
 
 @frappe.whitelist(methods=["POST"])

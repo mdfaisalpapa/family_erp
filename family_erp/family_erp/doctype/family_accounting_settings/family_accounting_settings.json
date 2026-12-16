@@ -6,7 +6,8 @@
  "field_order": [
   "primary_company",
   "statement_email_account",
-  "company_mappings"
+  "company_mappings",
+  "statement_forwarders"
  ],
  "fields": [
   {
@@ -28,6 +29,12 @@
    "fieldtype": "Table",
    "label": "Family Company Mappings",
    "options": "Family Company Mapping"
+  },
+  {
+   "fieldname": "statement_forwarders",
+   "fieldtype": "Table",
+   "label": "Statement Forwarders",
+   "options": "Statement Forwarder"
   }
  ],
  "icon": "settings",

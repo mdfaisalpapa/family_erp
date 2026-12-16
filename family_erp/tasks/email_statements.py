@@ -24,16 +24,39 @@ def get_company_inbox_name(company):
     return f"{INBOX_PREFIX}{company}"
 
 
+def _extract_bare_email(raw):
+    val = (raw or "").strip()
+    m = re.search(r"<([^>]+)>", val)
+    return (m.group(1) if m else val).strip().lower()
+
+
+def _get_company_forwarders(company):
+    if not company:
+        return []
+    rows = frappe.get_all(
+        "Statement Forwarder",
+        filters={"parent": "Family Accounting Settings", "parenttype": "Family Accounting Settings", "company": company},
+        pluck="email",
+    )
+    out = []
+    for r in (rows or []):
+        val = r.get("email") if isinstance(r, dict) else r
+        clean = (val or "").strip().lower()
+        if clean:
+            out.append(clean)
+    return out
+
+
 def _resolve_company_inboxes(company=None):
-    """Return list of (company_or_none, email_account_name) pairs to poll."""
+    """Return list of (company, email_account_name) pairs to poll."""
     pairs = []
     seen = set()
+    primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
     if company:
         inbox = get_company_inbox_name(company)
         if frappe.db.exists("Email Account", {"name": inbox, "enable_incoming": 1}):
             pairs.append((company, inbox))
             seen.add(inbox)
-        primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
         if primary == company:
             fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
             if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
@@ -47,9 +70,10 @@ def _resolve_company_inboxes(company=None):
             pairs.append((comp, ea))
             seen.add(ea)
 
-    fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
-    if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
-        pairs.append((None, fallback))
+    if primary:
+        fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+        if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+            pairs.append((primary, fallback))
     return pairs
 
 
@@ -76,10 +100,18 @@ def poll_and_import_statements(company=None):
         return 0
 
     processed = 0
+    warned_no_forwarders = set()
     for inbox_company, email_account in inboxes:
         rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
         if not rules:
             continue
+        forwarders = _get_company_forwarders(inbox_company)
+        if not forwarders and inbox_company not in warned_no_forwarders:
+            warned_no_forwarders.add(inbox_company)
+            frappe.log_error(
+                title=f"Statement poll warning: {inbox_company}",
+                message=f"No forwarders configured for company {inbox_company}; running in permissive mode.",
+            )
         for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account), start=1):
             mid = (msg.get("message_id") or "").strip()
             if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
@@ -88,7 +120,12 @@ def poll_and_import_statements(company=None):
             sp_name = f"poll_stmt_msg_{idx}"
             try:
                 frappe.db.savepoint(sp_name)
-                matched = _match_rule(rules, msg)
+                outer_email = _extract_bare_email(msg.get("from_address"))
+                sender_trusted = (not forwarders) or (outer_email in forwarders)
+                if not sender_trusted:
+                    matched = None
+                else:
+                    matched = _match_rule(rules, msg)
                 log_doc = frappe.get_doc({
                     "doctype": "Email Statement Log",
                     "message_id": mid,
@@ -98,7 +135,8 @@ def poll_and_import_statements(company=None):
                     "statement_rule": matched["name"] if matched else None,
                     "company": matched["company"] if matched else inbox_company,
                     "target_account": matched["target_account"] if matched else None,
-                    "status": "Fetched" if matched else "Unmatched"
+                    "status": "Fetched" if matched else "Unmatched",
+                    "error_message": "" if sender_trusted else "Sender not trusted",
                 })
 
                 att = _pick_matching_attachment(msg.get("attachments") or [], matched)
@@ -108,9 +146,9 @@ def poll_and_import_statements(company=None):
                     log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
 
                 log_doc.insert(ignore_permissions=True)
-                processed += 1
                 if matched and log_doc.attachment_file:
                     parse_statement_log(log_doc.name)
+                processed += 1
             except Exception as exc:
                 frappe.db.rollback(save_point=sp_name)
                 frappe.log_error(
@@ -281,6 +319,26 @@ def _strip_html(html_text):
     return text
 
 
+def retry_error_rows(log_name):
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    for row in (log_doc.staged_rows or []):
+        if row.stage_status == "Error":
+            row.stage_status = "Pending"
+            row.notes = ""
+            item = {
+                "tx_date": row.tx_date,
+                "tx_type": row.tx_type,
+                "amount": row.amount,
+            }
+            dup = _duplicate_reason(row.target_account, item, row.row_hash, exclude_log=log_name)
+            if dup:
+                row.stage_status = "Duplicate"
+                row.notes = dup
+    log_doc.flags.ignore_permissions = True
+    log_doc.save(ignore_permissions=True)
+    return import_staged_rows(log_name)
+
+
 def _extract_forwarded_senders(body):
     """Extract original sender email addresses from forwarded email headers (Gmail, Outlook, Apple Mail)."""
     if not body:
@@ -304,8 +362,21 @@ def _normalize_subject(subject):
     return re.sub(r"^(?:\s*(?:fwd|fw|re)\s*:\s*)+", "", subject, flags=re.IGNORECASE).strip()
 
 
+def _sender_matches_pattern(sender, fp):
+    s = _extract_bare_email(sender)
+    if not s or not fp:
+        return False
+    if s == fp:
+        return True
+    if any(ch in fp for ch in ("*", "?", "[")):
+        return fnmatch.fnmatchcase(s, fp)
+    if "@" not in fp:
+        return s.endswith("@" + fp) or s.endswith("." + fp)
+    return False
+
+
 def _match_rule(rules, msg):
-    outer_sender = (msg.get("from_address") or "").strip().lower()
+    outer_sender = _extract_bare_email(msg.get("from_address"))
     forwarded_senders = _extract_forwarded_senders(msg.get("body") or "")
     senders = [s for s in [outer_sender] + forwarded_senders if s]
     raw_subject = (msg.get("subject") or "").strip()
@@ -315,7 +386,7 @@ def _match_rule(rules, msg):
 
     for rule in rules:
         fp = (rule.get("from_pattern") or "").strip().lower()
-        if fp and not any(fnmatch.fnmatchcase(s, fp) or fp in s for s in senders):
+        if fp and not any(_sender_matches_pattern(s, fp) for s in senders):
             continue
         sp = (rule.get("subject_pattern") or "").strip()
         if sp:
@@ -1070,11 +1141,12 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
     elif isinstance(rule, dict):
         pwd = rule.get("pdf_password")
     pdf_stream = io.BytesIO(raw_bytes)
-    if pwd:
-        reader = PdfReader(pdf_stream)
-        if reader.is_encrypted:
-            if not reader.decrypt(pwd):
-                raise ValueError("Incorrect PDF password.")
+    reader = PdfReader(pdf_stream)
+    if reader.is_encrypted:
+        if not pwd:
+            raise ValueError("PDF is password protected; set the PDF Password on the rule.")
+        if not reader.decrypt(pwd):
+            raise ValueError("Incorrect PDF password.")
         writer = io.BytesIO()
         from pypdf import PdfWriter
         pw = PdfWriter()
