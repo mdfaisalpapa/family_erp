@@ -2398,6 +2398,7 @@
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
       <button class="tab-btn" data-tab="fund-flow" onclick="showTab('fund-flow', this)">Fund Flow</button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
+      <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation</button>
     </nav>
 
 
@@ -3044,58 +3045,109 @@
       </div>
     </div>
 
-    <!-- Tab: Standalone Settings View -->
-    <div id="tab-settings" class="tab-content" aria-labelledby="settings-modal-title">
+    <!-- Tab: Automation -->
+    <div id="tab-automation" class="tab-content" aria-labelledby="automation-tab-title">
       <div class="panel-card settings-modal-card">
       <div class="settings-modal-head">
-        <div style="display: flex; align-items: center; gap: 0.75rem;">
-          <button type="button" class="btn btn-outline" onclick="closeSettingsModal()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
-          <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
-        </div>
+        <h3 id="automation-tab-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Automation</h3>
       </div>
       <div class="settings-modal-tabs" role="tablist">
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="templates" onclick="switchSettingsTab('templates')">Templates</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="recurring" onclick="switchSettingsTab('recurring')">Recurring Rules</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="automation" onclick="switchSettingsTab('automation')">Automation Rules</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="statements" onclick="switchSettingsTab('statements')">Statements</button>
-        <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">Settings</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="statements" onclick="switchAutomationTab('statements')">Statements</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="automation" onclick="switchAutomationTab('automation')">Automation Rules</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="recurring" onclick="switchAutomationTab('recurring')">Recurring Rules</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="templates" onclick="switchAutomationTab('templates')">Templates</button>
       </div>
       <div class="settings-modal-body">
-        <div class="settings-panel" data-settings-panel="templates" hidden>
-          <div class="panel-header" style="margin-bottom: 0.75rem;">
-            <h3 class="panel-title">Transaction Templates</h3>
+        <div class="settings-panel automation-panel" data-automation-panel="statements">
+          <div class="panel-card" style="margin-bottom: 1rem;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <h3 class="panel-title">Statement Inbox</h3>
+                <span class="pie-period-badge" id="stmt-inbox-badge">Checking...</span>
+              </div>
+              {% if can_write %}
+              <button type="button" id="stmt-poll-btn" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="pollStatementInboxNow()">Poll Now</button>
+              {% endif %}
+            </div>
             {% if can_write %}
-            <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openTemplateModal()">+ New Template</button>
+            <form id="stmt-inbox-form" onsubmit="saveStatementInboxForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.55rem;align-items:center;">
+              <input type="email" id="stmt-inbox-email" class="form-control" placeholder="Dedicated Email (e.g. family.erp@gmail.com) *" required>
+              <select id="stmt-inbox-service" class="form-control" onchange="toggleInboxServerField()">
+                <option value="GMail">Gmail (IMAP SSL)</option>
+                <option value="Custom">Custom IMAP</option>
+              </select>
+              <input type="text" id="stmt-inbox-server" class="form-control" placeholder="IMAP Server (e.g. imap.domain.com)" style="display:none;">
+              <input type="password" id="stmt-inbox-password" class="form-control" placeholder="App Password (leave blank to keep)" autocomplete="new-password">
+              <input type="text" id="stmt-inbox-forwarders" class="form-control" placeholder="Trusted forwarders (comma-separated)">
+              <button type="submit" id="stmt-inbox-save-btn" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save &amp; Test</button>
+            </form>
+            {% else %}
+            <div id="stmt-inbox-readonly" style="font-size:0.83rem;color:var(--text-muted);">Loading inbox status...</div>
             {% endif %}
           </div>
-          <div class="acct-list" id="templates-list" style="max-height: 460px;">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading templates...</div>
+          <div class="panel-card" style="margin-bottom: 1rem;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">Statement Email Rules</h3>
+              <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
+            </div>
+            {% if can_write %}
+            <form id="stmt-rule-form" onsubmit="saveStatementRuleForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.55rem;margin-bottom:0.85rem;">
+              <input type="text" id="stmt-rule-name" class="form-control" placeholder="Rule Name *" required>
+              <input type="text" id="stmt-from-pattern" class="form-control" placeholder="From Pattern (e.g. *sbi.co.in) *" required>
+              <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
+              <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
+              <input type="password" id="stmt-pdf-password" class="form-control" placeholder="PDF Password (optional)" autocomplete="new-password">
+              <div class="stmt-acct-combo"><input type="text" id="stmt-target-account" class="form-control" autocomplete="off" placeholder="Target Account *" data-saved-value="" required onfocus="openStmtRuleAcctSearch('stmt-target-account')" oninput="filterStmtRuleAcctSearch('stmt-target-account')" onkeydown="handleStmtRuleAcctKey(event, 'stmt-target-account')" onblur="blurStmtRuleAcctSearch('stmt-target-account')"><div id="stmt-target-account-menu" class="stmt-acct-combo-menu"></div></div>
+              <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
+              <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
+              <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
+              <select id="stmt-section-filter" class="form-control"><option value="Auto">Filter: Auto (Loan = Interest &amp; Charges)</option><option value="Interest &amp; Charges Only">Filter: Interest &amp; Charges Only</option><option value="All Rows">Filter: All Rows</option></select>
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
+              <textarea id="stmt-account-mappings" class="form-control" rows="3" style="grid-column:1 / -1;font-family:monospace;font-size:0.78rem;" placeholder="Multi-Account PDF Mappings (optional, one per line): suffix = Target Account | Counter Account | Section Filter"></textarea>
+              <button type="submit" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save Rule</button>
+            </form>
+            {% endif %}
+            <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load rules...</div>
+          </div>
+          <div class="panel-card">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">Email Statement Logs</h3>
+              <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;font-size:0.78rem;color:var(--text-muted);">
+                <input type="text" id="stmt-subject-filter" class="form-input" placeholder="Filter by email subject..." oninput="renderStatementLogs()" style="padding:0.25rem 0.55rem;font-size:0.78rem;min-width:210px;">
+                <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                  <input type="checkbox" id="stmt-show-imported" onchange="renderStatementLogs()"> Show already imported (<span id="stmt-imported-count">0</span>)
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                  <input type="checkbox" id="stmt-show-unmatched" onchange="renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
+                </label>
+              </div>
+            </div>
+            <div id="stmt-logs-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load logs...</div>
           </div>
         </div>
-
-        <div class="settings-panel" data-settings-panel="tags" hidden>
-          <div class="panel-header" style="margin-bottom: 0.75rem;">
-            <h3 class="panel-title">Tags &amp; To-Do Rules</h3>
-          </div>
-          {% if can_write %}
-          <form id="tag-save-form" onsubmit="submitTagForm(event)" style="display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-bottom: 0.9rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border-color);">
-            <input type="hidden" id="tag-edit-name" value="">
-            <input type="text" id="tag-input-name" class="date-input" placeholder="Tag name (e.g. Groceries, To-Pay)" required style="flex: 1 1 140px;">
-            <input type="color" id="tag-input-color" value="#2563eb" title="Tag color" style="width: 38px; height: 34px; border: 1px solid var(--border-color); border-radius: 6px; padding: 2px; cursor: pointer;">
-            <label style="display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.8rem; font-weight: 600; cursor: pointer;">
-              <input type="checkbox" id="tag-input-todo"> To-Do
-            </label>
-            <button type="submit" id="tag-save-btn" class="btn btn-primary" style="padding: 0.38rem 0.75rem; font-size: 0.8rem;">Add Tag</button>
-            <button type="button" id="tag-cancel-edit" class="btn btn-outline" style="display: none; padding: 0.38rem 0.65rem; font-size: 0.8rem;" onclick="resetTagForm()">Cancel</button>
-          </form>
-          {% endif %}
-          <div class="acct-list" id="tags-list" style="max-height: 460px;">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading tags...</div>
+        <div class="settings-panel automation-panel" data-automation-panel="automation" hidden>
+          <div class="panel-card" id="settings-rules-card">
+            <div class="panel-header" style="flex-wrap: wrap; gap: 0.55rem;">
+              <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+                <h3 class="panel-title">Automation Rules</h3>
+                <span class="pie-period-badge" id="rules-summary-badge">Loading...</span>
+              </div>
+              <div class="rules-toolbar" style="margin-bottom: 0; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+                <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
+                <button type="button" id="rules-conflicts-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleRulesConflictsFilter()">Conflicts (0)</button>
+                <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
+                {% if can_write %}
+                <button type="button" id="rules-new-group-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleGroupModal()">+ New Group</button>
+                <button type="button" id="rules-new-btn" class="btn btn-primary" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleEditorModal()">+ New Rule</button>
+                {% endif %}
+              </div>
+            </div>
+            <div id="rules-groups-container" class="rules-group-list">
+              <div style="color: var(--text-muted); font-size: 0.85rem;">Open Automation to load automation rules...</div>
+            </div>
           </div>
         </div>
-
-        <div class="settings-panel" data-settings-panel="recurring" hidden>
+        <div class="settings-panel automation-panel" data-automation-panel="recurring" hidden>
           <div class="panel-header" style="margin-bottom: 0.75rem;">
             <h3 class="panel-title">Recurring Transaction Rules</h3>
             {% if can_write %}
@@ -3200,6 +3252,57 @@
           </div>
         </div>
 
+        <div class="settings-panel automation-panel" data-automation-panel="templates" hidden>
+          <div class="panel-header" style="margin-bottom: 0.75rem;">
+            <h3 class="panel-title">Transaction Templates</h3>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openTemplateModal()">+ New Template</button>
+            {% endif %}
+          </div>
+          <div class="acct-list" id="templates-list" style="max-height: 460px;">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading templates...</div>
+          </div>
+        </div>
+
+      </div>
+      </div>
+    </div>
+
+    <!-- Tab: Standalone Settings View -->
+    <div id="tab-settings" class="tab-content" aria-labelledby="settings-modal-title">
+      <div class="panel-card settings-modal-card">
+      <div class="settings-modal-head">
+        <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <button type="button" class="btn btn-outline" onclick="closeSettingsModal()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
+          <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
+        </div>
+      </div>
+      <div class="settings-modal-tabs" role="tablist">
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
+        <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">General</button>
+      </div>
+      <div class="settings-modal-body">
+        <div class="settings-panel" data-settings-panel="tags" hidden>
+          <div class="panel-header" style="margin-bottom: 0.75rem;">
+            <h3 class="panel-title">Tags &amp; To-Do Rules</h3>
+          </div>
+          {% if can_write %}
+          <form id="tag-save-form" onsubmit="submitTagForm(event)" style="display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; margin-bottom: 0.9rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border-color);">
+            <input type="hidden" id="tag-edit-name" value="">
+            <input type="text" id="tag-input-name" class="date-input" placeholder="Tag name (e.g. Groceries, To-Pay)" required style="flex: 1 1 140px;">
+            <input type="color" id="tag-input-color" value="#2563eb" title="Tag color" style="width: 38px; height: 34px; border: 1px solid var(--border-color); border-radius: 6px; padding: 2px; cursor: pointer;">
+            <label style="display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.8rem; font-weight: 600; cursor: pointer;">
+              <input type="checkbox" id="tag-input-todo"> To-Do
+            </label>
+            <button type="submit" id="tag-save-btn" class="btn btn-primary" style="padding: 0.38rem 0.75rem; font-size: 0.8rem;">Add Tag</button>
+            <button type="button" id="tag-cancel-edit" class="btn btn-outline" style="display: none; padding: 0.38rem 0.65rem; font-size: 0.8rem;" onclick="resetTagForm()">Cancel</button>
+          </form>
+          {% endif %}
+          <div class="acct-list" id="tags-list" style="max-height: 460px;">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading tags...</div>
+          </div>
+        </div>
+
         <div class="settings-panel" data-settings-panel="preferences">
           <div class="panel-card" style="margin-bottom: 1rem;">
             <div class="panel-header">
@@ -3236,100 +3339,9 @@
           </div>
         </div>
 
-        <div class="settings-panel" data-settings-panel="automation" hidden>
-          <div class="panel-card" id="settings-rules-card">
-            <div class="panel-header" style="flex-wrap: wrap; gap: 0.55rem;">
-              <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-                <h3 class="panel-title">Automation Rules</h3>
-                <span class="pie-period-badge" id="rules-summary-badge">Loading...</span>
-              </div>
-              <div class="rules-toolbar" style="margin-bottom: 0; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
-                <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
-                <button type="button" id="rules-conflicts-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleRulesConflictsFilter()">Conflicts (0)</button>
-                <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
-                {% if can_write %}
-                <button type="button" id="rules-new-group-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleGroupModal()">+ New Group</button>
-                <button type="button" id="rules-new-btn" class="btn btn-primary" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleEditorModal()">+ New Rule</button>
-                {% endif %}
-              </div>
-            </div>
-            <div id="rules-groups-container" class="rules-group-list">
-              <div style="color: var(--text-muted); font-size: 0.85rem;">Open Settings to load automation rules...</div>
-            </div>
-          </div>
-        </div>
-        <div class="settings-panel" data-settings-panel="statements" hidden>
-          <div class="panel-card" style="margin-bottom: 1rem;">
-            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                <h3 class="panel-title">Statement Inbox</h3>
-                <span class="pie-period-badge" id="stmt-inbox-badge">Checking...</span>
-              </div>
-              {% if can_write %}
-              <button type="button" id="stmt-poll-btn" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="pollStatementInboxNow()">Poll Now</button>
-              {% endif %}
-            </div>
-            {% if can_write %}
-            <form id="stmt-inbox-form" onsubmit="saveStatementInboxForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.55rem;align-items:center;">
-              <input type="email" id="stmt-inbox-email" class="form-control" placeholder="Dedicated Email (e.g. family.erp@gmail.com) *" required>
-              <select id="stmt-inbox-service" class="form-control" onchange="toggleInboxServerField()">
-                <option value="GMail">Gmail (IMAP SSL)</option>
-                <option value="Custom">Custom IMAP</option>
-              </select>
-              <input type="text" id="stmt-inbox-server" class="form-control" placeholder="IMAP Server (e.g. imap.domain.com)" style="display:none;">
-              <input type="password" id="stmt-inbox-password" class="form-control" placeholder="App Password (leave blank to keep)" autocomplete="new-password">
-              <input type="text" id="stmt-inbox-forwarders" class="form-control" placeholder="Trusted forwarders (comma-separated)">
-              <button type="submit" id="stmt-inbox-save-btn" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save &amp; Test</button>
-            </form>
-            {% else %}
-            <div id="stmt-inbox-readonly" style="font-size:0.83rem;color:var(--text-muted);">Loading inbox status...</div>
-            {% endif %}
-          </div>
-          <div class="panel-card" style="margin-bottom: 1rem;">
-            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <h3 class="panel-title">Statement Email Rules</h3>
-              <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
-            </div>
-            {% if can_write %}
-            <form id="stmt-rule-form" onsubmit="saveStatementRuleForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.55rem;margin-bottom:0.85rem;">
-              <input type="text" id="stmt-rule-name" class="form-control" placeholder="Rule Name *" required>
-              <input type="text" id="stmt-from-pattern" class="form-control" placeholder="From Pattern (e.g. *sbi.co.in) *" required>
-              <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
-              <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
-              <input type="password" id="stmt-pdf-password" class="form-control" placeholder="PDF Password (optional)" autocomplete="new-password">
-              <div class="stmt-acct-combo"><input type="text" id="stmt-target-account" class="form-control" autocomplete="off" placeholder="Target Account *" data-saved-value="" required onfocus="openStmtRuleAcctSearch('stmt-target-account')" oninput="filterStmtRuleAcctSearch('stmt-target-account')" onkeydown="handleStmtRuleAcctKey(event, 'stmt-target-account')" onblur="blurStmtRuleAcctSearch('stmt-target-account')"><div id="stmt-target-account-menu" class="stmt-acct-combo-menu"></div></div>
-              <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
-              <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
-              <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
-              <select id="stmt-section-filter" class="form-control"><option value="Auto">Filter: Auto (Loan = Interest &amp; Charges)</option><option value="Interest &amp; Charges Only">Filter: Interest &amp; Charges Only</option><option value="All Rows">Filter: All Rows</option></select>
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
-              <textarea id="stmt-account-mappings" class="form-control" rows="3" style="grid-column:1 / -1;font-family:monospace;font-size:0.78rem;" placeholder="Multi-Account PDF Mappings (optional, one per line): suffix = Target Account | Counter Account | Section Filter"></textarea>
-              <button type="submit" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save Rule</button>
-            </form>
-            {% endif %}
-            <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load rules...</div>
-          </div>
-          <div class="panel-card">
-            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <h3 class="panel-title">Email Statement Logs</h3>
-              <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;font-size:0.78rem;color:var(--text-muted);">
-                <input type="text" id="stmt-subject-filter" class="form-input" placeholder="Filter by email subject..." oninput="renderStatementLogs()" style="padding:0.25rem 0.55rem;font-size:0.78rem;min-width:210px;">
-                <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
-                  <input type="checkbox" id="stmt-show-imported" onchange="renderStatementLogs()"> Show already imported (<span id="stmt-imported-count">0</span>)
-                </label>
-                <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
-                  <input type="checkbox" id="stmt-show-unmatched" onchange="renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
-                </label>
-              </div>
-            </div>
-            <div id="stmt-logs-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load logs...</div>
-          </div>
-        </div>
       </div>
       </div>
     </div>
-
-
     {% endif %}
   </div>
 
@@ -3991,13 +4003,19 @@
     }
 
     const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
-    const SETTINGS_SUBTABS = new Set(['templates', 'tags', 'recurring', 'automation', 'statements', 'preferences']);
+    const SETTINGS_SUBTABS = new Set(['tags', 'preferences']);
+    const AUTOMATION_SUBTABS = new Set(['statements', 'automation', 'recurring', 'templates']);
     let recurringRulesCache = [];
     let recurringLoadedOnce = false;
     let prevSettingsTab = 'dashboard';
     let prevSettingsScrollY = 0;
 
     function openSettingsModal(initialTab) {
+      if (AUTOMATION_SUBTABS.has(initialTab)) {
+        showTab('automation');
+        switchAutomationTab(initialTab);
+        return;
+      }
       const activeTabEl = document.querySelector('.tab-content.active');
       if (activeTabEl && activeTabEl.id !== 'tab-settings') {
         prevSettingsScrollY = window.scrollY || window.pageYOffset || 0;
@@ -4011,7 +4029,7 @@
       }
       showTab('settings');
       window.scrollTo({ top: 0, behavior: 'auto' });
-      const key = (initialTab === 'settings' || !initialTab) ? 'preferences' : initialTab;
+      const key = (initialTab === 'settings' || !initialTab || !SETTINGS_SUBTABS.has(initialTab)) ? 'preferences' : initialTab;
       switchSettingsTab(key);
     }
 
@@ -4023,22 +4041,38 @@
     }
 
     function switchSettingsTab(tabKey) {
-      document.querySelectorAll('.settings-tab-btn').forEach(b => {
+      if (AUTOMATION_SUBTABS.has(tabKey)) {
+        showTab('automation');
+        switchAutomationTab(tabKey);
+        return;
+      }
+      document.querySelectorAll('#tab-settings .settings-tab-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.settingsTab === tabKey);
       });
-      document.querySelectorAll('.settings-panel').forEach(p => {
+      document.querySelectorAll('#tab-settings .settings-panel').forEach(p => {
         p.hidden = p.dataset.settingsPanel !== tabKey;
       });
-      if (tabKey === 'automation' && !rulesLoadedOnce) {
-        loadAutomationRules();
-      }
-      if (tabKey === 'recurring' && !recurringLoadedOnce) {
-        loadRecurringRules();
-      }
-      if (tabKey === 'statements') {
-        loadStatementData();
-      }
       _savePortalNavState({ tab: 'settings', settingsTab: tabKey });
+    }
+
+    function switchAutomationTab(subtab) {
+      const key = AUTOMATION_SUBTABS.has(subtab) ? subtab : 'statements';
+      document.querySelectorAll('.automation-tab-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.automationTab === key);
+      });
+      document.querySelectorAll('.automation-panel').forEach(p => {
+        p.hidden = p.dataset.automationPanel !== key;
+      });
+      if (key === 'statements') {
+        loadStatementData();
+      } else if (key === 'automation' && !rulesLoadedOnce) {
+        loadAutomationRules();
+      } else if (key === 'recurring' && !recurringLoadedOnce) {
+        loadRecurringRules();
+      } else if (key === 'templates' && typeof loadTemplates === 'function') {
+        loadTemplates();
+      }
+      _savePortalNavState({ tab: 'automation', subTab: key });
     }
 
     let stmtRulesCache = [];
@@ -5244,6 +5278,9 @@ function _hasRuleForLog(log) {
         if (!st || !st.tab) return;
         if (st.tab === 'settings') {
           openSettingsModal(st.settingsTab || 'preferences');
+        } else if (st.tab === 'automation') {
+          showTab('automation');
+          if (st.subTab) switchAutomationTab(st.subTab);
         } else if (st.tab === 'account-statement') {
           if (st.account) {
             openBankAccount(st.account);
@@ -5258,6 +5295,11 @@ function _hasRuleForLog(log) {
     }
 
     function showTab(tabId, btn) {
+      if (AUTOMATION_SUBTABS.has(tabId)) {
+        showTab('automation');
+        switchAutomationTab(tabId);
+        return;
+      }
       if (SETTINGS_SUBTABS.has(tabId)) {
         openSettingsModal(tabId);
         return;
@@ -5290,7 +5332,11 @@ function _hasRuleForLog(log) {
         const activeSub = panel ? panel.querySelector('.sub-panel.active') : null;
         _savePortalNavState({ tab: primaryId, subTab: activeSub ? activeSub.id.replace('tab-', '') : null });
       }
-      if (primaryId === 'fund-flow' && !fundFlowLoadedOnce) {
+      if (primaryId === 'automation') {
+        const activeAutoBtn = document.querySelector('.automation-tab-btn.active');
+        const activeSub = activeAutoBtn ? activeAutoBtn.dataset.automationTab : 'statements';
+        switchAutomationTab(activeSub);
+      } else if (primaryId === 'fund-flow' && !fundFlowLoadedOnce) {
         loadFundFlow();
       }
     }
