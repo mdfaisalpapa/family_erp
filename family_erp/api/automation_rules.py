@@ -29,19 +29,52 @@ def _apply_tags(voucher_no, tags_list):
 	return _parse_tags(doc_tags.get_tags(voucher_no))
 
 
-def _je_matches(je, match_text="", match_account=""):
-	haystack = " ".join([
-		cstr(getattr(je, "user_remark", "") or ""),
-		cstr(getattr(je, "remark", "") or ""),
-		cstr(getattr(je, "name", "") or ""),
-	]).lower()
-	if match_text and match_text.strip().lower() not in haystack:
-		return False
-	if match_account and match_account.strip():
-		acct = match_account.strip()
-		if not any(row.account == acct for row in (getattr(je, "accounts", None) or [])):
-			return False
-	return True
+def _build_je_tx_payload(doc):
+	from family_erp.api.portal import _hydrate_je_list
+
+	doc_name = getattr(doc, "name", None)
+	existing_tags = _parse_tags(DocTags("Journal Entry").get_tags(doc_name)) if doc_name else []
+
+	hydrated = None
+	if doc_name:
+		try:
+			rows = _hydrate_je_list([doc])
+			if rows:
+				hydrated = rows[0]
+		except Exception:
+			hydrated = None
+
+	if hydrated:
+		return {
+			"transaction_type": hydrated.get("transaction_type") or "",
+			"description": hydrated.get("description") or cstr(getattr(doc, "user_remark", "") or ""),
+			"source_account": hydrated.get("source_account") or "",
+			"destination_account": hydrated.get("destination_account") or "",
+			"notes": cstr(getattr(doc, "user_remark", "") or ""),
+			"amount": hydrated.get("amount") or 0,
+			"tags": existing_tags,
+		}
+
+	source_account = ""
+	destination_account = ""
+	amount = 0
+	for row in (getattr(doc, "accounts", None) or []):
+		if getattr(row, "credit", 0) and not source_account:
+			source_account = cstr(getattr(row, "account", "") or "")
+			amount = amount or getattr(row, "credit", 0)
+		if getattr(row, "debit", 0) and not destination_account:
+			destination_account = cstr(getattr(row, "account", "") or "")
+			amount = amount or getattr(row, "debit", 0)
+
+	return {
+		"transaction_type": "",
+		"description": cstr(getattr(doc, "user_remark", "") or getattr(doc, "remark", "") or doc_name or ""),
+		"source_account": source_account,
+		"destination_account": destination_account,
+		"notes": cstr(getattr(doc, "user_remark", "") or ""),
+		"amount": amount,
+		"tags": existing_tags,
+	}
 
 
 def apply_automation_rules_to_je(doc, method=None):
@@ -49,41 +82,46 @@ def apply_automation_rules_to_je(doc, method=None):
 		return []
 	if getattr(frappe.flags, "_in_family_automation_rules", False):
 		return []
+	if getattr(frappe.flags, "skip_family_automation_rules", False):
+		return []
+
+	from family_erp.utils.rules_engine import evaluate_rules
+
 	frappe.flags._in_family_automation_rules = True
 	try:
-		rules = frappe.get_all(
-			"Family Automation Rule",
-			filters={"is_active": 1},
-			fields=["name"],
-			order_by="sort_order asc, creation asc",
-		)
-		matched = []
-		for r in rules:
-			rule_doc = frappe.get_doc("Family Automation Rule", r.name)
-			match_text = ""
-			match_account = ""
-			add_tags = []
-			for tr in (rule_doc.triggers or []):
-				t_type = cstr(getattr(tr, "trigger_type", "") or "").strip()
-				t_val = cstr(getattr(tr, "trigger_value", "") or "").strip()
-				if not t_val:
-					continue
-				if t_type in ("description_contains", "description_is", "description_starts", "description_ends", "notes_contains") and not match_text:
-					match_text = t_val
-				elif t_type in ("source_account_is", "destination_account_is") and not match_account:
-					match_account = t_val
-			if _je_matches(doc, match_text=match_text, match_account=match_account):
-				for act in (rule_doc.actions or []):
-					a_type = cstr(getattr(act, "action_type", "") or "").strip()
-					a_val = cstr(getattr(act, "action_value", "") or "").strip()
-					if a_type == "add_tag" and a_val:
-						add_tags.extend(_parse_tags(a_val))
-				if add_tags:
-					_apply_tags(doc.name, add_tags)
-				matched.append(rule_doc.name)
-				if cint(getattr(rule_doc, "stop_processing", 0)):
-					break
-		return matched
+		tx_payload = _build_je_tx_payload(doc)
+		res = evaluate_rules(tx_payload, company=getattr(doc, "company", None))
+		matched_rules = res.get("matched_rules") or []
+		if not matched_rules:
+			return []
+
+		applied_action_types = {
+			act.get("action_type")
+			for m in matched_rules
+			for act in (m.get("actions") or [])
+		}
+
+		doc_name = getattr(doc, "name", None)
+		if doc_name:
+			doc_tags = DocTags("Journal Entry")
+			existing_tags = _parse_tags(doc_tags.get_tags(doc_name))
+			if "remove_all_tags" in applied_action_types:
+				for t in existing_tags:
+					doc_tags.remove(doc_name, t)
+				existing_tags = []
+
+			target_tags = _parse_tags((res.get("payload") or {}).get("tags"))
+			tags_to_add = [t for t in target_tags if t not in existing_tags]
+			if tags_to_add:
+				_apply_tags(doc_name, tags_to_add)
+
+			if "set_description" in applied_action_types:
+				new_desc = cstr((res.get("payload") or {}).get("description") or "").strip()
+				if new_desc and new_desc != cstr(getattr(doc, "user_remark", "") or "").strip():
+					frappe.db.set_value("Journal Entry", doc_name, "user_remark", new_desc, update_modified=False)
+					doc.user_remark = new_desc
+
+		return [m["rule_name"] for m in matched_rules]
 	finally:
 		frappe.flags._in_family_automation_rules = False
 
@@ -99,7 +137,12 @@ def create_automation_rule_from_tx(
 	allow_conflicts=0,
 ):
 	from family_erp.api.portal import _load_all_serialized_rules, _resolve_portal_company
-	from family_erp.utils.rules_engine import clear_rules_cache, find_rule_conflicts
+	from family_erp.utils.rules_engine import (
+		clear_rules_cache,
+		evaluate_rules,
+		find_rule_conflicts,
+		serialize_rule_doc,
+	)
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -162,6 +205,7 @@ def create_automation_rule_from_tx(
 
 	updated_count = 0
 	if cint(apply_existing):
+		serialized_rule = serialize_rule_doc(rule)
 		je_names = frappe.get_all(
 			"Journal Entry",
 			filters={"company": company, "docstatus": 1},
@@ -169,7 +213,9 @@ def create_automation_rule_from_tx(
 		)
 		for je_name in je_names:
 			je_doc = frappe.get_doc("Journal Entry", je_name)
-			if _je_matches(je_doc, match_text=match_text, match_account=match_account):
+			tx_payload = _build_je_tx_payload(je_doc)
+			res = evaluate_rules(tx_payload, company=company, rules=[serialized_rule])
+			if res.get("matched_rules"):
 				if tag_list:
 					_apply_tags(je_doc.name, tag_list)
 				updated_count += 1
