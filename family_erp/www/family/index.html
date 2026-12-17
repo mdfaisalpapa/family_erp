@@ -3248,6 +3248,7 @@
                 <button type="button" id="rules-conflicts-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleRulesConflictsFilter()">Conflicts (0)</button>
                 <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
                 {% if can_write %}
+                <button type="button" id="rules-new-group-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleGroupModal()">+ New Group</button>
                 <button type="button" id="rules-new-btn" class="btn btn-primary" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleEditorModal()">+ New Rule</button>
                 {% endif %}
               </div>
@@ -3728,6 +3729,41 @@
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
           <button type="button" class="btn btn-outline" onclick="closeRuleEditorModal()">Cancel</button>
           <button type="submit" id="rule-editor-save-btn" class="btn btn-primary">Save Rule</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Rule Group Modal -->
+  <div id="rule-group-modal" class="modal-backdrop" onclick="if(event.target===this) closeRuleGroupModal()">
+    <div class="modal-dialog" style="max-width: 460px; width: 95%;">
+      <div class="modal-header">
+        <h3 id="rule-group-modal-title" style="margin: 0; font-size: 1.05rem; font-weight: 700;">New Rule Group</h3>
+        <button type="button" class="btn btn-outline" style="padding: 0.25rem 0.6rem;" onclick="closeRuleGroupModal()">&times;</button>
+      </div>
+      <form id="rule-group-form" onsubmit="submitRuleGroup(event)">
+        <input type="hidden" id="rule-group-name">
+        <div class="form-group">
+          <label class="form-label" for="rule-group-title">Title *</label>
+          <input type="text" id="rule-group-title" class="form-input" required maxlength="140" placeholder="e.g., Groceries &amp; Dining">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="rule-group-sort">Sort Order <span style="font-weight: 400; color: var(--text-muted); font-size: 0.78rem;">(lower runs first)</span></label>
+          <input type="number" id="rule-group-sort" class="form-input" value="10">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="rule-group-desc">Description</label>
+          <textarea id="rule-group-desc" class="form-input" rows="2" placeholder="Optional notes about this rule group..."></textarea>
+        </div>
+        <div class="form-group">
+          <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;cursor:pointer;">
+            <input type="checkbox" id="rule-group-active" checked>
+            <span>Active</span>
+          </label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
+          <button type="button" class="btn btn-outline" onclick="closeRuleGroupModal()">Cancel</button>
+          <button type="submit" id="rule-group-save-btn" class="btn btn-primary">Save Group</button>
         </div>
       </form>
     </div>
@@ -9149,10 +9185,16 @@ function _hasRuleForLog(log) {
               '<span class="rule-group-title">' + escHtml(g.title) + '</span>' +
               '<span class="bs-count-badge">' + activeInGrp + ' / ' + allRules.length + '</span>' +
             '</div>' +
-            '<label class="switch-toggle" title="Toggle group active" onclick="event.stopPropagation()">' +
-              '<input type="checkbox" data-group-name="' + escHtml(g.name) + '"' + (Number(g.is_active) === 1 ? ' checked' : '') + disAttr + ' onchange="handleToggleRuleGroup(this)">' +
-              '<span class="switch-slider"></span>' +
-            '</label>' +
+            '<div style="display:flex;align-items:center;gap:0.45rem;" onclick="event.stopPropagation()">' +
+              (CAN_WRITE ? (
+                '<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.72rem;" data-group-name="' + escHtml(g.name) + '" onclick="event.stopPropagation(); openRuleGroupModal(this.dataset.groupName)">Edit</button>' +
+                '<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.72rem;color:#dc2626;border-color:#fecaca;" data-group-name="' + escHtml(g.name) + '" data-group-title="' + escHtml(g.title) + '" onclick="event.stopPropagation(); deleteRuleGroup(this.dataset.groupName, this.dataset.groupTitle)">Delete</button>'
+              ) : '') +
+              '<label class="switch-toggle" title="Toggle group active">' +
+                '<input type="checkbox" data-group-name="' + escHtml(g.name) + '"' + (Number(g.is_active) === 1 ? ' checked' : '') + disAttr + ' onchange="handleToggleRuleGroup(this)">' +
+                '<span class="switch-slider"></span>' +
+              '</label>' +
+            '</div>' +
           '</div>' +
           '<div class="rule-group-body">' + rulesHtml + '</div>' +
         '</div>';
@@ -9241,6 +9283,116 @@ function _hasRuleForLog(log) {
         if (grp) grp.is_active = nextVal ? 0 : 1;
         renderAutomationRules();
         showToast('Failed to update group', 'error');
+      }
+    }
+
+    function openRuleGroupModal(groupName) {
+      if (!CAN_WRITE) return;
+      const modal = document.getElementById('rule-group-modal');
+      const titleEl = document.getElementById('rule-group-modal-title');
+      const nameInput = document.getElementById('rule-group-name');
+      const titleInput = document.getElementById('rule-group-title');
+      const sortInput = document.getElementById('rule-group-sort');
+      const descInput = document.getElementById('rule-group-desc');
+      const activeInput = document.getElementById('rule-group-active');
+      if (!modal) return;
+
+      const grp = groupName ? rulesGroupsCache.find(g => g.name === groupName) : null;
+      if (grp) {
+        titleEl.textContent = 'Edit Rule Group';
+        nameInput.value = grp.name;
+        titleInput.value = grp.title || grp.name;
+        sortInput.value = grp.sort_order !== undefined && grp.sort_order !== null ? grp.sort_order : 10;
+        descInput.value = grp.description || '';
+        activeInput.checked = Number(grp.is_active) === 1;
+      } else {
+        titleEl.textContent = 'New Rule Group';
+        nameInput.value = '';
+        titleInput.value = '';
+        sortInput.value = '10';
+        descInput.value = '';
+        activeInput.checked = true;
+      }
+      modal.classList.add('open');
+      setTimeout(() => titleInput.focus(), 50);
+    }
+
+    function closeRuleGroupModal() {
+      const modal = document.getElementById('rule-group-modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    async function submitRuleGroup(ev) {
+      ev.preventDefault();
+      if (!CAN_WRITE) return;
+      const btn = document.getElementById('rule-group-save-btn');
+      const name = document.getElementById('rule-group-name').value.trim();
+      const title = document.getElementById('rule-group-title').value.trim();
+      const sortOrder = parseInt(document.getElementById('rule-group-sort').value, 10);
+      const description = document.getElementById('rule-group-desc').value.trim();
+      const isActive = document.getElementById('rule-group-active').checked ? 1 : 0;
+
+      if (!title) {
+        showToast('Group title is required', 'error');
+        return;
+      }
+
+      btn.disabled = true;
+      btn.textContent = 'Saving...';
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.save_rule_group', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            group_data: {
+              name: name || undefined,
+              title: title,
+              sort_order: Number.isNaN(sortOrder) ? 10 : sortOrder,
+              is_active: isActive,
+              description: description
+            }
+          })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc || !json.message || !json.message.ok) {
+          throw new Error(extractServerErrorMessage(json) || 'Failed to save rule group');
+        }
+        closeRuleGroupModal();
+        showToast(name ? 'Rule group updated' : 'Rule group created', 'success');
+        await loadAutomationRules();
+      } catch (e) {
+        showToast(e.message || 'Failed to save rule group', 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Save Group';
+      }
+    }
+
+    async function deleteRuleGroup(groupName, groupTitle) {
+      if (!CAN_WRITE || !groupName) return;
+      const grp = rulesGroupsCache.find(g => g.name === groupName);
+      if (grp && Array.isArray(grp.rules) && grp.rules.length > 0) {
+        showToast('Cannot delete "' + (groupTitle || groupName) + '" because it contains ' + grp.rules.length + ' rule(s). Move or delete those rules first.', 'error');
+        return;
+      }
+      if (!confirm('Delete rule group "' + (groupTitle || groupName) + '"?')) return;
+
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.delete_rule_group', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ group_name: groupName })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc || !json.message || !json.message.ok) {
+          throw new Error(extractServerErrorMessage(json) || 'Failed to delete rule group');
+        }
+        showToast('Rule group deleted', 'success');
+        await loadAutomationRules();
+      } catch (e) {
+        showToast(e.message || 'Failed to delete rule group', 'error');
       }
     }
 

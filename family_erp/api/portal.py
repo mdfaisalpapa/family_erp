@@ -2317,6 +2317,76 @@ def toggle_rule_group(group_name, is_active):
 	return _toggle_rule_doc("Family Rule Group", group_name, is_active)
 
 
+@frappe.whitelist(methods=["POST"])
+def save_rule_group(group_data):
+	"""Creates or updates a Family Rule Group from the portal and clears the rules cache."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have permission to modify rule groups."), frappe.PermissionError)
+
+	data = _parse_json_dict(group_data)
+	name = (data.get("name") or "").strip()
+	title = (data.get("title") or "").strip()
+	if not title:
+		frappe.throw(_("Rule Group title is required."))
+
+	sort_order = cint(data.get("sort_order")) if data.get("sort_order") is not None else 10
+	is_active = 1 if cint(data.get("is_active", 1)) else 0
+	description = (data.get("description") or "").strip()
+
+	if name and frappe.db.exists("Family Rule Group", name):
+		doc = frappe.get_doc("Family Rule Group", name)
+		doc.sort_order = sort_order
+		doc.is_active = is_active
+		doc.description = description
+		doc.flags.ignore_permissions = True
+		doc.save()
+		if title != doc.name:
+			if frappe.db.exists("Family Rule Group", title):
+				frappe.throw(_("A Rule Group with this title already exists."))
+			frappe.rename_doc("Family Rule Group", doc.name, title, force=True)
+			doc = frappe.get_doc("Family Rule Group", title)
+	else:
+		if frappe.db.exists("Family Rule Group", title):
+			frappe.throw(_("A Rule Group with this title already exists."))
+		doc = frappe.new_doc("Family Rule Group")
+		doc.title = title
+		doc.sort_order = sort_order
+		doc.is_active = is_active
+		doc.description = description
+		doc.flags.ignore_permissions = True
+		doc.insert()
+
+	clear_rules_cache()
+	frappe.db.commit()
+	return {"ok": True, "group_name": doc.name}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_rule_group(group_name):
+	"""Deletes an empty Family Rule Group from the portal and clears the rules cache."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have permission to delete rule groups."), frappe.PermissionError)
+
+	group_name = (group_name or "").strip()
+	if not group_name or not frappe.db.exists("Family Rule Group", group_name):
+		frappe.throw(_("Rule Group '{0}' does not exist.").format(group_name), frappe.DoesNotExistError)
+
+	count = frappe.db.count("Family Automation Rule", {"rule_group": group_name})
+	if count > 0:
+		frappe.throw(
+			_("Cannot delete group '{0}' because it still contains {1} rule(s). Move or delete those rules first.").format(
+				group_name, count
+			)
+		)
+
+	frappe.delete_doc("Family Rule Group", group_name, ignore_permissions=True)
+	clear_rules_cache()
+	frappe.db.commit()
+	return {"ok": True}
+
+
 @frappe.whitelist()
 def test_automation_rule(rule_name, limit=25):
 	"""
