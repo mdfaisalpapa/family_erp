@@ -3555,8 +3555,13 @@ def update_staged_row_fields(
 	target_row = next((r for r in (log_doc.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
 		frappe.throw(_("Staged row '{0}' not found.").format(row_name))
-	if (target_row.stage_status or "Pending") != "Pending":
-		frappe.throw(_("Only Pending staged rows can be edited."))
+	row_status = (target_row.stage_status or "Pending").strip()
+	if row_status in ("Duplicate", "Imported"):
+		frappe.throw(_("Duplicate or Imported staged rows cannot be edited."))
+	if row_status == "Skipped":
+		target_row.stage_status = "Pending"
+		if (target_row.notes or "").strip() == "Marked as already imported":
+			target_row.notes = ""
 
 	prev_type = (target_row.tx_type or "Expense").strip()
 	old_acct = (target_row.suggested_account or "").strip()
