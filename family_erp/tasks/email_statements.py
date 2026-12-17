@@ -171,6 +171,7 @@ def parse_statement_log(log_name):
             log_doc.detected_accounts = ", ".join(parse_meta.get("detected_suffixes") or [])
         log_doc.set("staged_rows", [])
         seen_counts = {}
+        prior_debits = []
         for idx, item in enumerate(raw_rows, start=1):
             row_target = item.get("target_account") or log_doc.target_account
             base_rh = _compute_row_hash(row_target, item, occurrence=1)
@@ -217,11 +218,44 @@ def parse_statement_log(log_name):
             fam_company = ""
             fam_tx_type = ""
             fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
+            norm_narr = _normalize_refund_narration(item.get("narration"))
+            cur_date = getdate(item.get("tx_date"))
+            cur_amt = abs(flt(item.get("amount")))
+            is_credit_side = (orig_tx_type == "Income") or (flt(item.get("amount")) < 0)
+            if not fam_map and is_credit_side and norm_narr and not _is_non_refund_credit(item.get("narration"), orig_tx_type, item.get("amount")):
+                candidates = [
+                    d for d in prior_debits
+                    if d["norm_narr"] == norm_narr and d["tx_date"] <= cur_date
+                ]
+                if candidates:
+                    candidates.sort(key=lambda d: (1 if abs(d["amount"] - cur_amt) < 0.01 else 0, d["tx_date"], d["idx"]))
+                    best = candidates[-1]
+                    if best.get("fam_map"):
+                        fam_map = best["fam_map"]
+                        fam_company = best["fam_company"]
+                        tx_type = "Family"
+                        fam_tx_type = "Refund on Behalf"
+                        suggested = best["suggested"]
+                    elif best.get("suggested") and best.get("was_expense"):
+                        suggested = best["suggested"]
+                        tx_type = "Income"
             if fam_map:
                 orig_dir = tx_type
                 tx_type = "Family"
                 fam_company = fam_map.family_company
-                fam_tx_type = "Settlement Received" if orig_dir == "Income" else "Expense Paid on Behalf"
+                if not fam_tx_type:
+                    fam_tx_type = "Settlement Received" if orig_dir == "Income" else ("Refund on Behalf" if float(item.get("amount") or 0) < 0 else "Expense Paid on Behalf")
+            if not is_credit_side and norm_narr and suggested:
+                prior_debits.append({
+                    "idx": idx,
+                    "norm_narr": norm_narr,
+                    "tx_date": cur_date,
+                    "amount": cur_amt,
+                    "suggested": suggested,
+                    "fam_map": fam_map,
+                    "fam_company": fam_company,
+                    "was_expense": (orig_tx_type == "Expense" and not fam_map),
+                })
             log_doc.append("staged_rows", {
                 "line_no": idx,
                 "tx_date": item["tx_date"],
@@ -258,8 +292,9 @@ def import_staged_rows(log_name):
     log_doc = frappe.get_doc("Email Statement Log", log_name)
     imported = 0
     errors = 0
+    error_messages = []
     for idx, row in enumerate(log_doc.staged_rows, start=1):
-        if row.stage_status != "Pending":
+        if row.stage_status not in ("Pending", "Error"):
             continue
         sp_name = f"import_staged_row_{idx}"
         try:
@@ -276,8 +311,13 @@ def import_staged_rows(log_name):
                 continue
             row.stage_status = "Imported"
             row.imported_reference = f"{ref_doctype}: {ref_name}"
+            row.notes = ""
             row.db_set(
-                {"stage_status": row.stage_status, "imported_reference": row.imported_reference},
+                {
+                    "stage_status": row.stage_status,
+                    "imported_reference": row.imported_reference,
+                    "notes": row.notes,
+                },
                 update_modified=False,
             )
             imported += 1
@@ -287,6 +327,9 @@ def import_staged_rows(log_name):
             row.notes = str(exc)[:500]
             row.db_set({"stage_status": row.stage_status, "notes": row.notes}, update_modified=False)
             errors += 1
+            clean_err = " ".join(_strip_html(str(exc)).split())[:200]
+            if clean_err and clean_err not in error_messages and len(error_messages) < 5:
+                error_messages.append(clean_err)
             frappe.log_error(
                 title=f"Statement row import failed: {log_name} row {idx}",
                 message=f"{exc}\n{frappe.get_traceback()}",
@@ -307,7 +350,12 @@ def import_staged_rows(log_name):
     elif has_error:
         log_doc.status = "Failed"
     log_doc.save(ignore_permissions=True)
-    return {"imported": imported, "skipped": total_skipped, "errors": errors}
+    return {
+        "imported": imported,
+        "skipped": total_skipped,
+        "errors": errors,
+        "error_messages": error_messages,
+    }
 
 
 def _strip_html(html_text):
@@ -348,6 +396,53 @@ def _extract_forwarded_senders(body):
             if addr not in candidates:
                 candidates.append(addr)
     return candidates
+
+
+def _extract_forwarded_date(body):
+    """Extract original received/sent datetime from forwarded email headers as 'YYYY-MM-DD HH:MM:SS' or None."""
+    if not body:
+        return None
+    from datetime import datetime
+    from email.utils import parsedate_to_datetime
+
+    plain = _strip_html(body).replace("\u202f", " ").replace("\u00a0", " ").replace("\r", "")
+    formats = (
+        "%a, %d %b %Y %H:%M",
+        "%a, %d %b %Y %H:%M:%S",
+        "%a, %d %b %Y %I:%M %p",
+        "%a, %d %b %Y %I:%M:%S %p",
+        "%a, %b %d, %Y %I:%M %p",
+        "%a, %b %d, %Y %I:%M:%S %p",
+        "%a, %b %d, %Y, %I:%M %p",
+        "%a, %b %d, %Y %H:%M",
+        "%d %b %Y %H:%M",
+        "%d %b %Y %I:%M %p",
+        "%A, %B %d, %Y %I:%M %p",
+        "%A, %B %d, %Y %H:%M",
+        "%A, %d %B %Y %I:%M %p",
+        "%A, %d %B %Y %H:%M",
+        "%B %d, %Y %I:%M %p",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    )
+    for m in re.finditer(r"(?im)^\s*(?:>+\s*)?(?:date|sent)\s*:\s*(.+)$", plain):
+        raw = m.group(1).strip()
+        if not raw:
+            continue
+        cleaned = re.sub(r"\bSept\b", "Sep", raw, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+at\s+", " ", cleaned, flags=re.IGNORECASE)
+        try:
+            dt = parsedate_to_datetime(cleaned)
+            if dt is not None:
+                return dt.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            pass
+        for fmt in formats:
+            try:
+                return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+    return None
 
 
 def _normalize_subject(subject):
@@ -431,6 +526,23 @@ def _save_private_attachment(filename, content):
         "content": content,
         "is_private": 1
     }).save(ignore_permissions=True)
+
+
+def _normalize_refund_narration(text):
+    import re
+    s = str(text or "").strip().upper()
+    s = re.sub(r"^(?:PTM\*|UPI/|IMPS/|NEFT-|RTGS-|POS\s+)", "", s)
+    s = re.sub(r"\s+(?:GURGAON|BENGALURU|BANGALORE|CHENNAI|MUMBAI|DELHI|HYDERABAD|PUNE)\s+IN$", "", s)
+    s = re.sub(r"\s+IN$", "", s)
+    s = re.sub(r"[^A-Z0-9]+", " ", s).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _is_non_refund_credit(narration, tx_type, amount):
+    upper = str(narration or "").strip().upper()
+    if any(k in upper for k in ("PAYMENT RECEIVED", "CASHBACK", "CARD CASHBACK", "AUTO DEBIT", "INTEREST")):
+        return True
+    return tx_type == "Income" or flt(amount) < 0
 
 
 def _compute_row_hash(account, item, occurrence=1):
@@ -1297,7 +1409,7 @@ def _create_ledger_entry_for_row(log_doc, row):
         if not fam_company:
             fam_company = fam_map.family_company
         if not fam_tx_type:
-            fam_tx_type = "Settlement Received" if tx_type == "Income" else "Expense Paid on Behalf"
+            fam_tx_type = "Settlement Received" if tx_type == "Income" else ("Refund on Behalf" if float(getattr(row, "amount", 0) or 0) < 0 else "Expense Paid on Behalf")
         tx_type = "Family"
 
     if tx_type == "Family" and fam_company:
@@ -1413,12 +1525,13 @@ def _fetch_unread_statement_messages(email_account=None):
             except Exception:
                 frappe.log_error(frappe.get_traceback(), f"Failed reading attachment {f['name']}")
 
+        body = c.get("text_content") or c.get("content") or ""
         messages.append({
             "message_id": mid,
-            "received_on": c.get("communication_date") or c.get("creation"),
+            "received_on": _extract_forwarded_date(body) or c.get("communication_date") or c.get("creation"),
             "from_address": (c.get("sender") or "").strip(),
             "subject": (c.get("subject") or "").strip(),
-            "body": c.get("text_content") or c.get("content") or "",
+            "body": body,
             "attachments": attachments,
         })
     return messages

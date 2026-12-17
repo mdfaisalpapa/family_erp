@@ -3162,18 +3162,29 @@ def delete_statement_rule(rule_name=None):
 
 
 @frappe.whitelist()
-def get_statement_logs(limit=25):
+def get_statement_logs(limit=100, offset=0):
 	company, can_write = _resolve_portal_company()
-	lim = max(1, min(int(limit or 25), 100))
+	lim = max(1, min(int(limit or 100), 200))
+	off = max(0, int(offset or 0))
+	total_count = frappe.db.count("Email Statement Log", filters={"company": company})
 	log_names = frappe.get_all(
 		"Email Statement Log",
 		filters={"company": company},
 		pluck="name",
 		order_by="received_on desc, creation desc",
+		limit_start=off,
 		limit_page_length=lim,
 	)
 	logs = [_serialize_statement_log(frappe.get_doc("Email Statement Log", n)) for n in log_names]
-	return {"company": company, "can_write": can_write, "logs": logs}
+	return {
+		"company": company,
+		"can_write": can_write,
+		"logs": logs,
+		"total_count": total_count,
+		"offset": off,
+		"limit": lim,
+		"has_more": (off + len(logs)) < total_count,
+	}
 
 
 @frappe.whitelist()
@@ -3196,6 +3207,85 @@ def parse_statement_log_portal(log_name):
 
 
 @frappe.whitelist()
+def create_automation_rule_from_row(
+	title=None,
+	trigger_type="description_contains",
+	negated=0,
+	match_pattern="",
+	tx_type="Expense",
+	action_type="set_destination_account",
+	action_value="",
+	account_filter="",
+	log_name="",
+	reparse=0,
+):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	pattern = (match_pattern or "").strip()
+	if not pattern:
+		frappe.throw(_("Match pattern is required."))
+
+	act_type = (action_type or "").strip() or "set_destination_account"
+	act_val = "" if act_type == "skip_transaction" else (action_value or "").strip()
+	if act_type != "skip_transaction" and not act_val:
+		frappe.throw(_("Action account is required."))
+
+	grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value(
+		"Family Rule Group", {}, "name"
+	)
+	if not grp:
+		grp_doc = frappe.new_doc("Family Rule Group")
+		grp_doc.title = "Portal Rules"
+		grp_doc.is_active = 1
+		grp_doc.flags.ignore_permissions = True
+		grp_doc.insert()
+		grp = grp_doc.name
+
+	rule = frappe.new_doc("Family Automation Rule")
+	rule.title = (title or "").strip() or pattern[:50] or "Statement Rule"
+	rule.rule_group = grp
+	rule.is_active = 1
+	rule.match_all = 1
+
+	t_type = (tx_type or "").strip()
+	if t_type:
+		rule.append("triggers", {"trigger_type": "transaction_type", "trigger_value": t_type})
+
+	rule.append(
+		"triggers",
+		{
+			"trigger_type": (trigger_type or "").strip() or "description_contains",
+			"trigger_value": pattern,
+			"negated": 1 if cint(negated) else 0,
+		},
+	)
+
+	acct_filter = (account_filter or "").strip()
+	if acct_filter:
+		acct_trigger = "destination_account_is" if t_type == "Income" else "source_account_is"
+		rule.append("triggers", {"trigger_type": acct_trigger, "trigger_value": acct_filter})
+
+	rule.append("actions", {"action_type": act_type, "action_value": act_val})
+	rule.insert(ignore_permissions=True)
+	frappe.db.commit()
+
+	reparsed = False
+	if cint(reparse) and log_name:
+		if frappe.db.exists("Email Statement Log", log_name):
+			log_company = frappe.db.get_value("Email Statement Log", log_name, "company")
+			if log_company == company:
+				from family_erp.tasks.email_statements import parse_statement_log
+
+				parse_statement_log(log_name)
+				frappe.db.commit()
+				reparsed = True
+
+	return {"ok": True, "rule_name": rule.name, "reparsed": bool(reparsed)}
+
+
+@frappe.whitelist()
 def import_statement_log_portal(log_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3208,10 +3298,17 @@ def import_statement_log_portal(log_name):
 
 	from family_erp.tasks.email_statements import import_staged_rows
 
-	import_staged_rows(log_name)
+	result = import_staged_rows(log_name)
 	frappe.db.commit()
 	doc = frappe.get_doc("Email Statement Log", log_name)
-	return {"ok": True, "log": _serialize_statement_log(doc)}
+	return {
+		"ok": True,
+		"imported": result.get("imported", 0),
+		"skipped": result.get("skipped", 0),
+		"errors": result.get("errors", 0),
+		"error_messages": result.get("error_messages", []),
+		"log": _serialize_statement_log(doc),
+	}
 
 
 @frappe.whitelist()
@@ -3482,6 +3579,7 @@ def update_staged_row_fields(
 			"Expense Paid on Behalf",
 			"Settlement Received",
 			"Advance Given",
+			"Refund on Behalf",
 		):
 			target_row.family_tx_type = str(family_tx_type).strip()
 		elif new_acct != old_acct or not getattr(target_row, "family_tx_type", None):
@@ -3489,7 +3587,8 @@ def update_staged_row_fields(
 	elif new_acct and new_acct != old_acct and acc_doc:
 		root = (acc_doc.root_type or "").strip()
 		if root == "Expense":
-			target_row.tx_type = "Expense"
+			if prev_type != "Income":
+				target_row.tx_type = "Expense"
 		elif root == "Income":
 			target_row.tx_type = "Income"
 		else:
@@ -3515,6 +3614,7 @@ def update_staged_row_fields(
 				"Expense Paid on Behalf",
 				"Settlement Received",
 				"Advance Given",
+				"Refund on Behalf",
 			):
 				target_row.family_tx_type = str(family_tx_type).strip()
 			elif not getattr(target_row, "family_tx_type", None):

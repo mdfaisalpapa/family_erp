@@ -34,14 +34,16 @@ class FamilyTransaction(Document):
 		if self.counterparty_account:
 			return
 
-		if self.transaction_type == "Expense Paid on Behalf":
+		if self.transaction_type in ("Expense Paid on Behalf", "Refund on Behalf"):
 			if mapping.default_expense_account:
 				self.counterparty_account = mapping.default_expense_account
+			elif self.transaction_type == "Refund on Behalf" and mapping.default_settlement_account:
+				self.counterparty_account = mapping.default_settlement_account
 			else:
 				frappe.throw(
 					_(
-						"Counterparty Account is required for 'Expense Paid on Behalf' or configure Default Expense Account in Family Accounting Settings for '{0}'."
-					).format(self.family_company)
+						"Counterparty Account is required for '{0}' or configure Default Expense Account in Family Accounting Settings for '{1}'."
+					).format(self.transaction_type, self.family_company)
 				)
 		elif self.transaction_type in ("Settlement Received", "Advance Given"):
 			if mapping.default_settlement_account:
@@ -105,7 +107,7 @@ class FamilyTransaction(Document):
 					"credit_in_account_currency": amount,
 				},
 			)
-		elif self.transaction_type == "Settlement Received":
+		elif self.transaction_type in ("Settlement Received", "Refund on Behalf"):
 			# Debit Funding Account, Credit Primary Clearing Account
 			primary_je.append(
 				"accounts",
@@ -153,7 +155,7 @@ class FamilyTransaction(Document):
 					"credit_in_account_currency": amount,
 				},
 			)
-		elif self.transaction_type == "Settlement Received":
+		elif self.transaction_type in ("Settlement Received", "Refund on Behalf"):
 			# Debit Counterparty Clearing Account, Credit Counterparty Account
 			family_je.append(
 				"accounts",

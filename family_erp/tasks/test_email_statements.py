@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 from family_erp.api.portal import _validate_imap_hostname
 from family_erp.tasks.email_statements import (
+    _extract_forwarded_date,
     _extract_forwarded_senders,
     _extract_pdf_rows,
     _match_rule,
@@ -71,6 +72,22 @@ class TestEmailStatements(unittest.TestCase):
         rule = _match_rule(self.rules, msg)
         self.assertIsNotNone(rule)
         self.assertEqual(rule["name"], "ICICI-SB")
+
+    def test_extract_forwarded_date_formats(self):
+        cases = [
+            ("Date: Mon, 15 Jun 2026 at 10:23", "2026-06-15 10:23:00"),
+            ("Date: Wed, 16 Sept 2026 at 11:54", "2026-09-16 11:54:00"),
+            ("Date: Mon, Jun 15, 2026 at 10:23\u202fAM", "2026-06-15 10:23:00"),
+            ("Date: Tue, Oct 15, 2026, 9:12 AM", "2026-10-15 09:12:00"),
+            ("Date: Mon, 15 Jun 2026 10:23:45 +0530", "2026-06-15 10:23:45"),
+            ("Sent: Monday, June 15, 2026 10:23 AM", "2026-06-15 10:23:00"),
+            ("<div><b>Date:</b> Sat, 8 Aug 2026 at 18:36<br></div>", "2026-08-08 18:36:00"),
+            ("No date header here", None),
+            ("", None),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(_extract_forwarded_date(body), expected)
 
     def test_finding_10_pick_matching_attachment_prefers_statement_ext(self):
         attachments = [
@@ -291,9 +308,40 @@ class TestEmailStatements(unittest.TestCase):
 
         self.assertEqual(res["imported"], 1)
         self.assertEqual(res["errors"], 1)
+        self.assertEqual(res["error_messages"], ["bad account"])
         self.assertEqual(row1.stage_status, "Imported")
         self.assertEqual(row2.stage_status, "Error")
         self.assertIn("bad account", row2.notes)
         self.assertEqual(log_doc.status, "Partial")
         mock_db.rollback.assert_called_once()
         mock_log.assert_called_once()
+
+    def test_import_staged_rows_retries_error_rows_and_strips_html(self):
+        from unittest.mock import MagicMock, patch
+        from family_erp.tasks.email_statements import import_staged_rows
+
+        row1 = MagicMock(stage_status="Error", notes="old error", imported_reference="")
+        row2 = MagicMock(stage_status="Pending", notes="", imported_reference="")
+        log_doc = MagicMock()
+        log_doc.staged_rows = [row1, row2]
+        log_doc.rows_skipped = 0
+
+        def fake_create(doc, row):
+            if row is row1:
+                return ("Journal Entry", "ACC-JV-002")
+            raise ValueError("Period closed</br >Contact admin")
+
+        mock_db = MagicMock()
+        with patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=log_doc), \
+             patch("family_erp.tasks.email_statements._create_ledger_entry_for_row", side_effect=fake_create), \
+             patch("family_erp.tasks.email_statements.frappe.db", mock_db), \
+             patch("family_erp.tasks.email_statements.frappe.log_error"):
+            res = import_staged_rows("LOG-002")
+
+        self.assertEqual(res["imported"], 1)
+        self.assertEqual(res["errors"], 1)
+        self.assertEqual(res["error_messages"], ["Period closed Contact admin"])
+        self.assertEqual(row1.stage_status, "Imported")
+        self.assertEqual(row1.notes, "")
+        self.assertEqual(row2.stage_status, "Error")
+        self.assertEqual(log_doc.status, "Partial")
