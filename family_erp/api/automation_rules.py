@@ -147,13 +147,10 @@ def create_automation_rule_from_tx(
 	rule_group=None,
 	allow_conflicts=0,
 ):
-	from family_erp.api.portal import _load_all_serialized_rules
+	from family_erp.api.portal import save_automation_rule
 	from family_erp.api.portal_common import resolve_portal_company
-	from family_erp.utils.rules_engine import (
-		clear_rules_cache,
-		find_rule_conflicts,
-		serialize_rule_doc,
-	)
+	from family_erp.utils.rules_engine import serialize_rule_doc
+
 	company, can_write = resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -181,45 +178,30 @@ def create_automation_rule_from_tx(
 	if match_account:
 		cand_triggers.append({"trigger_type": "source_account_is", "trigger_value": match_account, "negated": 0})
 	cand_actions = [{"action_type": "add_tag", "action_value": t} for t in tag_list]
+	rule_title = (title or "").strip() or f"Rule: {match_text or match_account}"
 
-	if not cint(allow_conflicts):
-		candidate = {
-			"title": (title or "").strip() or f"Rule: {match_text or match_account}",
+	saved = save_automation_rule(
+		{
+			"title": rule_title,
 			"rule_group": grp,
+			"is_active": 1,
 			"match_all": 1,
 			"triggers": cand_triggers,
 			"actions": cand_actions,
-		}
-		conflicts = find_rule_conflicts(candidate, _load_all_serialized_rules())
-		if conflicts:
-			return {
-				"ok": False,
-				"needs_confirmation": True,
-				"conflicts": conflicts,
-				"message": _("Found {0} potential duplicate or conflicting rule(s).").format(len(conflicts)),
-			}
+		},
+		allow_conflicts=allow_conflicts,
+	)
+	if not saved.get("ok"):
+		return saved
 
-	rule = frappe.new_doc("Family Automation Rule")
-	rule.title = (title or "").strip() or f"Rule: {match_text or match_account}"
-	rule.rule_group = grp
-	rule.is_active = 1
-	rule.match_all = 1
-
-	for tr in cand_triggers:
-		rule.append("triggers", tr)
-	for act in cand_actions:
-		rule.append("actions", act)
-
-	rule.flags.ignore_permissions = True
-	rule.insert()
-	clear_rules_cache()
-
+	rule_name = saved["rule_name"]
 	backfill_queued = False
 	if cint(apply_existing):
+		rule_doc = frappe.get_doc("Family Automation Rule", rule_name)
 		frappe.enqueue(
 			"family_erp.api.automation_rules._apply_serialized_rule_to_existing_jes",
 			company=company,
-			serialized_rule=serialize_rule_doc(rule),
+			serialized_rule=serialize_rule_doc(rule_doc),
 			tag_list=tag_list,
 			queue="long",
 			timeout=600,
@@ -228,6 +210,8 @@ def create_automation_rule_from_tx(
 
 	return {
 		"ok": True,
-		"rule_name": rule.name,
+		"rule_name": rule_name,
 		"backfill_queued": backfill_queued,
 	}
+
+
