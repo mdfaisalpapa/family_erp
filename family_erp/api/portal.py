@@ -3453,33 +3453,34 @@ def create_automation_rule_from_row(
 		grp_doc.insert()
 		grp = grp_doc.name
 
-	rule = frappe.new_doc("Family Automation Rule")
-	rule.title = (title or "").strip() or pattern[:50] or "Statement Rule"
-	rule.rule_group = grp
-	rule.is_active = 1
-	rule.match_all = 1
-
+	triggers = []
 	t_type = (tx_type or "").strip()
 	if t_type:
-		rule.append("triggers", {"trigger_type": "transaction_type", "trigger_value": t_type})
-
-	rule.append(
-		"triggers",
+		triggers.append({"trigger_type": "transaction_type", "trigger_value": t_type, "invert": 0})
+	triggers.append(
 		{
 			"trigger_type": (trigger_type or "").strip() or "description_contains",
 			"trigger_value": pattern,
-			"negated": 1 if cint(negated) else 0,
-		},
+			"invert": 1 if cint(negated) else 0,
+		}
 	)
-
 	acct_filter = (account_filter or "").strip()
 	if acct_filter:
 		acct_trigger = "destination_account_is" if t_type == "Income" else "source_account_is"
-		rule.append("triggers", {"trigger_type": acct_trigger, "trigger_value": acct_filter})
+		triggers.append({"trigger_type": acct_trigger, "trigger_value": acct_filter, "invert": 0})
 
-	rule.append("actions", {"action_type": act_type, "action_value": act_val})
-	rule.insert(ignore_permissions=True)
-	frappe.db.commit()
+	res = save_automation_rule(
+		name=None,
+		rule_group=grp,
+		title=(title or "").strip() or pattern[:50] or "Statement Rule",
+		sort_order=10,
+		match_all=1,
+		is_active=1,
+		stop_processing=0,
+		triggers=triggers,
+		actions=[{"action_type": act_type, "action_value": act_val}],
+		allow_conflicts=1,
+	)
 
 	reparsed = False
 	if cint(reparse) and log_name:
@@ -3492,7 +3493,7 @@ def create_automation_rule_from_row(
 				frappe.db.commit()
 				reparsed = True
 
-	return {"ok": True, "rule_name": rule.name, "reparsed": bool(reparsed)}
+	return {"ok": True, "rule_name": res.get("name"), "reparsed": bool(reparsed)}
 
 
 @frappe.whitelist()

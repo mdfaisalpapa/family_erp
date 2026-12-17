@@ -3719,6 +3719,12 @@
           </div>
           <div id="rule-editor-actions"></div>
         </div>
+        <div id="rule-editor-reparse-wrap" style="display:none;margin-top:0.5rem;">
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" id="rule-editor-reparse" checked>
+            <span>Re-parse this statement log after saving</span>
+          </label>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
           <button type="button" class="btn btn-outline" onclick="closeRuleEditorModal()">Cancel</button>
           <button type="submit" id="rule-editor-save-btn" class="btn btn-primary">Save Rule</button>
@@ -4787,119 +4793,22 @@
       const log = stmtLogsCache[logIdx];
       const row = log && log.staged_rows && log.staged_rows[rowIdx];
       if (!log || !row) return;
-      let modal = document.getElementById('stmt-quick-rule-modal');
-      if (!modal) {
-        modal = document.createElement('div');
-        modal.id = 'stmt-quick-rule-modal';
-        modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);display:none;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
-        modal.innerHTML = `
-          <div style="background:var(--bg-card,#fff);color:var(--text-primary,#111);border-radius:10px;padding:1.1rem;max-width:480px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,0.25);">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
-              <strong style="font-size:0.95rem;">Create Automation Rule</strong>
-              <button type="button" class="btn btn-outline" style="padding:0.15rem 0.45rem;font-size:0.75rem;" onclick="document.getElementById('stmt-quick-rule-modal').style.display='none'">✕</button>
-            </div>
-            <form id="stmt-quick-rule-form" onsubmit="submitQuickRuleFromRow(event)" style="display:grid;gap:0.6rem;">
-              <input type="hidden" id="qr-log-name">
-              <div>
-                <div style="font-size:0.74rem;font-weight:600;color:var(--text-muted);margin-bottom:0.25rem;">Narration</div>
-                <div style="display:grid;grid-template-columns:145px 1fr;gap:0.5rem;">
-                  <select id="qr-trigger-type" class="form-control">
-                    <option value="description_contains">Contains</option>
-                    <option value="description_is">Is (Exact)</option>
-                    <option value="description_starts">Starts With</option>
-                    <option value="description_ends">Ends With</option>
-                  </select>
-                  <input type="text" id="qr-pattern" class="form-control" placeholder="Narration pattern *" required>
-                </div>
-              </div>
-              <label style="font-size:0.78rem;display:flex;align-items:center;gap:0.4rem;">
-                <input type="checkbox" id="qr-negated"> Negate match (does NOT match)
-              </label>
-              <div>
-                <div style="font-size:0.74rem;font-weight:600;color:var(--text-muted);margin-bottom:0.25rem;">Rule Title <span style="font-weight:400;">(optional — defaults from pattern)</span></div>
-                <input type="text" id="qr-title" class="form-control" placeholder="e.g. Union Bank Self Transfer">
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
-                <select id="qr-tx-type" class="form-control" onchange="const a=document.getElementById('qr-action-type');if(a.value!=='skip_transaction'){a.value=this.value==='Income'?'set_source_account':(this.value==='Transfer'?'convert_transfer':'set_destination_account');}document.getElementById('qr-account').disabled=(a.value==='skip_transaction')">
-                  <option value="Expense">Expense</option>
-                  <option value="Income">Income</option>
-                  <option value="Transfer">Transfer</option>
-                </select>
-                <select id="qr-action-type" class="form-control" onchange="document.getElementById('qr-account').disabled=(this.value==='skip_transaction')">
-                  <option value="set_destination_account">Set Expense Account</option>
-                  <option value="set_source_account">Set Income Account</option>
-                  <option value="convert_transfer">Convert to Transfer</option>
-                  <option value="skip_transaction">Skip Transaction</option>
-                </select>
-              </div>
-              <select id="qr-account" class="form-control"></select>
-              <label style="font-size:0.78rem;display:flex;align-items:center;gap:0.4rem;">
-                <input type="checkbox" id="qr-scope-acct"> Restrict to account: <span id="qr-scope-acct-label" style="font-weight:600;"></span>
-              </label>
-              <label style="font-size:0.78rem;display:flex;align-items:center;gap:0.4rem;">
-                <input type="checkbox" id="qr-reparse" checked> Re-parse this statement log after saving
-              </label>
-              <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.25rem;">
-                <button type="button" class="btn btn-outline" onclick="document.getElementById('stmt-quick-rule-modal').style.display='none'">Cancel</button>
-                <button type="submit" class="btn btn-primary" id="qr-submit-btn">Save Rule</button>
-              </div>
-            </form>
-          </div>`;
-        document.body.appendChild(modal);
-      }
-      const acctSel = document.getElementById('qr-account');
-      if (acctSel) acctSel.innerHTML = _buildStmtAccountOptionsHtml(row.suggested_account || '');
-      document.getElementById('qr-log-name').value = log.name;
       const rawNarr = (row.narration || '').trim();
       const cleaned = rawNarr.replace(/^\d{2}-\d{2}-\d{2}\s+/, '').replace(/\s+-\s+[\d.,\s]+$/, '').trim();
-      document.getElementById('qr-title').value = '';
-      const trigSel = document.getElementById('qr-trigger-type');
-      if (trigSel) trigSel.value = 'description_contains';
-      const negChk = document.getElementById('qr-negated');
-      if (negChk) negChk.checked = false;
-      document.getElementById('qr-pattern').value = cleaned.slice(0, 80) || rawNarr;
+      const pattern = cleaned.slice(0, 80) || rawNarr;
       const tType = row.tx_type || 'Expense';
-      document.getElementById('qr-tx-type').value = tType;
-      const actSel = document.getElementById('qr-action-type');
-      actSel.value = tType === 'Income' ? 'set_source_account' : (tType === 'Transfer' ? 'convert_transfer' : 'set_destination_account');
-      acctSel.disabled = false;
-      if (row.suggested_account) acctSel.value = row.suggested_account;
-      document.getElementById('qr-scope-acct').checked = false;
-      document.getElementById('qr-scope-acct-label').textContent = row.target_account || '';
-      document.getElementById('qr-reparse').checked = (row.stage_status === 'Pending');
-      modal.style.display = 'flex';
-    }
-
-    async function submitQuickRuleFromRow(ev) {
-      ev.preventDefault();
-      const btn = document.getElementById('qr-submit-btn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
-      try {
-        const actionType = document.getElementById('qr-action-type').value;
-        const scopeChecked = document.getElementById('qr-scope-acct').checked;
-        const scopeAcct = document.getElementById('qr-scope-acct-label').textContent || '';
-        const patternVal = document.getElementById('qr-pattern').value.trim();
-        const titleVal = document.getElementById('qr-title').value.trim() || patternVal.slice(0, 50) || 'Statement Rule';
-        await _stmtPost('create_automation_rule_from_row', {
-          title: titleVal,
-          trigger_type: document.getElementById('qr-trigger-type').value,
-          negated: document.getElementById('qr-negated').checked ? 1 : 0,
-          match_pattern: document.getElementById('qr-pattern').value,
-          tx_type: document.getElementById('qr-tx-type').value,
-          action_type: actionType,
-          action_value: actionType === 'skip_transaction' ? '' : document.getElementById('qr-account').value,
-          account_filter: scopeChecked ? scopeAcct : '',
-          log_name: document.getElementById('qr-log-name').value,
-          reparse: document.getElementById('qr-reparse').checked ? 1 : 0,
-        });
-        document.getElementById('stmt-quick-rule-modal').style.display = 'none';
-        showToast('Automation rule created', 'success');
-        await loadStatementData();
-      } catch (e) {
-        showToast(e.message || 'Failed to create rule', 'error');
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Save Rule'; }
-      }
+      const actionType = tType === 'Income' ? 'set_source_account' : (tType === 'Transfer' ? 'convert_transfer' : 'set_destination_account');
+      const triggers = [];
+      if (tType) triggers.push({ trigger_type: 'transaction_type', trigger_value: tType, invert: 0 });
+      triggers.push({ trigger_type: 'description_contains', trigger_value: pattern, invert: 0 });
+      openRuleEditorModal(null, {
+        modalTitle: 'New Automation Rule',
+        title: pattern.slice(0, 50) || 'Statement Rule',
+        triggers,
+        actions: [{ action_type: actionType, action_value: row.suggested_account || '' }],
+        reparseLogName: log.name,
+        reparseChecked: (row.stage_status === 'Pending'),
+      });
     }
 
     function filterStatementLogRows(idx) {
@@ -9452,9 +9361,12 @@ function _hasRuleForLog(log) {
       }
     }
 
-    function openRuleEditorModal(ruleName) {
+    async function openRuleEditorModal(ruleName, prefill) {
       const modal = document.getElementById('rule-editor-modal');
       if (!modal) return;
+      if (!rulesGroupsCache.length) {
+        await loadAutomationRules();
+      }
       _populateRuleAccountsDatalist();
 
       const groupSel = document.getElementById('rule-editor-group');
@@ -9466,11 +9378,13 @@ function _hasRuleForLog(log) {
 
       const banner = document.getElementById('rule-editor-conflict-banner');
       if (banner) { banner.style.display = 'none'; banner.innerHTML = ''; }
+      const reparseWrap = document.getElementById('rule-editor-reparse-wrap');
+      const reparseChk = document.getElementById('rule-editor-reparse');
 
       const found = ruleName ? _findRuleInCache(ruleName) : null;
       if (found) {
         const r = found.rule;
-        ruleEditorState = { mode: 'edit', name: r.name };
+        ruleEditorState = { mode: 'edit', name: r.name, reparseLogName: null };
         document.getElementById('rule-editor-modal-title').textContent = 'Edit Automation Rule';
         document.getElementById('rule-editor-title').value = r.title || '';
         if (groupSel) groupSel.value = found.group.name || '';
@@ -9486,20 +9400,54 @@ function _hasRuleForLog(log) {
         const actBox = document.getElementById('rule-editor-actions');
         actBox.innerHTML = '';
         (r.actions && r.actions.length ? r.actions : [{ action_type: 'add_tag', action_value: '' }]).forEach(a => addRuleActionRow(a));
+        if (reparseWrap) reparseWrap.style.display = 'none';
       } else {
-        ruleEditorState = { mode: 'create', name: null };
-        document.getElementById('rule-editor-modal-title').textContent = 'New Automation Rule';
-        document.getElementById('rule-editor-title').value = '';
-        if (groupSel && rulesGroupsCache.length) groupSel.value = rulesGroupsCache[0].name;
-        document.getElementById('rule-editor-sort').value = 10;
-        document.getElementById('rule-editor-match-all').value = '1';
+        ruleEditorState = { mode: 'create', name: null, reparseLogName: (prefill && prefill.reparseLogName) || null };
+        document.getElementById('rule-editor-modal-title').textContent = (prefill && prefill.modalTitle) || 'New Automation Rule';
+        document.getElementById('rule-editor-title').value = (prefill && prefill.title) || '';
+        if (groupSel && rulesGroupsCache.length) {
+          let chosenGroup = '';
+          if (prefill && prefill.rule_group && rulesGroupsCache.some(g => g.name === prefill.rule_group)) {
+            chosenGroup = prefill.rule_group;
+          } else if (prefill && prefill.actions && prefill.actions.length) {
+            const primaryAct = prefill.actions[0].action_type || '';
+            const pattern = primaryAct === 'skip_transaction'
+              ? /skip|dedup/i
+              : (primaryAct === 'convert_transfer'
+                ? /transfer/i
+                : ((primaryAct === 'set_destination_account' || primaryAct === 'set_source_account') ? /categor|account/i : null));
+            const matched = pattern && rulesGroupsCache.find(g => pattern.test(g.title || g.name || ''));
+            chosenGroup = matched ? matched.name : rulesGroupsCache[0].name;
+          } else {
+            chosenGroup = rulesGroupsCache[0].name;
+          }
+          groupSel.value = chosenGroup;
+        }
+        document.getElementById('rule-editor-sort').value = (prefill && prefill.sort_order != null) ? prefill.sort_order : 10;
+        document.getElementById('rule-editor-match-all').value = (prefill && prefill.match_all != null) ? String(prefill.match_all) : '1';
         document.getElementById('rule-editor-active').checked = true;
-        document.getElementById('rule-editor-stop').checked = false;
+        document.getElementById('rule-editor-stop').checked = Boolean(prefill && prefill.stop_processing);
 
         document.getElementById('rule-editor-triggers').innerHTML = '';
-        addRuleTriggerRow({ trigger_type: 'description_contains', trigger_value: '', invert: 0 });
+        const preTriggers = (prefill && prefill.triggers && prefill.triggers.length)
+          ? prefill.triggers
+          : [{ trigger_type: 'description_contains', trigger_value: '', invert: 0 }];
+        preTriggers.forEach(t => addRuleTriggerRow(t));
+
         document.getElementById('rule-editor-actions').innerHTML = '';
-        addRuleActionRow({ action_type: 'add_tag', action_value: '' });
+        const preActions = (prefill && prefill.actions && prefill.actions.length)
+          ? prefill.actions
+          : [{ action_type: 'add_tag', action_value: '' }];
+        preActions.forEach(a => addRuleActionRow(a));
+
+        if (reparseWrap) {
+          if (prefill && prefill.reparseLogName) {
+            reparseWrap.style.display = 'flex';
+            if (reparseChk) reparseChk.checked = Boolean(prefill.reparseChecked);
+          } else {
+            reparseWrap.style.display = 'none';
+          }
+        }
       }
 
       modal.classList.add('open');
@@ -9725,6 +9673,10 @@ function _hasRuleForLog(log) {
         closeRuleEditorModal();
         showToast(ruleEditorState.mode === 'edit' ? 'Automation rule updated' : 'Automation rule created', 'success');
         await loadAutomationRules();
+        if (ruleEditorState.reparseLogName && document.getElementById('rule-editor-reparse')?.checked) {
+          await _stmtPost('reparse_statement_log', { log_name: ruleEditorState.reparseLogName });
+          await loadStatementData();
+        }
       } catch (err) {
         showToast('Failed to save automation rule', 'error');
       } finally {
