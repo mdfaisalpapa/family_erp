@@ -9111,7 +9111,6 @@ function _hasRuleForLog(log) {
     let rulesConflictsOnly = false;
     let ruleEditorState = { mode: 'create', name: null };
     let ruleConflictCheckTimer = null;
-    let txRuleConflictCheckTimer = null;
 
     function _updateRulesSummaryBadge() {
       const badge = document.getElementById('rules-summary-badge');
@@ -9886,102 +9885,19 @@ function _hasRuleForLog(log) {
       const tx = txCacheByVoucher[voucherNo] || {};
       const desc = (tx.description || '').trim();
       const snippet = desc ? desc.split(/[|\/]/)[0].trim().slice(0, 40) : voucherNo;
-      if (document.getElementById('txr-title')) document.getElementById('txr-title').value = 'Auto Rule: ' + snippet;
-      if (document.getElementById('txr-match-text')) document.getElementById('txr-match-text').value = snippet;
-      if (document.getElementById('txr-match-account')) document.getElementById('txr-match-account').value = tx.from_account || '';
-      if (document.getElementById('txr-tags')) document.getElementById('txr-tags').value = Array.isArray(tx.tags) ? tx.tags.join(', ') : (tx.tags || '');
-      if (document.getElementById('txr-apply-existing')) document.getElementById('txr-apply-existing').checked = true;
-      renderConflictBanner('txr-conflict-banner', []);
-      const m = document.getElementById('tx-rule-modal');
-      if (m) m.style.display = 'flex';
-      scheduleTxRuleConflictCheck();
-    }
-    function closeTxRuleModal() {
-      const m = document.getElementById('tx-rule-modal');
-      if (m) m.style.display = 'none';
-    }
-    function scheduleTxRuleConflictCheck() {
-      clearTimeout(txRuleConflictCheckTimer);
-      txRuleConflictCheckTimer = setTimeout(async () => {
-        const matchText = (document.getElementById('txr-match-text')?.value || '').trim();
-        const matchAccount = (document.getElementById('txr-match-account')?.value || '').trim();
-        const tagsRaw = (document.getElementById('txr-tags')?.value || '').trim();
-        const triggers = [];
-        if (matchText) triggers.push({ trigger_type: 'description_contains', trigger_value: matchText, invert: 0 });
-        if (matchAccount) triggers.push({ trigger_type: 'source_account_is', trigger_value: matchAccount, invert: 0 });
-        if (!triggers.length) {
-          renderConflictBanner('txr-conflict-banner', []);
-          return;
-        }
-        const actions = tagsRaw
-          ? tagsRaw.split(',').map(s => s.trim()).filter(Boolean).map(t => ({ action_type: 'add_tag', action_value: t }))
-          : [];
-        try {
-          const res = await fetch('/api/method/family_erp.api.portal.check_automation_rule_conflicts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
-            credentials: 'same-origin',
-            body: JSON.stringify({ match_all: 1, triggers, actions })
-          });
-          const json = await res.json();
-          renderConflictBanner('txr-conflict-banner', json.message?.conflicts || [], { closeModalFn: 'closeTxRuleModal' });
-        } catch (e) {
-          // ignore
-        }
-      }, 300);
-    }
-    async function submitTxAutomationRule(e, allowConflicts) {
-      if (e) e.preventDefault();
-      const btn = document.getElementById('txr-submit-btn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
-      try {
-        const res = await fetch('/api/method/family_erp.api.automation_rules.create_automation_rule_from_tx', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
-          credentials: 'same-origin',
-          body: JSON.stringify({
-            title: document.getElementById('txr-title')?.value || '',
-            match_text: document.getElementById('txr-match-text')?.value || '',
-            match_account: document.getElementById('txr-match-account')?.value || '',
-            tags: document.getElementById('txr-tags')?.value || '',
-            apply_existing: document.getElementById('txr-apply-existing')?.checked ? 1 : 0,
-            allow_conflicts: allowConflicts ? 1 : 0
-          })
-        });
-        const json = await res.json();
-        const msg = json.message;
-        if (msg && msg.needs_confirmation) {
-          renderConflictBanner('txr-conflict-banner', msg.conflicts || [], {
-            closeModalFn: 'closeTxRuleModal',
-            saveAnywayFn: 'submitTxAutomationRule(null, true)',
-            saveAnywayLabel: 'Create Anyway'
-          });
-          return;
-        }
-        if (!res.ok || json.exc || !msg?.ok) {
-          showToast('Failed to save automation rule', 'error');
-          return;
-        }
-        closeTxRuleModal();
-        if (msg.backfill_queued) {
-          showToast('Automation rule saved. Applying to existing transactions in the background.', 'success');
-        } else {
-          const cnt = msg.updated_existing_count || 0;
-          showToast('Automation rule saved (' + cnt + ' existing tx matched)', 'success');
-        }
-        const refreshLists = () => Promise.allSettled([
-          typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve(),
-          typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve()
-        ]);
-        await refreshLists();
-        if (msg.backfill_queued) {
-          setTimeout(refreshLists, 3500);
-        }
-      } catch (err) {
-        showToast('Error saving automation rule', 'error');
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Save & Apply Rule'; }
-      }
+      const triggers = [];
+      if (snippet) triggers.push({ trigger_type: 'description_contains', trigger_value: snippet, invert: 0 });
+      if (tx.from_account) triggers.push({ trigger_type: 'source_account_is', trigger_value: tx.from_account, invert: 0 });
+      const rawTags = Array.isArray(tx.tags) ? tx.tags : String(tx.tags || '').split(',');
+      const actions = rawTags.map(t => String(t || '').trim()).filter(Boolean).map(tag => ({ action_type: 'add_tag', action_value: tag }));
+      openRuleEditorModal(null, {
+        modalTitle: 'New Automation Rule',
+        title: 'Auto Rule: ' + snippet,
+        match_all: triggers.length > 1 ? 1 : 0,
+        is_active: 1,
+        triggers,
+        actions
+      });
     }
     document.addEventListener('DOMContentLoaded', async () => {
       const qs = new URLSearchParams(window.location.search);
@@ -10006,7 +9922,6 @@ function _hasRuleForLog(log) {
     });
   </script>
 
-  <div id="tx-rule-modal" class="modal-backdrop" style="display:none;z-index:1060;" onclick="if(event.target===this) closeTxRuleModal()"><div class="modal-card" style="max-width:480px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;"><h3 style="margin:0;font-size:1.05rem;">Create Automation Rule</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="closeTxRuleModal()">&times;</button></div><form id="tx-rule-form" onsubmit="submitTxAutomationRule(event, false)"><div id="txr-conflict-banner" style="display:none;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Rule Title</label><input type="text" id="txr-title" class="date-input" style="width:100%;" required></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Description Contains</label><input type="text" id="txr-match-text" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Match Account (optional)</label><input type="text" id="txr-match-account" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Apply Tags (comma separated)</label><input type="text" id="txr-tags" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;margin:0.75rem 0 1rem;cursor:pointer;"><input type="checkbox" id="txr-apply-existing" checked><span>Apply to existing matching transactions now</span></label><div style="display:flex;justify-content:flex-end;gap:0.5rem;"><button type="button" class="btn btn-outline" onclick="closeTxRuleModal()">Cancel</button><button type="submit" id="txr-submit-btn" class="btn btn-primary">Save &amp; Apply Rule</button></div></form></div></div>
   <!-- Receipt Lightbox -->
   <div id="att-lightbox" class="att-lightbox" onclick="if(event.target===this) closeAttachmentLightbox()">
     <div class="att-lightbox-inner">
