@@ -55,3 +55,5 @@ jspm_packages/
 .aider*
 
 data/
+.bridge/
+.commit_msg.tmp
