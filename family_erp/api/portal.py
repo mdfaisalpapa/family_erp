@@ -6,7 +6,13 @@ import frappe
 from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import add_days, cint, flt, get_first_day, get_last_day, getdate, nowdate, today
-from family_erp.utils.rules_engine import evaluate_rules, serialize_rule_doc
+from family_erp.utils.rules_engine import (
+	clear_rules_cache,
+	compute_all_rule_conflicts,
+	evaluate_rules,
+	find_rule_conflicts,
+	serialize_rule_doc,
+)
 
 
 CREDIT_CARD_SQL = "(acc.account_name LIKE 'Credit Card%%' OR acc.parent_account LIKE '%%Credit Card%%')"
@@ -2118,20 +2124,33 @@ def get_automation_rules():
 				}
 			)
 
+	serialized_rules = []
 	rules_by_group = {}
 	for r in rules:
-		rules_by_group.setdefault(r.rule_group, []).append(
-			{
-				"name": r.name,
-				"title": r.title or "",
-				"sort_order": cint(r.sort_order),
-				"is_active": cint(r.is_active),
-				"match_all": cint(r.match_all),
-				"stop_processing": cint(r.stop_processing),
-				"triggers": trig_by_rule.get(r.name, []),
-				"actions": act_by_rule.get(r.name, []),
-			}
-		)
+		item = {
+			"name": r.name,
+			"title": r.title or "",
+			"rule_group": r.rule_group or "",
+			"sort_order": cint(r.sort_order),
+			"is_active": cint(r.is_active),
+			"match_all": cint(r.match_all),
+			"stop_processing": cint(r.stop_processing),
+			"triggers": trig_by_rule.get(r.name, []),
+			"actions": act_by_rule.get(r.name, []),
+		}
+		serialized_rules.append(item)
+		rules_by_group.setdefault(r.rule_group, []).append(item)
+
+	conflicts_map = compute_all_rule_conflicts(serialized_rules)
+	conflict_count = 0
+	active_conflict_count = 0
+	for item in serialized_rules:
+		item_conflicts = conflicts_map.get(item["name"], [])
+		item["conflicts"] = item_conflicts
+		if item_conflicts:
+			conflict_count += 1
+			if item["is_active"] == 1 and any(c.get("is_active") == 1 for c in item_conflicts):
+				active_conflict_count += 1
 
 	groups_out = []
 	for g in groups:
@@ -2153,8 +2172,199 @@ def get_automation_rules():
 		"groups": groups_out,
 		"total_rules": len(rules),
 		"active_rules": sum(1 for r in rules if cint(r.is_active) == 1),
+		"conflict_count": conflict_count,
+		"active_conflict_count": active_conflict_count,
 		"can_write": can_write,
 	}
+
+
+def _load_all_serialized_rules():
+	rules = frappe.get_all(
+		"Family Automation Rule",
+		fields=["name", "title", "rule_group", "sort_order", "is_active", "match_all", "stop_processing"],
+	)
+	rule_names = [r.name for r in rules]
+	trig_by_rule = {}
+	act_by_rule = {}
+	if rule_names:
+		for t in frappe.get_all(
+			"Family Rule Trigger",
+			filters={"parenttype": "Family Automation Rule", "parent": ["in", rule_names]},
+			fields=["parent", "trigger_type", "trigger_value", "negated"],
+			order_by="idx asc",
+		):
+			trig_by_rule.setdefault(t.parent, []).append(
+				{
+					"trigger_type": t.trigger_type or "",
+					"trigger_value": t.trigger_value or "",
+					"negated": cint(t.negated),
+				}
+			)
+		for a in frappe.get_all(
+			"Family Rule Action",
+			filters={"parenttype": "Family Automation Rule", "parent": ["in", rule_names]},
+			fields=["parent", "action_type", "action_value"],
+			order_by="idx asc",
+		):
+			act_by_rule.setdefault(a.parent, []).append(
+				{
+					"action_type": a.action_type or "",
+					"action_value": a.action_value or "",
+				}
+			)
+	return [
+		{
+			"name": r.name,
+			"title": r.title or "",
+			"rule_group": r.rule_group or "",
+			"sort_order": cint(r.sort_order),
+			"is_active": cint(r.is_active),
+			"match_all": cint(r.match_all),
+			"stop_processing": cint(r.stop_processing),
+			"triggers": trig_by_rule.get(r.name, []),
+			"actions": act_by_rule.get(r.name, []),
+		}
+		for r in rules
+	]
+
+
+def _parse_json_dict(raw):
+	if raw is None:
+		return {}
+	if isinstance(raw, str):
+		return frappe.parse_json(raw) or {}
+	if isinstance(raw, dict):
+		return raw
+	return {}
+
+
+def _doctype_select_options(doctype, fieldname):
+	meta = frappe.get_meta(doctype)
+	df = meta.get_field(fieldname)
+	if not df or not df.options:
+		return set()
+	return {opt.strip() for opt in df.options.split("\n") if opt.strip()}
+
+
+@frappe.whitelist(methods=["POST"])
+def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
+	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates/conflicts."""
+	_resolve_portal_company()
+	data = _parse_json_dict(rule_data)
+	excl = (exclude_name or data.get("name") or "").strip() or None
+	existing = _load_all_serialized_rules()
+	conflicts = find_rule_conflicts(data, existing, exclude_name=excl)
+	return {"conflicts": conflicts}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_automation_rule(rule_data, allow_conflicts=0):
+	"""Creates or updates a Family Automation Rule with validation and conflict detection."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission to modify automation rules."), frappe.PermissionError)
+
+	data = _parse_json_dict(rule_data)
+	rule_name = (data.get("name") or "").strip()
+	title = (data.get("title") or "").strip()
+	rule_group = (data.get("rule_group") or "").strip()
+	triggers = data.get("triggers") or []
+	actions = data.get("actions") or []
+
+	if not title:
+		frappe.throw(_("Rule title is required."))
+	if not rule_group or not frappe.db.exists("Family Rule Group", rule_group):
+		frappe.throw(_("A valid Rule Group is required."))
+	if not triggers:
+		frappe.throw(_("At least one trigger is required."))
+	if not actions:
+		frappe.throw(_("At least one action is required."))
+
+	valid_triggers = _doctype_select_options("Family Rule Trigger", "trigger_type")
+	valid_actions = _doctype_select_options("Family Rule Action", "action_type")
+
+	clean_triggers = []
+	for t in triggers:
+		t_type = (t.get("trigger_type") or "").strip()
+		if valid_triggers and t_type not in valid_triggers:
+			frappe.throw(_("Invalid trigger type: {0}").format(t_type))
+		clean_triggers.append(
+			{
+				"trigger_type": t_type,
+				"trigger_value": "" if t.get("trigger_value") is None else str(t.get("trigger_value")),
+				"negated": cint(t.get("negated")),
+			}
+		)
+
+	clean_actions = []
+	for a in actions:
+		a_type = (a.get("action_type") or "").strip()
+		if valid_actions and a_type not in valid_actions:
+			frappe.throw(_("Invalid action type: {0}").format(a_type))
+		clean_actions.append(
+			{
+				"action_type": a_type,
+				"action_value": "" if a.get("action_value") is None else str(a.get("action_value")),
+			}
+		)
+
+	candidate = {
+		"name": rule_name or None,
+		"title": title,
+		"rule_group": rule_group,
+		"match_all": cint(data.get("match_all", 1)),
+		"stop_processing": cint(data.get("stop_processing", 0)),
+		"is_active": cint(data.get("is_active", 1)),
+		"triggers": clean_triggers,
+		"actions": clean_actions,
+	}
+
+	existing = _load_all_serialized_rules()
+	conflicts = find_rule_conflicts(candidate, existing, exclude_name=rule_name or None)
+	if conflicts and not cint(allow_conflicts):
+		return {
+			"ok": False,
+			"needs_confirmation": True,
+			"conflicts": conflicts,
+			"message": _("Found {0} potential duplicate or conflicting rule(s).").format(len(conflicts)),
+		}
+
+	if rule_name:
+		if not frappe.db.exists("Family Automation Rule", rule_name):
+			frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
+		doc = frappe.get_doc("Family Automation Rule", rule_name)
+	else:
+		doc = frappe.new_doc("Family Automation Rule")
+
+	doc.title = title
+	doc.rule_group = rule_group
+	doc.sort_order = cint(data.get("sort_order", 10))
+	doc.is_active = cint(data.get("is_active", 1))
+	doc.match_all = cint(data.get("match_all", 1))
+	doc.stop_processing = cint(data.get("stop_processing", 0))
+	doc.set("triggers", clean_triggers)
+	doc.set("actions", clean_actions)
+	doc.flags.ignore_permissions = True
+	doc.save() if rule_name else doc.insert()
+
+	clear_rules_cache()
+	frappe.db.commit()
+	return {"ok": True, "rule_name": doc.name, "conflicts": conflicts}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_automation_rule(rule_name):
+	"""Deletes a Family Automation Rule and clears the rules cache."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission to modify automation rules."), frappe.PermissionError)
+	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
+		frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
+
+	frappe.delete_doc("Family Automation Rule", rule_name, ignore_permissions=True)
+	clear_rules_cache()
+	frappe.db.commit()
+	return {"ok": True, "deleted": rule_name}
 
 
 def _toggle_rule_doc(doctype, docname, is_active):

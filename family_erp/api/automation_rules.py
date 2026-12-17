@@ -96,8 +96,10 @@ def create_automation_rule_from_tx(
 	tags="",
 	apply_existing=1,
 	rule_group=None,
+	allow_conflicts=0,
 ):
-	from family_erp.api.portal import _resolve_portal_company
+	from family_erp.api.portal import _load_all_serialized_rules, _resolve_portal_company
+	from family_erp.utils.rules_engine import clear_rules_cache, find_rule_conflicts
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -119,21 +121,44 @@ def create_automation_rule_from_tx(
 		grp_doc.insert()
 		grp = grp_doc.name
 
+	cand_triggers = []
+	if match_text:
+		cand_triggers.append({"trigger_type": "description_contains", "trigger_value": match_text, "negated": 0})
+	if match_account:
+		cand_triggers.append({"trigger_type": "source_account_is", "trigger_value": match_account, "negated": 0})
+	cand_actions = [{"action_type": "add_tag", "action_value": t} for t in tag_list]
+
+	if not cint(allow_conflicts):
+		candidate = {
+			"title": (title or "").strip() or f"Rule: {match_text or match_account}",
+			"rule_group": grp,
+			"match_all": 1,
+			"triggers": cand_triggers,
+			"actions": cand_actions,
+		}
+		conflicts = find_rule_conflicts(candidate, _load_all_serialized_rules())
+		if conflicts:
+			return {
+				"ok": False,
+				"needs_confirmation": True,
+				"conflicts": conflicts,
+				"message": _("Found {0} potential duplicate or conflicting rule(s).").format(len(conflicts)),
+			}
+
 	rule = frappe.new_doc("Family Automation Rule")
 	rule.title = (title or "").strip() or f"Rule: {match_text or match_account}"
 	rule.rule_group = grp
 	rule.is_active = 1
 	rule.match_all = 1
 
-	if match_text:
-		rule.append("triggers", {"trigger_type": "description_contains", "trigger_value": match_text})
-	if match_account:
-		rule.append("triggers", {"trigger_type": "source_account_is", "trigger_value": match_account})
-	for t in tag_list:
-		rule.append("actions", {"action_type": "add_tag", "action_value": t})
+	for tr in cand_triggers:
+		rule.append("triggers", tr)
+	for act in cand_actions:
+		rule.append("actions", act)
 
 	rule.flags.ignore_permissions = True
 	rule.insert()
+	clear_rules_cache()
 
 	updated_count = 0
 	if cint(apply_existing):

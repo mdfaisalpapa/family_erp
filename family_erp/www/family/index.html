@@ -2190,6 +2190,62 @@
       background: #fef3c7;
       color: #92400e;
     }
+    .rule-meta-pill.conflict {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+    .rule-meta-pill.overlap {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    .rule-conflict-box {
+      margin-top: 0.5rem;
+      padding: 0.48rem 0.62rem;
+      border-radius: 8px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      font-size: 0.76rem;
+      color: #78350f;
+    }
+    .rule-conflict-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      padding: 0.22rem 0;
+    }
+    .rule-conflict-item + .rule-conflict-item {
+      border-top: 1px dashed #fde68a;
+      margin-top: 0.2rem;
+      padding-top: 0.3rem;
+    }
+    .rule-conflict-banner {
+      padding: 0.6rem 0.75rem;
+      border-radius: 8px;
+      background: #fffbeb;
+      border: 1px solid #f59e0b;
+      color: #78350f;
+      font-size: 0.78rem;
+      margin-bottom: 0.75rem;
+    }
+    .rule-builder-row {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+      flex-wrap: wrap;
+      margin-bottom: 0.45rem;
+      padding: 0.4rem 0.5rem;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      background: #f8fafc;
+    }
+    .btn-conflict-active {
+      background: #fef3c7 !important;
+      border-color: #f59e0b !important;
+      color: #92400e !important;
+      font-weight: 700;
+    }
     .rule-chips-row {
       display: flex;
       flex-wrap: wrap;
@@ -3186,9 +3242,13 @@
                 <h3 class="panel-title">Automation Rules</h3>
                 <span class="pie-period-badge" id="rules-summary-badge">Loading...</span>
               </div>
-              <div class="rules-toolbar" style="margin-bottom: 0;">
+              <div class="rules-toolbar" style="margin-bottom: 0; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
                 <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
+                <button type="button" id="rules-conflicts-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleRulesConflictsFilter()">Conflicts (0)</button>
                 <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
+                {% if can_write %}
+                <button type="button" id="rules-new-btn" class="btn btn-primary" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="openRuleEditorModal()">+ New Rule</button>
+                {% endif %}
               </div>
             </div>
             <div id="rules-groups-container" class="rules-group-list">
@@ -3591,6 +3651,74 @@
       <div style="display: flex; justify-content: flex-end; margin-top: 0.85rem;">
         <button type="button" class="btn btn-outline" onclick="closeRuleDryRunModal()">Close</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Automation Rule Add / Edit Modal -->
+  <datalist id="rule-accounts-datalist"></datalist>
+  <datalist id="rule-txtype-datalist">
+    <option value="Income"></option>
+    <option value="Expense"></option>
+    <option value="Transfer"></option>
+  </datalist>
+  <div id="rule-editor-modal" class="modal-backdrop" onclick="if(event.target===this) closeRuleEditorModal()">
+    <div class="modal-dialog" style="max-width: 680px; width: 95%;">
+      <div class="modal-header">
+        <h3 id="rule-editor-modal-title" style="margin: 0; font-size: 1.05rem; font-weight: 700;">New Automation Rule</h3>
+        <button type="button" class="btn btn-outline" style="padding: 0.25rem 0.6rem;" onclick="closeRuleEditorModal()">&times;</button>
+      </div>
+      <form id="rule-editor-form" onsubmit="submitRuleEditor(event, false)" style="max-height: 75vh; overflow-y: auto; padding-right: 0.15rem;">
+        <div id="rule-editor-conflict-banner" style="display:none;"></div>
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0.65rem; margin-bottom: 0.75rem;">
+          <div>
+            <label style="display:block;font-size:0.78rem;font-weight:600;margin-bottom:0.2rem;">Rule Title</label>
+            <input type="text" id="rule-editor-title" class="date-input" style="width:100%;" required>
+          </div>
+          <div>
+            <label style="display:block;font-size:0.78rem;font-weight:600;margin-bottom:0.2rem;">Rule Group</label>
+            <select id="rule-editor-group" class="date-input" style="width:100%;" required></select>
+          </div>
+          <div>
+            <label style="display:block;font-size:0.78rem;font-weight:600;margin-bottom:0.2rem;">Sort Order</label>
+            <input type="number" id="rule-editor-sort" class="date-input" style="width:100%;" value="10">
+          </div>
+          <div>
+            <label style="display:block;font-size:0.78rem;font-weight:600;margin-bottom:0.2rem;">Match Logic</label>
+            <select id="rule-editor-match-all" class="date-input" style="width:100%;" onchange="scheduleRuleConflictCheck()">
+              <option value="1">AND (Match all triggers)</option>
+              <option value="0">OR (Match any trigger)</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:flex;gap:1.25rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" id="rule-editor-active" checked>
+            <span>Active</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;cursor:pointer;">
+            <input type="checkbox" id="rule-editor-stop">
+            <span>Stop processing further rules</span>
+          </label>
+        </div>
+        <div style="margin-bottom:0.85rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+            <span style="font-size:0.82rem;font-weight:700;">Triggers (If)</span>
+            <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.75rem;" onclick="addRuleTriggerRow()">+ Add Trigger</button>
+          </div>
+          <div id="rule-editor-triggers"></div>
+        </div>
+        <div style="margin-bottom:0.85rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.4rem;">
+            <span style="font-size:0.82rem;font-weight:700;">Actions (Then)</span>
+            <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.75rem;" onclick="addRuleActionRow()">+ Add Action</button>
+          </div>
+          <div id="rule-editor-actions"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
+          <button type="button" class="btn btn-outline" onclick="closeRuleEditorModal()">Cancel</button>
+          <button type="submit" id="rule-editor-save-btn" class="btn btn-primary">Save Rule</button>
+        </div>
+      </form>
     </div>
   </div>
 
@@ -8881,17 +9009,32 @@ function _hasRuleForLog(log) {
       }
     }
 
+    let rulesConflictsOnly = false;
+    let ruleEditorState = { mode: 'create', name: null };
+    let ruleConflictCheckTimer = null;
+    let txRuleConflictCheckTimer = null;
+
     function _updateRulesSummaryBadge() {
       const badge = document.getElementById('rules-summary-badge');
-      if (!badge) return;
-      let total = 0, active = 0;
+      const confBtn = document.getElementById('rules-conflicts-btn');
+      let total = 0, active = 0, conflicts = 0;
       rulesGroupsCache.forEach(g => {
         (g.rules || []).forEach(r => {
           total += 1;
           if (Number(r.is_active) === 1 && Number(g.is_active) === 1) active += 1;
+          if (r.conflicts && r.conflicts.length) conflicts += 1;
         });
       });
-      badge.textContent = active + ' active / ' + total + ' total';
+      if (badge) badge.textContent = active + ' active / ' + total + ' total';
+      if (confBtn) {
+        confBtn.textContent = 'Conflicts (' + conflicts + ')';
+        confBtn.classList.toggle('btn-conflict-active', rulesConflictsOnly);
+      }
+    }
+
+    function toggleRulesConflictsFilter() {
+      rulesConflictsOnly = !rulesConflictsOnly;
+      renderAutomationRules();
     }
 
     function renderAutomationRules() {
@@ -8910,7 +9053,9 @@ function _hasRuleForLog(log) {
       let renderedGroups = 0;
       const html = rulesGroupsCache.map(g => {
         const allRules = g.rules || [];
-        const matchedRules = !q ? allRules : allRules.filter(r => {
+        const matchedRules = allRules.filter(r => {
+          if (rulesConflictsOnly && !(r.conflicts && r.conflicts.length)) return false;
+          if (!q) return true;
           if ((r.title || '').toLowerCase().includes(q)) return true;
           if ((g.title || '').toLowerCase().includes(q)) return true;
           if ((r.triggers || []).some(t => (t.trigger_value || '').toLowerCase().includes(q) || (t.trigger_type || '').toLowerCase().includes(q))) return true;
@@ -8918,10 +9063,10 @@ function _hasRuleForLog(log) {
           return false;
         });
 
-        if (q && !matchedRules.length) return '';
+        if ((q || rulesConflictsOnly) && !matchedRules.length) return '';
         renderedGroups += 1;
 
-        const isExp = q ? true : expandedRuleGroups.has(g.name);
+        const isExp = (q || rulesConflictsOnly) ? true : expandedRuleGroups.has(g.name);
         const activeInGrp = allRules.filter(r => Number(r.is_active) === 1).length;
         const disAttr = CAN_WRITE ? '' : ' disabled';
 
@@ -8929,20 +9074,45 @@ function _hasRuleForLog(log) {
           const isAct = Number(r.is_active) === 1;
           const logicPill = '<span class="rule-meta-pill">' + (Number(r.match_all) === 1 ? 'AND' : 'OR') + '</span>';
           const stopPill = Number(r.stop_processing) === 1 ? '<span class="rule-meta-pill stop">STOP</span>' : '';
+          const confList = r.conflicts || [];
+          let conflictPill = '';
+          let conflictBoxHtml = '';
+          if (confList.length) {
+            const hasDup = confList.some(c => c.kind === 'duplicate');
+            const hasConf = confList.some(c => c.kind === 'conflict');
+            const pillLabel = hasDup ? 'Duplicate' : (hasConf ? 'Conflict' : 'Overlap');
+            const pillCls = (hasDup || hasConf) ? 'conflict' : 'overlap';
+            conflictPill = '<span class="rule-meta-pill ' + pillCls + '">' + pillLabel + '</span>';
+            conflictBoxHtml = '<div class="rule-conflict-box">' + confList.map(c => {
+              const stLabel = Number(c.is_active) === 1 ? 'Active' : 'Inactive';
+              const editConfBtn = CAN_WRITE
+                ? '<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" data-rule-name="' + escHtml(c.name) + '" onclick="openRuleEditorModal(this.dataset.ruleName)">Edit</button>'
+                : '';
+              return '<div class="rule-conflict-item">' +
+                '<span><strong>' + escHtml(c.title || c.name) + '</strong> (' + stLabel + ') &mdash; ' + escHtml(c.reason || c.kind || 'Overlaps') + '</span>' +
+                editConfBtn +
+              '</div>';
+            }).join('') + '</div>';
+          }
           const trigsHtml = (r.triggers || []).map(t => '<span class="rule-chip">' + escHtml(_formatTriggerChip(t)) + '</span>').join('');
           const actsHtml = (r.actions || []).map(a => {
             const fmt = _formatActionChip(a);
             return '<span class="rule-chip ' + fmt.cls + '">' + escHtml(fmt.text) + '</span>';
           }).join('');
+          const writeBtnsHtml = CAN_WRITE
+            ? '<button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.74rem;" data-rule-name="' + escHtml(r.name) + '" onclick="openRuleEditorModal(this.dataset.ruleName)">Edit</button>' +
+              '<button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.74rem;color:var(--danger-text);border-color:#fca5a5;" data-rule-name="' + escHtml(r.name) + '" data-rule-title="' + escHtml(r.title) + '" onclick="deleteAutomationRule(this.dataset.ruleName, this.dataset.ruleTitle)">Delete</button>'
+            : '';
 
           return '<div class="rule-item-card' + (isAct ? '' : ' is-inactive') + '">' +
             '<div class="rule-item-top">' +
               '<div class="rule-item-title-wrap">' +
                 '<span class="rule-item-title">' + escHtml(r.title) + '</span>' +
-                logicPill + stopPill +
+                logicPill + stopPill + conflictPill +
               '</div>' +
               '<div class="rule-item-actions-bar">' +
                 '<button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.74rem;" data-rule-name="' + escHtml(r.name) + '" data-rule-title="' + escHtml(r.title) + '" onclick="openRuleDryRunModal(this.dataset.ruleName, this.dataset.ruleTitle)">Test (Dry Run)</button>' +
+                writeBtnsHtml +
                 '<label class="switch-toggle" title="Toggle rule active">' +
                   '<input type="checkbox" data-rule-name="' + escHtml(r.name) + '" data-group-name="' + escHtml(g.name) + '"' + (isAct ? ' checked' : '') + disAttr + ' onchange="handleToggleAutomationRule(this)">' +
                   '<span class="switch-slider"></span>' +
@@ -8951,6 +9121,7 @@ function _hasRuleForLog(log) {
             '</div>' +
             (trigsHtml ? '<div class="rule-chips-row"><span class="rule-chip-prefix">If</span>' + trigsHtml + '</div>' : '') +
             (actsHtml ? '<div class="rule-chips-row"><span class="rule-chip-prefix">Then</span>' + actsHtml + '</div>' : '') +
+            conflictBoxHtml +
           '</div>';
         }).join('') : '<div style="color:var(--text-muted);font-size:0.82rem;">No rules in this group.</div>';
 
@@ -9113,6 +9284,346 @@ function _hasRuleForLog(log) {
       }
     }
 
+    const RULE_TRIGGER_TYPES = [
+      { value: 'transaction_type', label: 'Transaction Type' },
+      { value: 'description_contains', label: 'Description Contains' },
+      { value: 'description_is', label: 'Description Is' },
+      { value: 'description_starts', label: 'Description Starts With' },
+      { value: 'description_ends', label: 'Description Ends With' },
+      { value: 'source_account_is', label: 'Source Account Is' },
+      { value: 'destination_account_is', label: 'Destination Account Is' },
+      { value: 'notes_contains', label: 'Notes Contains' },
+      { value: 'amount_is', label: 'Amount Is' },
+      { value: 'tag_is', label: 'Tag Is' }
+    ];
+
+    const RULE_ACTION_TYPES = [
+      { value: 'set_destination_account', label: 'Set Destination Account' },
+      { value: 'set_source_account', label: 'Set Source Account' },
+      { value: 'convert_transfer', label: 'Convert to Transfer' },
+      { value: 'add_tag', label: 'Add Tag' },
+      { value: 'remove_all_tags', label: 'Remove All Tags' },
+      { value: 'set_description', label: 'Set Description' },
+      { value: 'set_amount', label: 'Set Amount' },
+      { value: 'skip_transaction', label: 'Skip Transaction' }
+    ];
+
+    function _populateRuleAccountsDatalist() {
+      const dl = document.getElementById('rule-accounts-datalist');
+      if (!dl) return;
+      const names = Array.from(new Set((accountsOverviewCache || []).map(a => a.name).filter(Boolean))).sort();
+      dl.innerHTML = names.map(n => '<option value="' + escHtml(n) + '"></option>').join('');
+    }
+
+    function _findRuleInCache(ruleName) {
+      for (const g of rulesGroupsCache) {
+        const found = (g.rules || []).find(r => r.name === ruleName);
+        if (found) return { rule: found, group: g };
+      }
+      return null;
+    }
+
+    async function deleteAutomationRule(ruleName, ruleTitle) {
+      if (!ruleName) return;
+      if (!window.confirm('Delete automation rule "' + (ruleTitle || ruleName) + '"? This cannot be undone.')) return;
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.delete_automation_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ rule_name: ruleName })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc || !json.message?.ok) {
+          throw new Error('Delete failed');
+        }
+        showToast('Automation rule deleted', 'success');
+        await loadAutomationRules();
+      } catch (e) {
+        showToast('Failed to delete automation rule', 'error');
+      }
+    }
+
+    function openRuleEditorModal(ruleName) {
+      const modal = document.getElementById('rule-editor-modal');
+      if (!modal) return;
+      _populateRuleAccountsDatalist();
+
+      const groupSel = document.getElementById('rule-editor-group');
+      if (groupSel) {
+        groupSel.innerHTML = rulesGroupsCache.map(g =>
+          '<option value="' + escHtml(g.name) + '">' + escHtml(g.title || g.name) + '</option>'
+        ).join('');
+      }
+
+      const banner = document.getElementById('rule-editor-conflict-banner');
+      if (banner) { banner.style.display = 'none'; banner.innerHTML = ''; }
+
+      const found = ruleName ? _findRuleInCache(ruleName) : null;
+      if (found) {
+        const r = found.rule;
+        ruleEditorState = { mode: 'edit', name: r.name };
+        document.getElementById('rule-editor-modal-title').textContent = 'Edit Automation Rule';
+        document.getElementById('rule-editor-title').value = r.title || '';
+        if (groupSel) groupSel.value = found.group.name || '';
+        document.getElementById('rule-editor-sort').value = r.sort_order != null ? r.sort_order : 10;
+        document.getElementById('rule-editor-match-all').value = Number(r.match_all) === 1 ? '1' : '0';
+        document.getElementById('rule-editor-active').checked = Number(r.is_active) === 1;
+        document.getElementById('rule-editor-stop').checked = Number(r.stop_processing) === 1;
+
+        const trigBox = document.getElementById('rule-editor-triggers');
+        trigBox.innerHTML = '';
+        (r.triggers && r.triggers.length ? r.triggers : [{ trigger_type: 'description_contains', trigger_value: '', invert: 0 }]).forEach(t => addRuleTriggerRow(t));
+
+        const actBox = document.getElementById('rule-editor-actions');
+        actBox.innerHTML = '';
+        (r.actions && r.actions.length ? r.actions : [{ action_type: 'add_tag', action_value: '' }]).forEach(a => addRuleActionRow(a));
+      } else {
+        ruleEditorState = { mode: 'create', name: null };
+        document.getElementById('rule-editor-modal-title').textContent = 'New Automation Rule';
+        document.getElementById('rule-editor-title').value = '';
+        if (groupSel && rulesGroupsCache.length) groupSel.value = rulesGroupsCache[0].name;
+        document.getElementById('rule-editor-sort').value = 10;
+        document.getElementById('rule-editor-match-all').value = '1';
+        document.getElementById('rule-editor-active').checked = true;
+        document.getElementById('rule-editor-stop').checked = false;
+
+        document.getElementById('rule-editor-triggers').innerHTML = '';
+        addRuleTriggerRow({ trigger_type: 'description_contains', trigger_value: '', invert: 0 });
+        document.getElementById('rule-editor-actions').innerHTML = '';
+        addRuleActionRow({ action_type: 'add_tag', action_value: '' });
+      }
+
+      modal.classList.add('open');
+      scheduleRuleConflictCheck();
+    }
+
+    function closeRuleEditorModal() {
+      const modal = document.getElementById('rule-editor-modal');
+      if (modal) modal.classList.remove('open');
+    }
+
+    function _triggerValueListAttr(tt) {
+      if (tt === 'source_account_is' || tt === 'destination_account_is') return 'rule-accounts-datalist';
+      if (tt === 'transaction_type') return 'rule-txtype-datalist';
+      return '';
+    }
+
+    function addRuleTriggerRow(t) {
+      const box = document.getElementById('rule-editor-triggers');
+      if (!box) return;
+      const item = t || { trigger_type: 'description_contains', trigger_value: '', invert: 0 };
+      const row = document.createElement('div');
+      row.className = 'rule-builder-row';
+      const opts = RULE_TRIGGER_TYPES.map(o =>
+        '<option value="' + o.value + '"' + (o.value === item.trigger_type ? ' selected' : '') + '>' + escHtml(o.label) + '</option>'
+      ).join('');
+      const listId = _triggerValueListAttr(item.trigger_type);
+      row.innerHTML =
+        '<select class="date-input rule-trig-type" style="flex:1 1 160px;" onchange="onRuleTriggerTypeChange(this)">' + opts + '</select>' +
+        '<label style="display:flex;align-items:center;gap:0.25rem;font-size:0.76rem;cursor:pointer;">' +
+          '<input type="checkbox" class="rule-trig-invert"' + (Number(item.invert) === 1 ? ' checked' : '') + ' onchange="scheduleRuleConflictCheck()">' +
+          '<span>NOT</span>' +
+        '</label>' +
+        '<input type="text" class="date-input rule-trig-val" style="flex:2 1 180px;" value="' + escHtml(item.trigger_value || '') + '"' +
+          (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">' +
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>';
+      box.appendChild(row);
+    }
+
+    function onRuleTriggerTypeChange(sel) {
+      const row = sel.closest('.rule-builder-row');
+      const valInput = row ? row.querySelector('.rule-trig-val') : null;
+      if (valInput) {
+        const listId = _triggerValueListAttr(sel.value);
+        if (listId) valInput.setAttribute('list', listId);
+        else valInput.removeAttribute('list');
+      }
+      scheduleRuleConflictCheck();
+    }
+
+    function _actionNeedsNoValue(at) {
+      return at === 'remove_all_tags' || at === 'skip_transaction';
+    }
+
+    function _actionValueListAttr(at) {
+      if (at === 'set_destination_account' || at === 'set_source_account' || at === 'convert_transfer') return 'rule-accounts-datalist';
+      return '';
+    }
+
+    function addRuleActionRow(a) {
+      const box = document.getElementById('rule-editor-actions');
+      if (!box) return;
+      const item = a || { action_type: 'add_tag', action_value: '' };
+      const row = document.createElement('div');
+      row.className = 'rule-builder-row';
+      const opts = RULE_ACTION_TYPES.map(o =>
+        '<option value="' + o.value + '"' + (o.value === item.action_type ? ' selected' : '') + '>' + escHtml(o.label) + '</option>'
+      ).join('');
+      const noVal = _actionNeedsNoValue(item.action_type);
+      const listId = _actionValueListAttr(item.action_type);
+      row.innerHTML =
+        '<select class="date-input rule-act-type" style="flex:1 1 180px;" onchange="onRuleActionTypeChange(this)">' + opts + '</select>' +
+        '<input type="text" class="date-input rule-act-val" style="flex:2 1 180px;' + (noVal ? 'display:none;' : '') + '" value="' + escHtml(noVal ? '' : (item.action_value || '')) + '"' +
+          (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">' +
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>';
+      box.appendChild(row);
+    }
+
+    function onRuleActionTypeChange(sel) {
+      const row = sel.closest('.rule-builder-row');
+      const valInput = row ? row.querySelector('.rule-act-val') : null;
+      if (valInput) {
+        if (_actionNeedsNoValue(sel.value)) {
+          valInput.value = '';
+          valInput.style.display = 'none';
+        } else {
+          valInput.style.display = '';
+          const listId = _actionValueListAttr(sel.value);
+          if (listId) valInput.setAttribute('list', listId);
+          else valInput.removeAttribute('list');
+        }
+      }
+      scheduleRuleConflictCheck();
+    }
+
+    function _collectRuleEditorPayload() {
+      const triggers = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-builder-row')).map(row => ({
+        trigger_type: row.querySelector('.rule-trig-type')?.value || 'description_contains',
+        invert: row.querySelector('.rule-trig-invert')?.checked ? 1 : 0,
+        trigger_value: (row.querySelector('.rule-trig-val')?.value || '').trim()
+      })).filter(t => t.trigger_value !== '');
+
+      const actions = Array.from(document.querySelectorAll('#rule-editor-actions .rule-builder-row')).map(row => {
+        const at = row.querySelector('.rule-act-type')?.value || 'add_tag';
+        return {
+          action_type: at,
+          action_value: _actionNeedsNoValue(at) ? '' : (row.querySelector('.rule-act-val')?.value || '').trim()
+        };
+      }).filter(a => _actionNeedsNoValue(a.action_type) || a.action_value !== '');
+
+      return {
+        rule_name: ruleEditorState.mode === 'edit' ? ruleEditorState.name : null,
+        title: (document.getElementById('rule-editor-title')?.value || '').trim(),
+        rule_group: document.getElementById('rule-editor-group')?.value || '',
+        sort_order: Number(document.getElementById('rule-editor-sort')?.value || 10),
+        match_all: Number(document.getElementById('rule-editor-match-all')?.value || 1),
+        is_active: document.getElementById('rule-editor-active')?.checked ? 1 : 0,
+        stop_processing: document.getElementById('rule-editor-stop')?.checked ? 1 : 0,
+        triggers,
+        actions
+      };
+    }
+
+    function renderConflictBanner(containerId, conflicts, opts) {
+      const el = document.getElementById(containerId);
+      if (!el) return;
+      if (!conflicts || !conflicts.length) {
+        el.style.display = 'none';
+        el.innerHTML = '';
+        return;
+      }
+      const options = opts || {};
+      const itemsHtml = conflicts.map(c => {
+        const st = Number(c.is_active) === 1 ? 'Active' : 'Inactive';
+        const acts = (c.actions || []).map(a => _formatActionChip(a).text).join(', ');
+        const editBtn = CAN_WRITE && c.name
+          ? '<button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" onclick="' +
+            (options.closeModalFn ? options.closeModalFn + '();' : '') +
+            'openRuleEditorModal(\'' + escHtml(c.name) + '\')">Edit Existing</button>'
+          : '';
+        return '<div class="rule-conflict-item">' +
+          '<div><strong>' + escHtml(c.title || c.name) + '</strong> (' + st + ', ' + escHtml(c.kind || 'overlap') + ') &mdash; ' + escHtml(c.reason || '') +
+          (acts ? '<div style="font-size:0.72rem;color:#92400e;">Actions: ' + escHtml(acts) + '</div>' : '') +
+          '</div>' +
+          editBtn +
+        '</div>';
+      }).join('');
+
+      const saveAnywayBtn = options.saveAnywayFn
+        ? '<div style="margin-top:0.5rem;display:flex;justify-content:flex-end;">' +
+            '<button type="button" class="btn btn-outline" style="padding:0.25rem 0.65rem;font-size:0.76rem;border-color:#d97706;color:#92400e;font-weight:700;" onclick="' + options.saveAnywayFn + '">' + escHtml(options.saveAnywayLabel || 'Save Anyway') + '</button>' +
+          '</div>'
+        : '';
+
+      el.className = 'rule-conflict-banner';
+      el.innerHTML = '<div style="font-weight:700;margin-bottom:0.35rem;">Potential duplicate or conflicting rule(s) detected:</div>' + itemsHtml + saveAnywayBtn;
+      el.style.display = 'block';
+    }
+
+    function scheduleRuleConflictCheck() {
+      clearTimeout(ruleConflictCheckTimer);
+      ruleConflictCheckTimer = setTimeout(async () => {
+        const payload = _collectRuleEditorPayload();
+        if (!payload.triggers.length) {
+          renderConflictBanner('rule-editor-conflict-banner', []);
+          return;
+        }
+        try {
+          const res = await fetch('/api/method/family_erp.api.portal.check_automation_rule_conflicts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+            credentials: 'same-origin',
+            body: JSON.stringify({
+              exclude_name: ruleEditorState.mode === 'edit' ? ruleEditorState.name : null,
+              match_all: payload.match_all,
+              triggers: payload.triggers,
+              actions: payload.actions
+            })
+          });
+          const json = await res.json();
+          const conflicts = json.message?.conflicts || [];
+          renderConflictBanner('rule-editor-conflict-banner', conflicts);
+        } catch (e) {
+          // ignore live check errors
+        }
+      }, 300);
+    }
+
+    async function submitRuleEditor(e, allowConflicts) {
+      if (e) e.preventDefault();
+      const payload = _collectRuleEditorPayload();
+      if (!payload.triggers.length) {
+        showToast('Add at least one trigger with a value', 'error');
+        return;
+      }
+      if (!payload.actions.length) {
+        showToast('Add at least one action', 'error');
+        return;
+      }
+      payload.allow_conflicts = allowConflicts ? 1 : 0;
+
+      const btn = document.getElementById('rule-editor-save-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.save_automation_rule', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify(payload)
+        });
+        const json = await res.json();
+        const msg = json.message;
+        if (msg && msg.needs_confirmation) {
+          renderConflictBanner('rule-editor-conflict-banner', msg.conflicts || [], {
+            saveAnywayFn: 'submitRuleEditor(null, true)',
+            saveAnywayLabel: 'Save Anyway'
+          });
+          return;
+        }
+        if (!res.ok || json.exc || !msg || !msg.ok) {
+          throw new Error('Save failed');
+        }
+        closeRuleEditorModal();
+        showToast(ruleEditorState.mode === 'edit' ? 'Automation rule updated' : 'Automation rule created', 'success');
+        await loadAutomationRules();
+      } catch (err) {
+        showToast('Failed to save automation rule', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Rule'; }
+      }
+    }
+
     function openCreateRuleFromTx(voucherNo) {
       const tx = txCacheByVoucher[voucherNo] || {};
       const desc = (tx.description || '').trim();
@@ -9122,15 +9633,47 @@ function _hasRuleForLog(log) {
       if (document.getElementById('txr-match-account')) document.getElementById('txr-match-account').value = tx.from_account || '';
       if (document.getElementById('txr-tags')) document.getElementById('txr-tags').value = Array.isArray(tx.tags) ? tx.tags.join(', ') : (tx.tags || '');
       if (document.getElementById('txr-apply-existing')) document.getElementById('txr-apply-existing').checked = true;
+      renderConflictBanner('txr-conflict-banner', []);
       const m = document.getElementById('tx-rule-modal');
       if (m) m.style.display = 'flex';
+      scheduleTxRuleConflictCheck();
     }
     function closeTxRuleModal() {
       const m = document.getElementById('tx-rule-modal');
       if (m) m.style.display = 'none';
     }
-    async function submitTxAutomationRule(e) {
-      e.preventDefault();
+    function scheduleTxRuleConflictCheck() {
+      clearTimeout(txRuleConflictCheckTimer);
+      txRuleConflictCheckTimer = setTimeout(async () => {
+        const matchText = (document.getElementById('txr-match-text')?.value || '').trim();
+        const matchAccount = (document.getElementById('txr-match-account')?.value || '').trim();
+        const tagsRaw = (document.getElementById('txr-tags')?.value || '').trim();
+        const triggers = [];
+        if (matchText) triggers.push({ trigger_type: 'description_contains', trigger_value: matchText, invert: 0 });
+        if (matchAccount) triggers.push({ trigger_type: 'source_account_is', trigger_value: matchAccount, invert: 0 });
+        if (!triggers.length) {
+          renderConflictBanner('txr-conflict-banner', []);
+          return;
+        }
+        const actions = tagsRaw
+          ? tagsRaw.split(',').map(s => s.trim()).filter(Boolean).map(t => ({ action_type: 'add_tag', action_value: t }))
+          : [];
+        try {
+          const res = await fetch('/api/method/family_erp.api.portal.check_automation_rule_conflicts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+            credentials: 'same-origin',
+            body: JSON.stringify({ match_all: 1, triggers, actions })
+          });
+          const json = await res.json();
+          renderConflictBanner('txr-conflict-banner', json.message?.conflicts || [], { closeModalFn: 'closeTxRuleModal' });
+        } catch (e) {
+          // ignore
+        }
+      }, 300);
+    }
+    async function submitTxAutomationRule(e, allowConflicts) {
+      if (e) e.preventDefault();
       const btn = document.getElementById('txr-submit-btn');
       if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
       try {
@@ -9143,16 +9686,26 @@ function _hasRuleForLog(log) {
             match_text: document.getElementById('txr-match-text')?.value || '',
             match_account: document.getElementById('txr-match-account')?.value || '',
             tags: document.getElementById('txr-tags')?.value || '',
-            apply_existing: document.getElementById('txr-apply-existing')?.checked ? 1 : 0
+            apply_existing: document.getElementById('txr-apply-existing')?.checked ? 1 : 0,
+            allow_conflicts: allowConflicts ? 1 : 0
           })
         });
         const json = await res.json();
-        if (!res.ok || json.exc || !json.message?.ok) {
+        const msg = json.message;
+        if (msg && msg.needs_confirmation) {
+          renderConflictBanner('txr-conflict-banner', msg.conflicts || [], {
+            closeModalFn: 'closeTxRuleModal',
+            saveAnywayFn: 'submitTxAutomationRule(null, true)',
+            saveAnywayLabel: 'Create Anyway'
+          });
+          return;
+        }
+        if (!res.ok || json.exc || !msg?.ok) {
           showToast('Failed to save automation rule', 'error');
           return;
         }
         closeTxRuleModal();
-        const cnt = json.message.updated_existing_count || 0;
+        const cnt = msg.updated_existing_count || 0;
         showToast('Automation rule saved (' + cnt + ' existing tx matched)', 'success');
         await Promise.allSettled([
           typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve(),
@@ -9187,7 +9740,7 @@ function _hasRuleForLog(log) {
     });
   </script>
 
-  <div id="tx-rule-modal" class="modal-backdrop" style="display:none;z-index:1060;" onclick="if(event.target===this) closeTxRuleModal()"><div class="modal-card" style="max-width:480px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;"><h3 style="margin:0;font-size:1.05rem;">Create Automation Rule</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="closeTxRuleModal()">&times;</button></div><form id="tx-rule-form" onsubmit="submitTxAutomationRule(event)"><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Rule Title</label><input type="text" id="txr-title" class="date-input" style="width:100%;" required></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Description Contains</label><input type="text" id="txr-match-text" class="date-input" style="width:100%;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Match Account (optional)</label><input type="text" id="txr-match-account" class="date-input" style="width:100%;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Apply Tags (comma separated)</label><input type="text" id="txr-tags" class="date-input" style="width:100%;"></div><label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;margin:0.75rem 0 1rem;cursor:pointer;"><input type="checkbox" id="txr-apply-existing" checked><span>Apply to existing matching transactions now</span></label><div style="display:flex;justify-content:flex-end;gap:0.5rem;"><button type="button" class="btn btn-outline" onclick="closeTxRuleModal()">Cancel</button><button type="submit" id="txr-submit-btn" class="btn btn-primary">Save &amp; Apply Rule</button></div></form></div></div>
+  <div id="tx-rule-modal" class="modal-backdrop" style="display:none;z-index:1060;" onclick="if(event.target===this) closeTxRuleModal()"><div class="modal-card" style="max-width:480px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.85rem;"><h3 style="margin:0;font-size:1.05rem;">Create Automation Rule</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="closeTxRuleModal()">&times;</button></div><form id="tx-rule-form" onsubmit="submitTxAutomationRule(event, false)"><div id="txr-conflict-banner" style="display:none;"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Rule Title</label><input type="text" id="txr-title" class="date-input" style="width:100%;" required></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Description Contains</label><input type="text" id="txr-match-text" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Match Account (optional)</label><input type="text" id="txr-match-account" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><div class="form-group" style="margin-bottom:0.65rem;"><label style="display:block;font-size:0.8rem;font-weight:600;margin-bottom:0.25rem;">Apply Tags (comma separated)</label><input type="text" id="txr-tags" class="date-input" style="width:100%;" oninput="scheduleTxRuleConflictCheck()"></div><label style="display:flex;align-items:center;gap:0.45rem;font-size:0.84rem;margin:0.75rem 0 1rem;cursor:pointer;"><input type="checkbox" id="txr-apply-existing" checked><span>Apply to existing matching transactions now</span></label><div style="display:flex;justify-content:flex-end;gap:0.5rem;"><button type="button" class="btn btn-outline" onclick="closeTxRuleModal()">Cancel</button><button type="submit" id="txr-submit-btn" class="btn btn-primary">Save &amp; Apply Rule</button></div></form></div></div>
   <!-- Receipt Lightbox -->
   <div id="att-lightbox" class="att-lightbox" onclick="if(event.target===this) closeAttachmentLightbox()">
     <div class="att-lightbox-inner">

@@ -285,3 +285,226 @@ def evaluate_rules(tx_payload, company=None, rules=None):
 		"matched_rules": matched_rules,
 		"skipped": skipped,
 	}
+
+
+_DESC_TRIGGER_TYPES = {
+	"description_contains",
+	"description_is",
+	"description_starts",
+	"description_ends",
+}
+_PRIMARY_OVERLAP_TYPES = _DESC_TRIGGER_TYPES | {"notes_contains", "tag_is"}
+_ACCOUNT_TRIGGER_TYPES = {"source_account_is", "destination_account_is"}
+_CONFLICT_ACTION_TYPES = {
+	"set_destination_account",
+	"set_source_account",
+	"convert_transfer",
+	"set_description",
+	"set_amount",
+}
+
+
+def _norm_trigger_tuple(tr):
+	t_type = (tr.get("trigger_type") or "").strip()
+	t_val = "" if tr.get("trigger_value") is None else str(tr.get("trigger_value")).strip().lower()
+	neg = cint(tr.get("negated"))
+	if "|" in t_val:
+		t_val = "|".join(sorted(set(_pipe_tokens(t_val))))
+	return (t_type, t_val, neg)
+
+
+def _norm_triggers_key(rule):
+	trigs = sorted(_norm_trigger_tuple(t) for t in (rule.get("triggers") or []))
+	return (cint(rule.get("match_all", 1)), tuple(trigs))
+
+
+def _pos_values(rule, t_type):
+	return [
+		("" if t.get("trigger_value") is None else str(t.get("trigger_value")).strip().lower())
+		for t in (rule.get("triggers") or [])
+		if (t.get("trigger_type") or "").strip() == t_type and not cint(t.get("negated"))
+	]
+
+
+def _tokens_overlap(vals_a, vals_b):
+	toks_a = [tok for v in vals_a for tok in (_pipe_tokens(v) or [v]) if tok]
+	toks_b = [tok for v in vals_b for tok in (_pipe_tokens(v) or [v]) if tok]
+	for a in toks_a:
+		for b in toks_b:
+			if a == b or a in b or b in a:
+				return True
+	return False
+
+
+def _rules_disjoint(r1, r2):
+	for t_type in ("transaction_type", "source_account_is", "destination_account_is"):
+		v1 = set(_pos_values(r1, t_type)) - {""}
+		v2 = set(_pos_values(r2, t_type)) - {""}
+		if v1 and v2 and not (v1 & v2):
+			return True
+
+	a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
+	a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]
+	if a1 and a2 and not (set(a1) & set(a2)):
+		return True
+
+	n1 = [v for v in _pos_values(r1, "notes_contains") if v]
+	n2 = [v for v in _pos_values(r2, "notes_contains") if v]
+	if n1 and n2 and not _tokens_overlap(n1, n2):
+		return True
+
+	return False
+
+
+def _desc_tokens_overlap(ty1, a, ty2, b):
+	if ty1 == "description_is" and ty2 == "description_is":
+		return a == b
+	if ty1 == "description_is":
+		if ty2 == "description_starts":
+			return a.startswith(b)
+		if ty2 == "description_ends":
+			return a.endswith(b)
+		return b in a
+	if ty2 == "description_is":
+		if ty1 == "description_starts":
+			return b.startswith(a)
+		if ty1 == "description_ends":
+			return b.endswith(a)
+		return a in b
+	return a == b or a in b or b in a
+
+
+def _find_trigger_overlap_reason(r1, r2):
+	def _extract(rule, allowed):
+		return [
+			((t.get("trigger_type") or "").strip(), ("" if t.get("trigger_value") is None else str(t.get("trigger_value")).strip().lower()))
+			for t in (rule.get("triggers") or [])
+			if not cint(t.get("negated")) and (t.get("trigger_type") or "").strip() in allowed
+		]
+
+	d1 = _extract(r1, _DESC_TRIGGER_TYPES)
+	d2 = _extract(r2, _DESC_TRIGGER_TYPES)
+	if d1 and d2:
+		for ty1, v1 in d1:
+			toks1 = _pipe_tokens(v1) or ([v1] if v1 else [])
+			for ty2, v2 in d2:
+				toks2 = _pipe_tokens(v2) or ([v2] if v2 else [])
+				for a in toks1:
+					for b in toks2:
+						if len(a) < 2 or len(b) < 2:
+							continue
+						if _desc_tokens_overlap(ty1, a, ty2, b):
+							return f"Overlapping description: '{a}' vs '{b}'"
+		if cint(r1.get("match_all", 1)) and cint(r2.get("match_all", 1)):
+			return None
+
+	p1 = _extract(r1, _PRIMARY_OVERLAP_TYPES)
+	p2 = _extract(r2, _PRIMARY_OVERLAP_TYPES)
+	for ty1, v1 in p1:
+		if ty1 in _DESC_TRIGGER_TYPES:
+			continue
+		toks1 = _pipe_tokens(v1) or ([v1] if v1 else [])
+		for ty2, v2 in p2:
+			if ty1 != ty2:
+				continue
+			toks2 = _pipe_tokens(v2) or ([v2] if v2 else [])
+			for a in toks1:
+				for b in toks2:
+					if len(a) < 2 or len(b) < 2:
+						continue
+					if a == b or a in b or b in a:
+						return f"Overlapping {ty1}: '{a}' vs '{b}'"
+
+	# Only treat shared account triggers as an overlap when neither rule narrows by description/notes/tag
+	if not p1 and not p2:
+		a1 = _extract(r1, _ACCOUNT_TRIGGER_TYPES)
+		a2 = _extract(r2, _ACCOUNT_TRIGGER_TYPES)
+		for ty1, v1 in a1:
+			for ty2, v2 in a2:
+				if ty1 == ty2 and v1 and v1 == v2:
+					return f"Overlapping {ty1}: '{v1}'"
+	return None
+
+
+def _actions_conflict(r1, r2):
+	map1 = {}
+	for a in (r1.get("actions") or []):
+		at = (a.get("action_type") or "").strip()
+		av = "" if a.get("action_value") is None else str(a.get("action_value")).strip().lower()
+		map1.setdefault(at, set()).add(av)
+
+	map2 = {}
+	for a in (r2.get("actions") or []):
+		at = (a.get("action_type") or "").strip()
+		av = "" if a.get("action_value") is None else str(a.get("action_value")).strip().lower()
+		map2.setdefault(at, set()).add(av)
+
+	if ("skip_transaction" in map1) != ("skip_transaction" in map2) and (map1 and map2):
+		return True
+
+	if ("convert_transfer" in map1 and ("set_destination_account" in map2 or "set_source_account" in map2)) or (
+		"convert_transfer" in map2 and ("set_destination_account" in map1 or "set_source_account" in map1)
+	):
+		return True
+
+	for at in _CONFLICT_ACTION_TYPES:
+		if at in map1 and at in map2 and map1[at] != map2[at]:
+			return True
+	return False
+
+
+def _actions_summary(rule):
+	parts = []
+	for a in (rule.get("actions") or []):
+		at = (a.get("action_type") or "").strip()
+		av = "" if a.get("action_value") is None else str(a.get("action_value")).strip()
+		parts.append(f"{at}: {av}" if av else at)
+	return ", ".join(parts)
+
+
+def find_rule_conflicts(candidate_rule, existing_rules, exclude_name=None):
+	"""Finds exact duplicates, action conflicts, and overlapping triggers for candidate_rule."""
+	cand_key = _norm_triggers_key(candidate_rule)
+	conflicts = []
+	for ex in (existing_rules or []):
+		ex_name = ex.get("name")
+		if exclude_name and ex_name == exclude_name:
+			continue
+		if _rules_disjoint(candidate_rule, ex):
+			continue
+
+		if cand_key == _norm_triggers_key(ex) and cand_key[1]:
+			kind = "exact_duplicate"
+			reason = "Exact duplicate trigger set"
+		else:
+			overlap_reason = _find_trigger_overlap_reason(candidate_rule, ex)
+			if not overlap_reason:
+				continue
+			if _actions_conflict(candidate_rule, ex):
+				kind = "action_conflict"
+				reason = f"{overlap_reason} with conflicting actions"
+			else:
+				kind = "overlap"
+				reason = overlap_reason
+
+		conflicts.append(
+			{
+				"rule_name": ex_name,
+				"title": ex.get("title") or "",
+				"rule_group": ex.get("rule_group") or "",
+				"is_active": cint(ex.get("is_active", 1)),
+				"kind": kind,
+				"reason": reason,
+				"actions_summary": _actions_summary(ex),
+			}
+		)
+	return conflicts
+
+
+def compute_all_rule_conflicts(rules):
+	"""Returns {rule_name: [conflict_dicts]} for all rules in the provided list."""
+	out = {}
+	for r in (rules or []):
+		r_name = r.get("name")
+		out[r_name] = find_rule_conflicts(r, rules, exclude_name=r_name)
+	return out
