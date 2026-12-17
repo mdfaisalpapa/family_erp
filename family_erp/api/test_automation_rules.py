@@ -1,73 +1,95 @@
 import types
 import unittest
 from unittest.mock import patch
-import frappe
-from family_erp.api.automation_rules import _load_active_rules, _rule_matches_je, _trigger_matches
+
+from family_erp.utils.rules_engine import evaluate_rules
 from family_erp.utils.tags import parse_tags
 
 
 class TestAutomationRules(unittest.TestCase):
-	def _make_je(self, user_remark="", remark="", name="ACC-JV-0001", accounts=None):
-		acc_rows = []
-		for a in (accounts or []):
-			if isinstance(a, dict):
-				acc_rows.append(types.SimpleNamespace(**a))
-			else:
-				acc_rows.append(types.SimpleNamespace(account=a, credit=100, debit=0))
-		return types.SimpleNamespace(
-			user_remark=user_remark,
-			remark=remark,
-			name=name,
-			accounts=acc_rows,
-		)
+	def _make_payload(
+		self,
+		description="",
+		source_account="",
+		destination_account="",
+		amount=100,
+		transaction_type="Expense",
+		tags=None,
+	):
+		return {
+			"transaction_type": transaction_type,
+			"description": description,
+			"source_account": source_account,
+			"destination_account": destination_account,
+			"notes": description,
+			"amount": amount,
+			"tags": list(tags or []),
+		}
 
 	def test_parse_tags_deduplicates_and_strips(self):
 		self.assertEqual(parse_tags(" food, Groceries , food , "), ["food", "Groceries"])
 		self.assertEqual(parse_tags(["a", " b ", "a", ""]), ["a", "b"])
 		self.assertEqual(parse_tags("x\ny,x", split_newlines=True), ["x", "y"])
 
-	def test_trigger_operators(self):
-		je = self._make_je(user_remark="Swiggy Order 123", accounts=["HDFC Bank - FH"])
-		self.assertTrue(_trigger_matches(je, "description_contains", "swiggy"))
-		self.assertTrue(_trigger_matches(je, "description_starts", "Swiggy"))
-		self.assertFalse(_trigger_matches(je, "description_starts", "Order"))
-		self.assertTrue(_trigger_matches(je, "description_ends", "123"))
-		self.assertTrue(_trigger_matches(je, "description_is", "swiggy order 123"))
-		self.assertFalse(_trigger_matches(je, "description_is", "swiggy"))
-		self.assertTrue(_trigger_matches(je, "source_account_is", "HDFC Bank - FH"))
-		self.assertFalse(_trigger_matches(je, "source_account_is", "ICICI Bank - FH"))
-
-	def test_rule_matches_all_vs_any(self):
-		je = self._make_je(user_remark="Uber Ride", accounts=["HDFC Bank - FH"])
-		triggers = [
-			{"trigger_type": "description_contains", "trigger_value": "uber"},
-			{"trigger_type": "source_account_is", "trigger_value": "ICICI Bank - FH"},
-		]
-		self.assertFalse(_rule_matches_je(je, triggers, match_all=1))
-		self.assertTrue(_rule_matches_je(je, triggers, match_all=0))
-
-	def test_finding_a_source_vs_destination_account(self):
-		je = self._make_je(
-			accounts=[
-				{"account": "HDFC Bank - FH", "credit_in_account_currency": 500, "debit_in_account_currency": 0},
-				{"account": "Groceries - FH", "credit_in_account_currency": 0, "debit_in_account_currency": 500},
-			]
+	def test_trigger_operators_via_rules_engine(self):
+		payload = self._make_payload(
+			description="Swiggy Order 123",
+			source_account="HDFC Bank - FH",
+			destination_account="Dining - FH",
 		)
-		self.assertTrue(_trigger_matches(je, "source_account_is", "HDFC Bank - FH"))
-		self.assertFalse(_trigger_matches(je, "destination_account_is", "HDFC Bank - FH"))
-		self.assertTrue(_trigger_matches(je, "destination_account_is", "Groceries - FH"))
-		self.assertFalse(_trigger_matches(je, "source_account_is", "Groceries - FH"))
+		rules = [
+			{
+				"name": "r_contains",
+				"title": "Contains",
+				"match_all": 1,
+				"stop_processing": 0,
+				"triggers": [{"trigger_type": "description_contains", "trigger_value": "swiggy", "negated": 0}],
+				"actions": [{"action_type": "add_tag", "action_value": "food"}],
+			}
+		]
+		res = evaluate_rules(payload, company="Family", rules=rules)
+		self.assertEqual([m["rule_name"] for m in res["matched_rules"]], ["r_contains"])
+		self.assertIn("food", res["payload"]["tags"])
 
-	def test_finding_b_description_ignores_je_name(self):
-		je = self._make_je(user_remark="Coffee Shop", name="ACC-JV-2026-0001")
-		self.assertFalse(_trigger_matches(je, "description_contains", "ACC-JV"))
-		self.assertTrue(_trigger_matches(je, "description_contains", "coffee"))
+		starts_rule = [{
+			"name": "r_starts",
+			"title": "Starts",
+			"match_all": 1,
+			"stop_processing": 0,
+			"triggers": [{"trigger_type": "description_starts", "trigger_value": "Order", "negated": 0}],
+			"actions": [{"action_type": "add_tag", "action_value": "bad"}],
+		}]
+		self.assertEqual(evaluate_rules(payload, company="Family", rules=starts_rule)["matched_rules"], [])
 
-	def test_finding_d_load_active_rules_filters_inactive_groups(self):
-		with patch.object(frappe, "get_all", return_value=[]) as mock_get_all:
-			self.assertEqual(_load_active_rules(), [])
-			mock_get_all.assert_called_once_with(
-				"Family Rule Group",
-				filters={"is_active": 1},
-				pluck="name",
-			)
+		end_and_is_rules = [{
+			"name": "r_exact",
+			"title": "Exact",
+			"match_all": 1,
+			"stop_processing": 0,
+			"triggers": [
+				{"trigger_type": "description_ends", "trigger_value": "123", "negated": 0},
+				{"trigger_type": "description_is", "trigger_value": "swiggy order 123", "negated": 0},
+				{"trigger_type": "source_account_is", "trigger_value": "HDFC Bank - FH", "negated": 0},
+				{"trigger_type": "destination_account_is", "trigger_value": "Dining - FH", "negated": 0},
+			],
+			"actions": [{"action_type": "add_tag", "action_value": "matched"}],
+		}]
+		self.assertEqual(
+			[m["rule_name"] for m in evaluate_rules(payload, company="Family", rules=end_and_is_rules)["matched_rules"]],
+			["r_exact"],
+		)
+
+	def test_rule_matches_all_vs_any_and_negated(self):
+		payload = self._make_payload(description="Uber Ride", source_account="HDFC Bank - FH")
+		triggers = [
+			{"trigger_type": "description_contains", "trigger_value": "uber", "negated": 0},
+			{"trigger_type": "source_account_is", "trigger_value": "ICICI Bank - FH", "negated": 0},
+		]
+		rule_all = [{"name": "all", "match_all": 1, "triggers": triggers, "actions": []}]
+		rule_any = [{"name": "any", "match_all": 0, "triggers": triggers, "actions": []}]
+		self.assertEqual(evaluate_rules(payload, company="Family", rules=rule_all)["matched_rules"], [])
+		self.assertEqual([m["rule_name"] for m in evaluate_rules(payload, company="Family", rules=rule_any)["matched_rules"]], ["any"])
+
+		with patch("family_erp.utils.rules_engine.get_active_rules", return_value=rule_any) as mock_active:
+			evaluate_rules(payload, company="Family")
+			mock_active.assert_called_once()
