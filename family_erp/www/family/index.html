@@ -5295,7 +5295,7 @@ function _hasRuleForLog(log) {
     }
 
     function showTab(tabId, btn) {
-      if (AUTOMATION_SUBTABS.has(tabId)) {
+      if (tabId !== 'automation' && AUTOMATION_SUBTABS.has(tabId)) {
         showTab('automation');
         switchAutomationTab(tabId);
         return;
