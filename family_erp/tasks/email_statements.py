@@ -24,16 +24,39 @@ def get_company_inbox_name(company):
     return f"{INBOX_PREFIX}{company}"
 
 
+def _extract_bare_email(raw):
+    val = (raw or "").strip()
+    m = re.search(r"<([^>]+)>", val)
+    return (m.group(1) if m else val).strip().lower()
+
+
+def _get_company_forwarders(company):
+    if not company:
+        return []
+    rows = frappe.get_all(
+        "Statement Forwarder",
+        filters={"parent": "Family Accounting Settings", "parenttype": "Family Accounting Settings", "company": company},
+        pluck="email",
+    )
+    out = []
+    for r in (rows or []):
+        val = r.get("email") if isinstance(r, dict) else r
+        clean = (val or "").strip().lower()
+        if clean:
+            out.append(clean)
+    return out
+
+
 def _resolve_company_inboxes(company=None):
-    """Return list of (company_or_none, email_account_name) pairs to poll."""
+    """Return list of (company, email_account_name) pairs to poll."""
     pairs = []
     seen = set()
+    primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
     if company:
         inbox = get_company_inbox_name(company)
         if frappe.db.exists("Email Account", {"name": inbox, "enable_incoming": 1}):
             pairs.append((company, inbox))
             seen.add(inbox)
-        primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
         if primary == company:
             fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
             if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
@@ -47,9 +70,10 @@ def _resolve_company_inboxes(company=None):
             pairs.append((comp, ea))
             seen.add(ea)
 
-    fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
-    if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
-        pairs.append((None, fallback))
+    if primary:
+        fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+        if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+            pairs.append((primary, fallback))
     return pairs
 
 
@@ -76,38 +100,62 @@ def poll_and_import_statements(company=None):
         return 0
 
     processed = 0
+    warned_no_forwarders = set()
     for inbox_company, email_account in inboxes:
         rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
         if not rules:
             continue
-        for msg in _fetch_unread_statement_messages(email_account=email_account):
+        forwarders = _get_company_forwarders(inbox_company)
+        if not forwarders and inbox_company not in warned_no_forwarders:
+            warned_no_forwarders.add(inbox_company)
+            frappe.log_error(
+                title=f"Statement poll warning: {inbox_company}",
+                message=f"No forwarders configured for company {inbox_company}; running in permissive mode.",
+            )
+        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account), start=1):
             mid = (msg.get("message_id") or "").strip()
             if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
                 continue
 
-            matched = _match_rule(rules, msg)
-            log_doc = frappe.get_doc({
-                "doctype": "Email Statement Log",
-                "message_id": mid,
-                "received_on": msg.get("received_on"),
-                "from_address": (msg.get("from_address") or "").strip(),
-                "subject": (msg.get("subject") or "").strip(),
-                "statement_rule": matched["name"] if matched else None,
-                "company": matched["company"] if matched else inbox_company,
-                "target_account": matched["target_account"] if matched else None,
-                "status": "Fetched" if matched else "Unmatched"
-            })
+            sp_name = f"poll_stmt_msg_{idx}"
+            try:
+                frappe.db.savepoint(sp_name)
+                outer_email = _extract_bare_email(msg.get("from_address"))
+                sender_trusted = (not forwarders) or (outer_email in forwarders)
+                if not sender_trusted:
+                    matched = None
+                else:
+                    matched = _match_rule(rules, msg)
+                log_doc = frappe.get_doc({
+                    "doctype": "Email Statement Log",
+                    "message_id": mid,
+                    "received_on": msg.get("received_on"),
+                    "from_address": (msg.get("from_address") or "").strip(),
+                    "subject": (msg.get("subject") or "").strip(),
+                    "statement_rule": matched["name"] if matched else None,
+                    "company": matched["company"] if matched else inbox_company,
+                    "target_account": matched["target_account"] if matched else None,
+                    "status": "Fetched" if matched else "Unmatched",
+                    "error_log": "" if sender_trusted else "Sender not trusted",
+                })
 
-            att = _pick_matching_attachment(msg.get("attachments") or [], matched)
-            if att:
-                fdoc = _save_private_attachment(att["filename"], att["content"])
-                log_doc.attachment_file = fdoc.file_url
-                log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
+                att = _pick_matching_attachment(msg.get("attachments") or [], matched)
+                if att:
+                    fdoc = _save_private_attachment(att["filename"], att["content"])
+                    log_doc.attachment_file = fdoc.file_url
+                    log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
 
-            log_doc.insert(ignore_permissions=True)
-            processed += 1
-            if matched and log_doc.attachment_file:
-                parse_statement_log(log_doc.name)
+                log_doc.insert(ignore_permissions=True)
+                if matched and log_doc.attachment_file:
+                    parse_statement_log(log_doc.name)
+                processed += 1
+            except Exception as exc:
+                frappe.db.rollback(save_point=sp_name)
+                frappe.log_error(
+                    title=f"Statement poll failed: {mid[:80]}",
+                    message=f"{exc}\n{frappe.get_traceback()}"
+                )
+                continue
     return processed
 
 
@@ -123,6 +171,7 @@ def parse_statement_log(log_name):
             log_doc.detected_accounts = ", ".join(parse_meta.get("detected_suffixes") or [])
         log_doc.set("staged_rows", [])
         seen_counts = {}
+        prior_debits = []
         for idx, item in enumerate(raw_rows, start=1):
             row_target = item.get("target_account") or log_doc.target_account
             base_rh = _compute_row_hash(row_target, item, occurrence=1)
@@ -169,11 +218,44 @@ def parse_statement_log(log_name):
             fam_company = ""
             fam_tx_type = ""
             fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
+            norm_narr = _normalize_refund_narration(item.get("narration"))
+            cur_date = getdate(item.get("tx_date"))
+            cur_amt = abs(flt(item.get("amount")))
+            is_credit_side = (orig_tx_type == "Income") or (flt(item.get("amount")) < 0)
+            if not fam_map and is_credit_side and norm_narr and not _is_non_refund_credit(item.get("narration"), orig_tx_type, item.get("amount")):
+                candidates = [
+                    d for d in prior_debits
+                    if d["norm_narr"] == norm_narr and d["tx_date"] <= cur_date
+                ]
+                if candidates:
+                    candidates.sort(key=lambda d: (1 if abs(d["amount"] - cur_amt) < 0.01 else 0, d["tx_date"], d["idx"]))
+                    best = candidates[-1]
+                    if best.get("fam_map"):
+                        fam_map = best["fam_map"]
+                        fam_company = best["fam_company"]
+                        tx_type = "Family"
+                        fam_tx_type = "Refund on Behalf"
+                        suggested = best["suggested"]
+                    elif best.get("suggested") and best.get("was_expense"):
+                        suggested = best["suggested"]
+                        tx_type = "Income"
             if fam_map:
                 orig_dir = tx_type
                 tx_type = "Family"
                 fam_company = fam_map.family_company
-                fam_tx_type = "Settlement Received" if orig_dir == "Income" else "Expense Paid on Behalf"
+                if not fam_tx_type:
+                    fam_tx_type = "Settlement Received" if orig_dir == "Income" else ("Refund on Behalf" if float(item.get("amount") or 0) < 0 else "Expense Paid on Behalf")
+            if not is_credit_side and norm_narr and suggested:
+                prior_debits.append({
+                    "idx": idx,
+                    "norm_narr": norm_narr,
+                    "tx_date": cur_date,
+                    "amount": cur_amt,
+                    "suggested": suggested,
+                    "fam_map": fam_map,
+                    "fam_company": fam_company,
+                    "was_expense": (orig_tx_type == "Expense" and not fam_map),
+                })
             log_doc.append("staged_rows", {
                 "line_no": idx,
                 "tx_date": item["tx_date"],
@@ -199,6 +281,7 @@ def parse_statement_log(log_name):
         if rule.auto_import:
             import_staged_rows(log_doc.name)
     except Exception as exc:
+        log_doc.reload()
         log_doc.status = "Failed"
         log_doc.error_log = frappe.get_traceback()
         log_doc.save(ignore_permissions=True)
@@ -208,30 +291,71 @@ def parse_statement_log(log_name):
 def import_staged_rows(log_name):
     log_doc = frappe.get_doc("Email Statement Log", log_name)
     imported = 0
-    skipped = log_doc.rows_skipped or 0
-    for row in log_doc.staged_rows:
-        if row.stage_status != "Pending":
+    errors = 0
+    error_messages = []
+    for idx, row in enumerate(log_doc.staged_rows, start=1):
+        if row.stage_status not in ("Pending", "Error"):
             continue
-        ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
-        if ref_doctype == "Skipped":
-            row.stage_status = "Skipped"
-            row.notes = ref_name or "Skipped by rule"
-            skipped += 1
+        sp_name = f"import_staged_row_{idx}"
+        try:
+            frappe.db.savepoint(sp_name)
+            ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
+            if ref_doctype == "Skipped":
+                row.stage_status = "Skipped"
+                row.notes = ref_name or "Skipped by rule"
+                row.db_set({"stage_status": row.stage_status, "notes": row.notes}, update_modified=False)
+                continue
+            if ref_doctype == "Unmatched":
+                row.notes = ref_name or "No counter account resolved"
+                row.db_set({"notes": row.notes}, update_modified=False)
+                continue
+            row.stage_status = "Imported"
+            row.imported_reference = f"{ref_doctype}: {ref_name}"
+            row.notes = ""
+            row.db_set(
+                {
+                    "stage_status": row.stage_status,
+                    "imported_reference": row.imported_reference,
+                    "notes": row.notes,
+                },
+                update_modified=False,
+            )
+            imported += 1
+        except Exception as exc:
+            frappe.db.rollback(save_point=sp_name)
+            row.stage_status = "Error"
+            row.notes = str(exc)[:500]
+            row.db_set({"stage_status": row.stage_status, "notes": row.notes}, update_modified=False)
+            errors += 1
+            clean_err = " ".join(_strip_html(str(exc)).split())[:200]
+            if clean_err and clean_err not in error_messages and len(error_messages) < 5:
+                error_messages.append(clean_err)
+            frappe.log_error(
+                title=f"Statement row import failed: {log_name} row {idx}",
+                message=f"{exc}\n{frappe.get_traceback()}",
+            )
             continue
-        if ref_doctype == "Unmatched":
-            row.notes = ref_name or "No counter account resolved"
-            continue
-        row.stage_status = "Imported"
-        row.imported_reference = f"{ref_doctype}: {ref_name}"
-        imported += 1
-    log_doc.rows_imported = imported
-    log_doc.rows_skipped = skipped
-    if imported and any(r.stage_status == "Pending" for r in log_doc.staged_rows):
+
+    total_imported = sum(1 for r in log_doc.staged_rows if r.stage_status == "Imported")
+    total_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
+    has_pending = any(r.stage_status == "Pending" for r in log_doc.staged_rows)
+    has_error = any(r.stage_status == "Error" for r in log_doc.staged_rows)
+
+    log_doc.rows_imported = total_imported
+    log_doc.rows_skipped = total_skipped
+    if total_imported and (has_pending or has_error):
         log_doc.status = "Partial"
-    elif imported:
+    elif total_imported:
         log_doc.status = "Imported"
+    elif has_error:
+        log_doc.status = "Failed"
     log_doc.save(ignore_permissions=True)
-    return {"imported": imported, "skipped": skipped}
+    return {
+        "imported": imported,
+        "skipped": total_skipped,
+        "errors": errors,
+        "error_messages": error_messages,
+    }
 
 
 def _strip_html(html_text):
@@ -241,6 +365,21 @@ def _strip_html(html_text):
     text = re.sub(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?/?>", " ", text)
     text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
     return text
+
+
+def retry_error_rows(log_name):
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    for row in (log_doc.staged_rows or []):
+        if row.stage_status == "Error":
+            row.stage_status = "Pending"
+            row.notes = ""
+            dup = _staged_duplicate_reason(row.row_hash, exclude_log=log_name)
+            if dup:
+                row.stage_status = "Duplicate"
+                row.notes = dup
+    log_doc.flags.ignore_permissions = True
+    log_doc.save(ignore_permissions=True)
+    return import_staged_rows(log_name)
 
 
 def _extract_forwarded_senders(body):
@@ -259,6 +398,53 @@ def _extract_forwarded_senders(body):
     return candidates
 
 
+def _extract_forwarded_date(body):
+    """Extract original received/sent datetime from forwarded email headers as 'YYYY-MM-DD HH:MM:SS' or None."""
+    if not body:
+        return None
+    from datetime import datetime
+    from email.utils import parsedate_to_datetime
+
+    plain = _strip_html(body).replace("\u202f", " ").replace("\u00a0", " ").replace("\r", "")
+    formats = (
+        "%a, %d %b %Y %H:%M",
+        "%a, %d %b %Y %H:%M:%S",
+        "%a, %d %b %Y %I:%M %p",
+        "%a, %d %b %Y %I:%M:%S %p",
+        "%a, %b %d, %Y %I:%M %p",
+        "%a, %b %d, %Y %I:%M:%S %p",
+        "%a, %b %d, %Y, %I:%M %p",
+        "%a, %b %d, %Y %H:%M",
+        "%d %b %Y %H:%M",
+        "%d %b %Y %I:%M %p",
+        "%A, %B %d, %Y %I:%M %p",
+        "%A, %B %d, %Y %H:%M",
+        "%A, %d %B %Y %I:%M %p",
+        "%A, %d %B %Y %H:%M",
+        "%B %d, %Y %I:%M %p",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    )
+    for m in re.finditer(r"(?im)^\s*(?:>+\s*)?(?:date|sent)\s*:\s*(.+)$", plain):
+        raw = m.group(1).strip()
+        if not raw:
+            continue
+        cleaned = re.sub(r"\bSept\b", "Sep", raw, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s+at\s+", " ", cleaned, flags=re.IGNORECASE)
+        try:
+            dt = parsedate_to_datetime(cleaned)
+            if dt is not None:
+                return dt.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            pass
+        for fmt in formats:
+            try:
+                return datetime.strptime(cleaned, fmt).strftime("%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+    return None
+
+
 def _normalize_subject(subject):
     """Strip leading Fwd:/FW:/Re: prefixes for rule matching."""
     if not subject:
@@ -266,8 +452,21 @@ def _normalize_subject(subject):
     return re.sub(r"^(?:\s*(?:fwd|fw|re)\s*:\s*)+", "", subject, flags=re.IGNORECASE).strip()
 
 
+def _sender_matches_pattern(sender, fp):
+    s = _extract_bare_email(sender)
+    if not s or not fp:
+        return False
+    if s == fp:
+        return True
+    if any(ch in fp for ch in ("*", "?", "[")):
+        return fnmatch.fnmatchcase(s, fp)
+    if "@" not in fp:
+        return s.endswith("@" + fp) or s.endswith("." + fp)
+    return False
+
+
 def _match_rule(rules, msg):
-    outer_sender = (msg.get("from_address") or "").strip().lower()
+    outer_sender = _extract_bare_email(msg.get("from_address"))
     forwarded_senders = _extract_forwarded_senders(msg.get("body") or "")
     senders = [s for s in [outer_sender] + forwarded_senders if s]
     raw_subject = (msg.get("subject") or "").strip()
@@ -277,16 +476,23 @@ def _match_rule(rules, msg):
 
     for rule in rules:
         fp = (rule.get("from_pattern") or "").strip().lower()
-        if fp and not any(fnmatch.fnmatchcase(s, fp) or fp in s for s in senders):
+        if fp and not any(_sender_matches_pattern(s, fp) for s in senders):
             continue
         sp = (rule.get("subject_pattern") or "").strip()
-        if sp and not any(
-            re.search(sp, subj, re.IGNORECASE)
-            or sp.lower() in subj.lower()
-            or fnmatch.fnmatchcase(subj.lower(), sp.lower())
-            for subj in subjects
-        ):
-            continue
+        if sp:
+            matched_subj = False
+            for subj in subjects:
+                try:
+                    if re.search(sp, subj, re.IGNORECASE):
+                        matched_subj = True
+                        break
+                except re.error:
+                    pass
+                if sp.lower() in subj.lower() or fnmatch.fnmatchcase(subj.lower(), sp.lower()):
+                    matched_subj = True
+                    break
+            if not matched_subj:
+                continue
         if attachments and rule.get("filename_pattern"):
             pats = [p.strip() for p in rule["filename_pattern"].split(",") if p.strip()]
             if not any(fnmatch.fnmatchcase((a.get("filename") or "").lower(), p.lower()) for a in attachments for p in pats):
@@ -299,6 +505,11 @@ def _pick_matching_attachment(attachments, rule):
     if not attachments:
         return None
     if not rule or not rule.get("filename_pattern"):
+        stmt_exts = (".pdf", ".csv", ".xlsx", ".xls")
+        for att in attachments:
+            fn = (att.get("filename") or "").lower()
+            if fn.endswith(stmt_exts):
+                return att
         return attachments[0]
     pats = [p.strip().lower() for p in rule["filename_pattern"].split(",") if p.strip()]
     for att in attachments:
@@ -317,6 +528,23 @@ def _save_private_attachment(filename, content):
     }).save(ignore_permissions=True)
 
 
+def _normalize_refund_narration(text):
+    import re
+    s = str(text or "").strip().upper()
+    s = re.sub(r"^(?:PTM\*|UPI/|IMPS/|NEFT-|RTGS-|POS\s+)", "", s)
+    s = re.sub(r"\s+(?:GURGAON|BENGALURU|BANGALORE|CHENNAI|MUMBAI|DELHI|HYDERABAD|PUNE)\s+IN$", "", s)
+    s = re.sub(r"\s+IN$", "", s)
+    s = re.sub(r"[^A-Z0-9]+", " ", s).strip()
+    return re.sub(r"\s+", " ", s)
+
+
+def _is_non_refund_credit(narration, tx_type, amount):
+    upper = str(narration or "").strip().upper()
+    if any(k in upper for k in ("PAYMENT RECEIVED", "CASHBACK", "CARD CASHBACK", "AUTO DEBIT", "INTEREST")):
+        return True
+    return tx_type == "Income" or flt(amount) < 0
+
+
 def _compute_row_hash(account, item, occurrence=1):
     raw_narr = (item.get("narration") or "").strip().lower()
     norm_narr = " ".join(raw_narr.split())
@@ -329,7 +557,7 @@ def _compute_row_hash(account, item, occurrence=1):
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
+def _staged_duplicate_reason(row_hash, exclude_log=None):
     staged_filters = {"row_hash": row_hash, "stage_status": ["in", ["Pending", "Imported"]]}
     if exclude_log:
         staged_filters["parent"] = ["!=", exclude_log]
@@ -340,17 +568,32 @@ def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     )
     if existing:
         return "Duplicate row"
+    return ""
+
+
+def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
+    staged_dup = _staged_duplicate_reason(row_hash, exclude_log=exclude_log)
+    if staged_dup:
+        return staged_dup
     tx_dt = item.get("tx_date")
     tx_tp = item.get("tx_type")
     amt = round(flt(item.get("amount") or 0), 2)
     if account and tx_dt and amt > 0:
-        side_col = "debit" if tx_tp == "Income" else "credit"
-        gl_count = frappe.db.sql(
-            f"""SELECT COUNT(*) FROM `tabGL Entry`
-                WHERE account = %s AND posting_date = %s AND is_cancelled = 0
-                  AND ABS({side_col} - %s) < 0.01""",
-            (account, tx_dt, amt),
-        )[0][0]
+        if tx_tp == "Transfer":
+            gl_count = frappe.db.sql(
+                """SELECT COUNT(*) FROM `tabGL Entry`
+                    WHERE account = %s AND posting_date = %s AND is_cancelled = 0
+                      AND (ABS(debit - %s) < 0.01 OR ABS(credit - %s) < 0.01)""",
+                (account, tx_dt, amt, amt),
+            )[0][0]
+        else:
+            side_col = "debit" if tx_tp == "Income" else "credit"
+            gl_count = frappe.db.sql(
+                f"""SELECT COUNT(*) FROM `tabGL Entry`
+                    WHERE account = %s AND posting_date = %s AND is_cancelled = 0
+                      AND ABS({side_col} - %s) < 0.01""",
+                (account, tx_dt, amt),
+            )[0][0]
         if gl_count >= (occurrence or 1):
             return "Already in ledger"
     return ""
@@ -1012,10 +1255,12 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
     elif isinstance(rule, dict):
         pwd = rule.get("pdf_password")
     pdf_stream = io.BytesIO(raw_bytes)
-    if pwd:
-        reader = PdfReader(pdf_stream)
-        if reader.is_encrypted:
-            reader.decrypt(pwd)
+    reader = PdfReader(pdf_stream)
+    if reader.is_encrypted:
+        if not pwd:
+            raise ValueError("PDF is password protected; set the PDF Password on the rule.")
+        if not reader.decrypt(pwd):
+            raise ValueError("Incorrect PDF password.")
         writer = io.BytesIO()
         from pypdf import PdfWriter
         pw = PdfWriter()
@@ -1023,6 +1268,7 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             pw.add_page(page)
         pw.write(writer)
         pdf_stream = io.BytesIO(writer.getvalue())
+    pdf_stream.seek(0)
 
     mappings = _parse_account_mappings(rule)
     pkey = (getattr(rule, "parser_key", "auto") or "auto").lower()
@@ -1163,7 +1409,7 @@ def _create_ledger_entry_for_row(log_doc, row):
         if not fam_company:
             fam_company = fam_map.family_company
         if not fam_tx_type:
-            fam_tx_type = "Settlement Received" if tx_type == "Income" else "Expense Paid on Behalf"
+            fam_tx_type = "Settlement Received" if tx_type == "Income" else ("Refund on Behalf" if float(getattr(row, "amount", 0) or 0) < 0 else "Expense Paid on Behalf")
         tx_type = "Family"
 
     if tx_type == "Family" and fam_company:
@@ -1236,17 +1482,27 @@ def _fetch_unread_statement_messages(email_account=None):
     if not email_account:
         return []
 
-    comms = frappe.get_all(
-        "Communication",
-        filters={
-            "communication_type": "Communication",
-            "sent_or_received": "Received",
-            "email_account": email_account,
-        },
-        fields=["name", "message_id", "sender", "subject", "content", "text_content", "communication_date", "creation"],
-        order_by="creation desc",
-        limit=50,
-    )
+    comms = []
+    page_size = 100
+    max_fetch = 500
+    for start in range(0, max_fetch, page_size):
+        batch = frappe.get_all(
+            "Communication",
+            filters={
+                "communication_type": "Communication",
+                "sent_or_received": "Received",
+                "email_account": email_account,
+            },
+            fields=["name", "message_id", "sender", "subject", "content", "text_content", "communication_date", "creation"],
+            order_by="creation desc",
+            start=start,
+            page_length=page_size,
+        )
+        if not batch:
+            break
+        comms.extend(batch)
+        if len(batch) < page_size:
+            break
     messages = []
     for c in comms:
         mid = (c.get("message_id") or c.get("name") or "").strip()
@@ -1269,12 +1525,13 @@ def _fetch_unread_statement_messages(email_account=None):
             except Exception:
                 frappe.log_error(frappe.get_traceback(), f"Failed reading attachment {f['name']}")
 
+        body = c.get("text_content") or c.get("content") or ""
         messages.append({
             "message_id": mid,
-            "received_on": c.get("communication_date") or c.get("creation"),
+            "received_on": _extract_forwarded_date(body) or c.get("communication_date") or c.get("creation"),
             "from_address": (c.get("sender") or "").strip(),
             "subject": (c.get("subject") or "").strip(),
-            "body": c.get("text_content") or c.get("content") or "",
+            "body": body,
             "attachments": attachments,
         })
     return messages

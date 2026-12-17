@@ -1,39 +1,15 @@
 import frappe
 from frappe import _
-from frappe.utils import cint, cstr
 from frappe.desk.doctype.tag.tag import DocTags
-
-
-def _parse_tags(raw):
-	if not raw:
-		return []
-	if isinstance(raw, (list, tuple)):
-		parts = [cstr(x).strip() for x in raw]
-	else:
-		parts = [cstr(x).strip() for x in cstr(raw).split(",")]
-	out = []
-	for p in parts:
-		if p and p not in out:
-			out.append(p)
-	return out
-
-
-def _apply_tags(voucher_no, tags_list):
-	if not voucher_no or not tags_list:
-		return []
-	doc_tags = DocTags("Journal Entry")
-	for t in tags_list:
-		clean = cstr(t).strip()
-		if clean:
-			doc_tags.add(voucher_no, clean)
-	return _parse_tags(doc_tags.get_tags(voucher_no))
+from frappe.utils import cint, cstr, flt
+from family_erp.utils.tags import apply_tags_to_doc, parse_tags
 
 
 def _build_je_tx_payload(doc):
 	from family_erp.api.portal import _hydrate_je_list
 
 	doc_name = getattr(doc, "name", None)
-	existing_tags = _parse_tags(DocTags("Journal Entry").get_tags(doc_name)) if doc_name else []
+	existing_tags = parse_tags(DocTags("Journal Entry").get_tags(doc_name)) if doc_name else []
 
 	hydrated = None
 	if doc_name:
@@ -104,16 +80,16 @@ def apply_automation_rules_to_je(doc, method=None):
 		doc_name = getattr(doc, "name", None)
 		if doc_name:
 			doc_tags = DocTags("Journal Entry")
-			existing_tags = _parse_tags(doc_tags.get_tags(doc_name))
+			existing_tags = parse_tags(doc_tags.get_tags(doc_name))
 			if "remove_all_tags" in applied_action_types:
 				for t in existing_tags:
 					doc_tags.remove(doc_name, t)
 				existing_tags = []
 
-			target_tags = _parse_tags((res.get("payload") or {}).get("tags"))
+			target_tags = parse_tags((res.get("payload") or {}).get("tags"))
 			tags_to_add = [t for t in target_tags if t not in existing_tags]
 			if tags_to_add:
-				_apply_tags(doc_name, tags_to_add)
+				apply_tags_to_doc("Journal Entry", doc_name, tags_to_add)
 
 			if "set_description" in applied_action_types:
 				new_desc = cstr((res.get("payload") or {}).get("description") or "").strip()
@@ -126,6 +102,41 @@ def apply_automation_rules_to_je(doc, method=None):
 		frappe.flags._in_family_automation_rules = False
 
 
+def _apply_serialized_rule_to_existing_jes(company, serialized_rule, tag_list):
+	"""Background worker to backfill tags onto existing submitted Journal Entries using rules_engine."""
+	from family_erp.utils.rules_engine import evaluate_rules
+
+	je_names = frappe.get_all(
+		"Journal Entry",
+		filters={"company": company, "docstatus": 1},
+		pluck="name",
+	)
+	updated_count = 0
+	for je_name in je_names:
+		je_doc = frappe.get_doc("Journal Entry", je_name)
+		tx_payload = _build_je_tx_payload(je_doc)
+		res = evaluate_rules(tx_payload, company=company, rules=[serialized_rule])
+		if res.get("matched_rules"):
+			if tag_list:
+				apply_tags_to_doc("Journal Entry", je_doc.name, tag_list)
+			updated_count += 1
+	return updated_count
+
+
+def _apply_rule_to_existing_jes(company, triggers, tag_list, match_all=1):
+	"""Backward-compatible wrapper to backfill tags onto existing submitted Journal Entries."""
+	serialized_rule = {
+		"name": "backfill-rule",
+		"title": "Backfill Rule",
+		"is_active": 1,
+		"match_all": cint(match_all),
+		"stop_processing": 0,
+		"triggers": triggers or [],
+		"actions": [{"action_type": "add_tag", "action_value": t} for t in (tag_list or [])],
+	}
+	return _apply_serialized_rule_to_existing_jes(company, serialized_rule, tag_list)
+
+
 @frappe.whitelist(methods=["POST"])
 def create_automation_rule_from_tx(
 	title=None,
@@ -136,14 +147,14 @@ def create_automation_rule_from_tx(
 	rule_group=None,
 	allow_conflicts=0,
 ):
-	from family_erp.api.portal import _load_all_serialized_rules, _resolve_portal_company
+	from family_erp.api.portal import _load_all_serialized_rules
+	from family_erp.api.portal_common import resolve_portal_company
 	from family_erp.utils.rules_engine import (
 		clear_rules_cache,
-		evaluate_rules,
 		find_rule_conflicts,
 		serialize_rule_doc,
 	)
-	company, can_write = _resolve_portal_company()
+	company, can_write = resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
@@ -152,7 +163,7 @@ def create_automation_rule_from_tx(
 	if not match_text and not match_account:
 		frappe.throw(_("Provide a description match or account match for the rule."))
 
-	tag_list = _parse_tags(tags)
+	tag_list = parse_tags(tags)
 	grp = (rule_group or "").strip()
 	if not grp:
 		grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value("Family Rule Group", {}, "name")
@@ -203,26 +214,20 @@ def create_automation_rule_from_tx(
 	rule.insert()
 	clear_rules_cache()
 
-	updated_count = 0
+	backfill_queued = False
 	if cint(apply_existing):
-		serialized_rule = serialize_rule_doc(rule)
-		je_names = frappe.get_all(
-			"Journal Entry",
-			filters={"company": company, "docstatus": 1},
-			pluck="name",
+		frappe.enqueue(
+			"family_erp.api.automation_rules._apply_serialized_rule_to_existing_jes",
+			company=company,
+			serialized_rule=serialize_rule_doc(rule),
+			tag_list=tag_list,
+			queue="long",
+			timeout=600,
 		)
-		for je_name in je_names:
-			je_doc = frappe.get_doc("Journal Entry", je_name)
-			tx_payload = _build_je_tx_payload(je_doc)
-			res = evaluate_rules(tx_payload, company=company, rules=[serialized_rule])
-			if res.get("matched_rules"):
-				if tag_list:
-					_apply_tags(je_doc.name, tag_list)
-				updated_count += 1
+		backfill_queued = True
 
-	frappe.db.commit()
 	return {
 		"ok": True,
 		"rule_name": rule.name,
-		"updated_existing_count": updated_count,
+		"backfill_queued": backfill_queued,
 	}

@@ -45,7 +45,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Transaction Type",
-   "options": "Expense Paid on Behalf\nSettlement Received\nAdvance Given",
+   "options": "Expense Paid on Behalf\nSettlement Received\nAdvance Given\nRefund on Behalf",
    "reqd": 1
   },
   {

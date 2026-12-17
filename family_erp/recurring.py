@@ -4,8 +4,8 @@
 import calendar
 import datetime
 import frappe
-from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import add_days, add_months, add_years, cint, flt, getdate, today
+from family_erp.utils.tags import apply_tags_to_doc
 
 
 def _clamp_day(dt, day_of_month):
@@ -31,11 +31,7 @@ def advance_run_date(current_date, frequency, interval=1, day_of_month=None):
 
 
 def _apply_tags(je_name, tags_raw):
-	if not je_name or not tags_raw:
-		return
-	tagger = DocTags("Journal Entry")
-	for tag in [t.strip() for t in tags_raw.split(",") if t.strip()]:
-		tagger.add(je_name, tag)
+	apply_tags_to_doc("Journal Entry", je_name, tags_raw)
 
 
 def _should_deactivate(rule, next_date):

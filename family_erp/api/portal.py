@@ -1,7 +1,9 @@
 # Copyright (c) 2026, Mohammed Faisal and contributors
 # For license information, please see license.txt
 
+import ipaddress
 import json
+import re
 import frappe
 from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
@@ -13,97 +15,16 @@ from family_erp.utils.rules_engine import (
 	find_rule_conflicts,
 	serialize_rule_doc,
 )
+from family_erp.api.portal_common import (
+	classify_account_group as _classify_account_group,
+	is_liquid_account as _is_liquid_account,
+	normalize_tx_type as _normalize_tx_type,
+	parse_csv_list as _parse_csv_list,
+	resolve_portal_company as _resolve_portal_company,
+)
 
 
 CREDIT_CARD_SQL = "(acc.account_name LIKE 'Credit Card%%' OR acc.parent_account LIKE '%%Credit Card%%')"
-
-
-def _resolve_portal_company():
-	"""
-	Resolves the authenticated user's locked Company and write capability.
-	- Rejects Guest with PermissionError.
-	- System Manager without Company User Permission may select via ?company= (defaults to primary_company).
-	- All other users are hard-locked to their Company User Permission[0].
-	Returns (company, can_write).
-	"""
-	user = frappe.session.user
-	if not user or user == "Guest":
-		frappe.throw(_("Authentication required."), frappe.PermissionError)
-
-	user_roles = set(frappe.get_roles(user))
-	is_system_manager = "System Manager" in user_roles
-
-	user_allowed_companies = frappe.get_all(
-		"User Permission",
-		filters={"user": user, "allow": "Company"},
-		pluck="for_value",
-		order_by="is_default DESC, creation ASC",
-	)
-
-	if is_system_manager and not user_allowed_companies:
-		company = frappe.form_dict.get("company")
-		if not company:
-			settings = frappe.get_single("Family Accounting Settings")
-			company = settings.primary_company
-			if not company and settings.company_mappings:
-				company = settings.company_mappings[0].family_company
-			if not company:
-				company = "Faisal Household"
-	else:
-		if not user_allowed_companies:
-			frappe.throw(_("No Company User Permission linked to your account."), frappe.PermissionError)
-		company = user_allowed_companies[0]
-
-	if not frappe.db.exists("Company", company):
-		frappe.throw(_("Company '{0}' does not exist.").format(company), frappe.ValidationError)
-
-	can_write = ("Family Portal User" in user_roles) or is_system_manager
-	return company, can_write
-
-
-def _parse_csv_list(raw, split_newlines=False):
-	if not raw:
-		return []
-	txt = str(raw).replace("\r\n", "\n")
-	if split_newlines:
-		txt = txt.replace("\n", ",")
-	seen = []
-	for part in txt.split(","):
-		val = part.strip()
-		if val and val not in seen:
-			seen.append(val)
-	return seen
-
-
-def _normalize_tx_type(tx_type):
-	val = (tx_type or "").strip()
-	if val == "Withdrawal":
-		return "Expense"
-	if val == "Deposit":
-		return "Income"
-	return val
-
-
-def _classify_account_group(acc):
-	acc_type = acc.get("account_type") or ""
-	acc_name = acc.get("account_name") or ""
-	parent_acc = acc.get("parent_account") or ""
-	root_type = acc.get("root_type") or ""
-
-	if acc_type in ("Bank", "Cash"):
-		return acc_type
-	if "Credit Card" in acc_name or "Credit Card" in parent_acc:
-		return "Credit Card"
-	if acc_name.startswith("Due from") or acc_name.startswith("Due to"):
-		return "Family Clearing"
-	return root_type or "Other"
-
-
-def _is_liquid_account(row):
-	acc_type = row.get("account_type") or ""
-	acc_name = row.get("account_name") or ""
-	parent_acc = row.get("parent_account") or ""
-	return acc_type in ("Bank", "Cash") or "Credit Card" in acc_name or "Credit Card" in parent_acc
 
 
 def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
@@ -1972,7 +1893,9 @@ def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly
 	if period_type not in ("Monthly", "Yearly"):
 		frappe.throw(_("Period Type must be Monthly or Yearly."))
 
-	_validate_account_belongs_to(expense_account, company, "Expense Account")
+	row = _validate_account_belongs_to(expense_account, company, "Expense Account")
+	if row.root_type != "Expense":
+		frappe.throw(_("Expense Account '{0}' must have root type Expense.").format(expense_account))
 
 	if name:
 		if not frappe.db.exists("Family Budget Limit", name):
@@ -3449,18 +3372,29 @@ def delete_statement_rule(rule_name=None):
 
 
 @frappe.whitelist()
-def get_statement_logs(limit=25):
+def get_statement_logs(limit=100, offset=0):
 	company, can_write = _resolve_portal_company()
-	lim = max(1, min(int(limit or 25), 100))
+	lim = max(1, min(int(limit or 100), 200))
+	off = max(0, int(offset or 0))
+	total_count = frappe.db.count("Email Statement Log", filters={"company": company})
 	log_names = frappe.get_all(
 		"Email Statement Log",
 		filters={"company": company},
 		pluck="name",
 		order_by="received_on desc, creation desc",
+		limit_start=off,
 		limit_page_length=lim,
 	)
 	logs = [_serialize_statement_log(frappe.get_doc("Email Statement Log", n)) for n in log_names]
-	return {"company": company, "can_write": can_write, "logs": logs}
+	return {
+		"company": company,
+		"can_write": can_write,
+		"logs": logs,
+		"total_count": total_count,
+		"offset": off,
+		"limit": lim,
+		"has_more": (off + len(logs)) < total_count,
+	}
 
 
 @frappe.whitelist()
@@ -3483,6 +3417,85 @@ def parse_statement_log_portal(log_name):
 
 
 @frappe.whitelist()
+def create_automation_rule_from_row(
+	title=None,
+	trigger_type="description_contains",
+	negated=0,
+	match_pattern="",
+	tx_type="Expense",
+	action_type="set_destination_account",
+	action_value="",
+	account_filter="",
+	log_name="",
+	reparse=0,
+):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	pattern = (match_pattern or "").strip()
+	if not pattern:
+		frappe.throw(_("Match pattern is required."))
+
+	act_type = (action_type or "").strip() or "set_destination_account"
+	act_val = "" if act_type == "skip_transaction" else (action_value or "").strip()
+	if act_type != "skip_transaction" and not act_val:
+		frappe.throw(_("Action account is required."))
+
+	grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value(
+		"Family Rule Group", {}, "name"
+	)
+	if not grp:
+		grp_doc = frappe.new_doc("Family Rule Group")
+		grp_doc.title = "Portal Rules"
+		grp_doc.is_active = 1
+		grp_doc.flags.ignore_permissions = True
+		grp_doc.insert()
+		grp = grp_doc.name
+
+	rule = frappe.new_doc("Family Automation Rule")
+	rule.title = (title or "").strip() or pattern[:50] or "Statement Rule"
+	rule.rule_group = grp
+	rule.is_active = 1
+	rule.match_all = 1
+
+	t_type = (tx_type or "").strip()
+	if t_type:
+		rule.append("triggers", {"trigger_type": "transaction_type", "trigger_value": t_type})
+
+	rule.append(
+		"triggers",
+		{
+			"trigger_type": (trigger_type or "").strip() or "description_contains",
+			"trigger_value": pattern,
+			"negated": 1 if cint(negated) else 0,
+		},
+	)
+
+	acct_filter = (account_filter or "").strip()
+	if acct_filter:
+		acct_trigger = "destination_account_is" if t_type == "Income" else "source_account_is"
+		rule.append("triggers", {"trigger_type": acct_trigger, "trigger_value": acct_filter})
+
+	rule.append("actions", {"action_type": act_type, "action_value": act_val})
+	rule.insert(ignore_permissions=True)
+	frappe.db.commit()
+
+	reparsed = False
+	if cint(reparse) and log_name:
+		if frappe.db.exists("Email Statement Log", log_name):
+			log_company = frappe.db.get_value("Email Statement Log", log_name, "company")
+			if log_company == company:
+				from family_erp.tasks.email_statements import parse_statement_log
+
+				parse_statement_log(log_name)
+				frappe.db.commit()
+				reparsed = True
+
+	return {"ok": True, "rule_name": rule.name, "reparsed": bool(reparsed)}
+
+
+@frappe.whitelist()
 def import_statement_log_portal(log_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3495,10 +3508,17 @@ def import_statement_log_portal(log_name):
 
 	from family_erp.tasks.email_statements import import_staged_rows
 
-	import_staged_rows(log_name)
+	result = import_staged_rows(log_name)
 	frappe.db.commit()
 	doc = frappe.get_doc("Email Statement Log", log_name)
-	return {"ok": True, "log": _serialize_statement_log(doc)}
+	return {
+		"ok": True,
+		"imported": result.get("imported", 0),
+		"skipped": result.get("skipped", 0),
+		"errors": result.get("errors", 0),
+		"error_messages": result.get("error_messages", []),
+		"log": _serialize_statement_log(doc),
+	}
 
 
 @frappe.whitelist()
@@ -3549,10 +3569,40 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
 
 
+def _validate_imap_hostname(email_server):
+	server = (email_server or "").strip()
+	if (
+		not server
+		or len(server) > 253
+		or not re.match(r"^[A-Za-z0-9.-]+$", server)
+		or server.startswith(".")
+		or server.endswith(".")
+		or ".." in server
+	):
+		frappe.throw(_("Please enter a valid IMAP server hostname (e.g. imap.example.com)."))
+	lower = server.lower()
+	if lower == "localhost" or lower.endswith(".localhost"):
+		frappe.throw(_("Localhost is not allowed as an IMAP server."))
+	try:
+		ip = ipaddress.ip_address(server)
+		if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+			frappe.throw(_("Private or loopback IP addresses are not allowed as an IMAP server."))
+	except ValueError:
+		pass
+	return server
+
+
 @frappe.whitelist()
 def get_statement_inbox():
 	company, can_write = _resolve_portal_company()
 	from family_erp.tasks.email_statements import get_company_inbox_name
+
+	settings = frappe.get_single("Family Accounting Settings")
+	forwarders = [
+		(r.email or "").strip().lower()
+		for r in (getattr(settings, "statement_forwarders", None) or [])
+		if r.company == company and (r.email or "").strip()
+	]
 
 	inbox_name = get_company_inbox_name(company)
 	if frappe.db.exists("Email Account", inbox_name):
@@ -3566,6 +3616,7 @@ def get_statement_inbox():
 			"service": ea.service or "GMail",
 			"email_server": ea.email_server or "",
 			"enable_incoming": int(ea.enable_incoming or 0),
+			"forwarders": forwarders,
 		}
 	return {
 		"company": company,
@@ -3576,11 +3627,12 @@ def get_statement_inbox():
 		"service": "GMail",
 		"email_server": "",
 		"enable_incoming": 0,
+		"forwarders": forwarders,
 	}
 
 
-@frappe.whitelist()
-def save_statement_inbox(email_id, password=None, service="GMail", email_server=None):
+@frappe.whitelist(methods=["POST"])
+def save_statement_inbox(email_id, password=None, service="GMail", email_server=None, forwarder_emails=None):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -3611,7 +3663,7 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		else:
-			ea.email_server = (email_server or "").strip()
+			ea.email_server = _validate_imap_hostname(email_server)
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		ea.enable_incoming = 1
@@ -3624,13 +3676,43 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.password = password.strip()
 		ea.flags.ignore_permissions = True
 		ea.save(ignore_permissions=True)
+
+		if forwarder_emails is not None:
+			parsed_forwarders = [e.lower() for e in _parse_csv_list(forwarder_emails, split_newlines=True)]
+			for addr in parsed_forwarders:
+				frappe.utils.validate_email_address(addr, throw=True)
+			settings = frappe.get_single("Family Accounting Settings")
+			kept = [r for r in (getattr(settings, "statement_forwarders", None) or []) if r.company != company]
+			settings.set("statement_forwarders", [])
+			for r in kept:
+				settings.append("statement_forwarders", {"company": r.company, "email": r.email})
+			for addr in parsed_forwarders:
+				settings.append("statement_forwarders", {"company": company, "email": addr})
+			settings.flags.ignore_permissions = True
+			settings.save(ignore_permissions=True)
+
 		frappe.db.commit()
 	finally:
 		frappe.set_user(orig_user)
 	return {"ok": True, "inbox": get_statement_inbox()}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
+def retry_statement_error_rows_portal(log_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	log_name = (log_name or "").strip()
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+	from family_erp.tasks.email_statements import retry_error_rows
+	return retry_error_rows(log_name)
+
+
+@frappe.whitelist(methods=["POST"])
 def poll_statement_inbox_portal():
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3683,8 +3765,13 @@ def update_staged_row_fields(
 	target_row = next((r for r in (log_doc.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
 		frappe.throw(_("Staged row '{0}' not found.").format(row_name))
-	if (target_row.stage_status or "Pending") != "Pending":
-		frappe.throw(_("Only Pending staged rows can be edited."))
+	row_status = (target_row.stage_status or "Pending").strip()
+	if row_status in ("Duplicate", "Imported"):
+		frappe.throw(_("Duplicate or Imported staged rows cannot be edited."))
+	if row_status == "Skipped":
+		target_row.stage_status = "Pending"
+		if (target_row.notes or "").strip() == "Marked as already imported":
+			target_row.notes = ""
 
 	prev_type = (target_row.tx_type or "Expense").strip()
 	old_acct = (target_row.suggested_account or "").strip()
@@ -3707,6 +3794,7 @@ def update_staged_row_fields(
 			"Expense Paid on Behalf",
 			"Settlement Received",
 			"Advance Given",
+			"Refund on Behalf",
 		):
 			target_row.family_tx_type = str(family_tx_type).strip()
 		elif new_acct != old_acct or not getattr(target_row, "family_tx_type", None):
@@ -3714,7 +3802,8 @@ def update_staged_row_fields(
 	elif new_acct and new_acct != old_acct and acc_doc:
 		root = (acc_doc.root_type or "").strip()
 		if root == "Expense":
-			target_row.tx_type = "Expense"
+			if prev_type != "Income":
+				target_row.tx_type = "Expense"
 		elif root == "Income":
 			target_row.tx_type = "Income"
 		else:
@@ -3740,6 +3829,7 @@ def update_staged_row_fields(
 				"Expense Paid on Behalf",
 				"Settlement Received",
 				"Advance Given",
+				"Refund on Behalf",
 			):
 				target_row.family_tx_type = str(family_tx_type).strip()
 			elif not getattr(target_row, "family_tx_type", None):

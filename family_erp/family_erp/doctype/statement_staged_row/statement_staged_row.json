@@ -106,7 +106,7 @@
    "fieldname": "family_tx_type",
    "fieldtype": "Select",
    "label": "Family Transaction Type",
-   "options": "Expense Paid on Behalf\nSettlement Received\nAdvance Given"
+   "options": "Expense Paid on Behalf\nSettlement Received\nAdvance Given\nRefund on Behalf"
   },
   {
    "default": "Pending",
