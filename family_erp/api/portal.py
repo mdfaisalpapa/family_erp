@@ -737,6 +737,7 @@ def create_transaction(
 	family_company=None,
 	family_tx_type=None,
 	tags="",
+	splits=None,
 ):
 	"""
 	Creates and submits a Family Transaction, Quick Expense, or Journal Entry
@@ -757,6 +758,41 @@ def create_transaction(
 	posting_date = str(getdate(posting_date))
 	description = (description or "").strip()
 	tags_list = _parse_csv_list(tags)
+
+	if splits:
+		import json
+		split_rows = json.loads(splits) if isinstance(splits, str) else splits
+		if isinstance(split_rows, list) and len(split_rows) > 0:
+			clean_splits = []
+			for s in split_rows:
+				s_acc = (s.get("account") or "").strip()
+				s_amt = flt(s.get("amount"))
+				if not s_acc or s_amt <= 0:
+					frappe.throw(_("Each split row requires an account and amount > 0."))
+				_validate_account_company(s_acc, company)
+				clean_splits.append({"account": s_acc, "amount": s_amt})
+			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
+				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
+			je = frappe.new_doc("Journal Entry")
+			je.voucher_type = "Journal Entry"
+			je.company = company
+			je.posting_date = posting_date
+			je.user_remark = description
+			if tx_type == "Income":
+				_validate_account_company(to_account, company)
+				je.append("accounts", {"account": to_account, "debit_in_account_currency": amt})
+				for s in clean_splits:
+					je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
+			else:
+				_validate_account_company(from_account, company)
+				je.append("accounts", {"account": from_account, "credit_in_account_currency": amt})
+				for s in clean_splits:
+					je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+			je.insert(ignore_permissions=True)
+			je.submit()
+			for t in tags_list:
+				DocTags("Journal Entry").add(je.name, t)
+			return {"voucher_type": "Journal Entry", "voucher_no": je.name}
 
 	if tx_type != "Family":
 		from_fam = _resolve_family_mapping_for_account(company, from_account)
@@ -891,6 +927,7 @@ def update_transaction(
 	tx_type=None,
 	family_company=None,
 	family_tx_type=None,
+	splits=None,
 ):
 	"""
 	Updates a submitted Journal Entry by cancelling it and creating/submitting an updated
@@ -912,6 +949,51 @@ def update_transaction(
 		)
 	if old_je.docstatus != 1:
 		frappe.throw(_("Journal Entry '{0}' is not submitted.").format(voucher))
+
+	if splits:
+		import json
+		split_rows = json.loads(splits) if isinstance(splits, str) else splits
+		if isinstance(split_rows, list) and len(split_rows) > 0:
+			amt = flt(amount) if amount is not None else flt(old_je.total_debit)
+			if amt <= 0:
+				frappe.throw(_("Amount must be greater than zero."))
+			clean_splits = []
+			for s in split_rows:
+				s_acc = (s.get("account") or "").strip()
+				s_amt = flt(s.get("amount"))
+				if not s_acc or s_amt <= 0:
+					frappe.throw(_("Each split row requires an account and amount > 0."))
+				_validate_account_company(s_acc, company)
+				clean_splits.append({"account": s_acc, "amount": s_amt})
+			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
+				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
+			post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
+			desc_val = (description if description is not None else old_je.user_remark) or ""
+			eff_type = _normalize_tx_type(tx_type) if tx_type else "Expense"
+			old_je.cancel()
+			new_je = frappe.new_doc("Journal Entry")
+			new_je.voucher_type = "Journal Entry"
+			new_je.company = company
+			new_je.posting_date = post_dt
+			new_je.user_remark = desc_val
+			if eff_type == "Income":
+				dep_acc = (destination_account or "").strip()
+				_validate_account_company(dep_acc, company)
+				new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
+				for s in clean_splits:
+					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
+			else:
+				src_acc = (source_account or "").strip()
+				_validate_account_company(src_acc, company)
+				new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
+				for s in clean_splits:
+					new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+			new_je.insert(ignore_permissions=True)
+			new_je.submit()
+			if tags is not None:
+				for t in _parse_csv_list(tags):
+					DocTags("Journal Entry").add(new_je.name, t)
+			return {"ok": True, "voucher": new_je.name}
 
 	ft_hit = frappe.db.sql(
 		"""
@@ -2180,6 +2262,72 @@ def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 	return {"conflicts": conflicts}
 
 
+@frappe.whitelist()
+def get_all_accounts():
+	company, _can_write = _resolve_portal_company()
+	filters = {"is_group": 0, "disabled": 0}
+	if company:
+		filters["company"] = company
+	rows = frappe.get_all(
+		"Account",
+		filters=filters,
+		fields=["name", "account_name", "root_type"],
+		order_by="name asc",
+		limit_page_length=0,
+	)
+	return {"accounts": rows}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_statement_log(log_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
+	log = frappe.get_doc("Email Statement Log", log_name)
+	if log.company and log.company != company:
+		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
+	if log.status != "Unmatched":
+		frappe.throw(_("Only Unmatched email statement logs can be deleted."))
+	frappe.delete_doc("Email Statement Log", log_name, ignore_permissions=True)
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def set_staged_row_splits(log_name, row_name, splits_json=""):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
+	log = frappe.get_doc("Email Statement Log", log_name)
+	if log.company and log.company != company:
+		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
+	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
+	if not target_row:
+		frappe.throw(_("Staged row not found."))
+	if target_row.stage_status == "Imported":
+		frappe.throw(_("Imported rows cannot be modified."))
+	target_row.splits_json = (splits_json or "").strip()
+	log.save(ignore_permissions=True)
+	return {"ok": True, "splits_json": target_row.splits_json}
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_staged_row_skip(log_name, row_name):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
+	log = frappe.get_doc("Email Statement Log", log_name)
+	if log.company and log.company != company:
+		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
+	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
+	if not target_row:
+		frappe.throw(_("Staged row not found."))
+	if target_row.stage_status == "Imported":
+		frappe.throw(_("Imported rows cannot be skipped."))
+	target_row.stage_status = "Pending" if target_row.stage_status == "Skipped" else "Skipped"
+	log.save(ignore_permissions=True)
+	return {"ok": True, "stage_status": target_row.stage_status}
+
+
 @frappe.whitelist(methods=["POST"])
 def save_automation_rule(rule_data, allow_conflicts=0):
 	"""Creates or updates a Family Automation Rule with validation and conflict detection."""
@@ -2188,7 +2336,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 		frappe.throw(_("You do not have write permission to modify automation rules."), frappe.PermissionError)
 
 	data = _parse_json_dict(rule_data)
-	rule_name = (data.get("name") or "").strip()
+	rule_name = (data.get("name") or data.get("rule_name") or "").strip()
 	title = (data.get("title") or "").strip()
 	rule_group = (data.get("rule_group") or "").strip()
 	triggers = data.get("triggers") or []
@@ -2215,7 +2363,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 			{
 				"trigger_type": t_type,
 				"trigger_value": "" if t.get("trigger_value") is None else str(t.get("trigger_value")),
-				"negated": cint(t.get("negated")),
+				"negated": cint(t.get("negated") if t.get("negated") is not None else t.get("invert")),
 			}
 		)
 
@@ -3816,6 +3964,7 @@ def update_staged_row_fields(
 	narration=None,
 	family_company=None,
 	family_tx_type=None,
+	splits=None,
 ):
 	"""Inline-update a Pending staged statement row's tx_type, suggested_account, narration,
 	and Family Transaction fields. When suggested_account matches a mapped Family clearing

@@ -3446,6 +3446,17 @@
             <input type="text" id="tx-to-account-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('tx-to-account')" oninput="filterModalAcctSearch('tx-to-account')" onkeydown="handleModalAcctSearchKey(event, 'tx-to-account')" onblur="blurModalAcctSearch('tx-to-account')">
             <div id="tx-to-account-menu" class="stmt-acct-combo-menu"></div>
           </div>
+          <label style="display:inline-flex;align-items:center;gap:0.35rem;margin-top:0.4rem;font-size:0.78rem;cursor:pointer;">
+            <input type="checkbox" id="tx-split-toggle" onchange="toggleTxSplitMode(this.checked)"> Split across multiple accounts
+          </label>
+        </div>
+
+        <div id="tx-splits-wrap" style="display:none;margin-bottom:0.75rem;padding:0.6rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft,#f8fafc);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <span style="font-size:0.78rem;font-weight:700;">Account Splits</span>
+            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addTxSplitRow()">+ Add Split</button>
+          </div>
+          <div id="tx-splits-rows" style="display:grid;gap:0.4rem;"></div>
         </div>
 
         <div class="form-field">
@@ -3885,6 +3896,16 @@
             <input type="text" id="txd-edit-to-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('txd-edit-to')" oninput="filterModalAcctSearch('txd-edit-to')" onkeydown="handleModalAcctSearchKey(event, 'txd-edit-to')" onblur="blurModalAcctSearch('txd-edit-to')">
             <div id="txd-edit-to-menu" class="stmt-acct-combo-menu"></div>
           </div>
+          <label style="display:inline-flex;align-items:center;gap:0.35rem;margin-top:0.4rem;font-size:0.78rem;cursor:pointer;">
+            <input type="checkbox" id="txd-split-toggle" onchange="toggleEditTxSplitMode(this.checked)"> Split across multiple accounts
+          </label>
+        </div>
+        <div id="txd-splits-wrap" style="display:none;margin-bottom:0.75rem;padding:0.6rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft,#f8fafc);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <span style="font-size:0.78rem;font-weight:700;">Account Splits</span>
+            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addEditTxSplitRow()">+ Add Split</button>
+          </div>
+          <div id="txd-splits-rows" style="display:grid;gap:0.4rem;"></div>
         </div>
         <div class="form-field">
           <label for="txd-edit-date">Posting Date <span id="txd-edit-date-disp" style="font-weight: 400; color: var(--primary);"></span></label>
@@ -4639,6 +4660,111 @@
       }
     }
 
+    let stmtSplitState = { logIdx: null, rowIdx: null };
+    function openStagedRowSplitModal(logIdx, rowIdx) {
+      const log = stmtLogsCache[logIdx];
+      const row = log && (log.staged_rows || [])[rowIdx];
+      if (!log || !row) return;
+      stmtSplitState = { logIdx, rowIdx };
+      if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+      let modal = document.getElementById('stmt-split-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'stmt-split-modal';
+        modal.className = 'modal-backdrop';
+        modal.innerHTML =
+          '<div class="modal-card" style="max-width:520px;">' +
+            '<div class="modal-header"><h3 style="margin:0;">Split Statement Row</h3><button type="button" class="modal-close" onclick="document.getElementById(\'stmt-split-modal\').classList.remove(\'open\')">&times;</button></div>' +
+            '<div class="modal-body">' +
+              '<div id="stmt-split-info" style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.6rem;"></div>' +
+              '<div id="stmt-split-rows" style="display:grid;gap:0.4rem;margin-bottom:0.6rem;"></div>' +
+              '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.76rem;" onclick="addStmtSplitRow()">+ Add Split</button>' +
+            '</div>' +
+            '<div class="modal-footer">' +
+              '<button type="button" class="btn btn-outline" onclick="clearStagedRowSplits()">Clear Splits</button>' +
+              '<button type="button" class="btn btn-primary" onclick="saveStagedRowSplits()">Save Splits</button>' +
+            '</div>' +
+          '</div>';
+        document.body.appendChild(modal);
+      }
+      document.getElementById('stmt-split-info').textContent = (row.tx_date || '') + ' · ' + (row.tx_type || '') + ' · Total: ₹' + row.amount;
+      const box = document.getElementById('stmt-split-rows');
+      box.innerHTML = '';
+      let existing = [];
+      try { if (row.splits_json) existing = JSON.parse(row.splits_json); } catch (_) {}
+      if (Array.isArray(existing) && existing.length) {
+        existing.forEach(s => addStmtSplitRow(s.account, s.amount));
+      } else {
+        addStmtSplitRow(row.suggested_account || '', row.amount || '');
+        addStmtSplitRow('', '');
+      }
+      modal.classList.add('open');
+    }
+
+    function addStmtSplitRow(acct, amt) {
+      const box = document.getElementById('stmt-split-rows');
+      if (!box) return;
+      const div = document.createElement('div');
+      div.className = 'stmt-split-row';
+      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
+      div.innerHTML =
+        '<input type="text" class="form-control stmt-split-acct" list="rule-accounts-datalist" placeholder="Search account..." value="' + escHtml(acct || '') + '">' +
+        '<input type="number" step="0.01" class="form-control stmt-split-amt" placeholder="Amount" value="' + escHtml(amt || '') + '">' +
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove()">&times;</button>';
+      box.appendChild(div);
+    }
+
+    async function clearStagedRowSplits() {
+      const { logIdx, rowIdx } = stmtSplitState;
+      const log = stmtLogsCache[logIdx];
+      const row = log && (log.staged_rows || [])[rowIdx];
+      if (!log || !row) return;
+      await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: '' });
+      row.splits_json = '';
+      document.getElementById('stmt-split-modal')?.classList.remove('open');
+      renderStatementLogs();
+      const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
+      if (rowsEl) rowsEl.style.display = 'block';
+    }
+
+    async function saveStagedRowSplits() {
+      const { logIdx, rowIdx } = stmtSplitState;
+      const log = stmtLogsCache[logIdx];
+      const row = log && (log.staged_rows || [])[rowIdx];
+      if (!log || !row) return;
+      const splits = Array.from(document.querySelectorAll('#stmt-split-rows .stmt-split-row')).map(r => ({
+        account: (r.querySelector('.stmt-split-acct')?.value || '').trim(),
+        amount: Number(r.querySelector('.stmt-split-amt')?.value || 0)
+      })).filter(s => s.account && s.amount > 0);
+      if (!splits.length) {
+        showToast('Add at least one split account and amount', 'error');
+        return;
+      }
+      const splitsJson = JSON.stringify(splits);
+      await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: splitsJson });
+      row.splits_json = splitsJson;
+      document.getElementById('stmt-split-modal')?.classList.remove('open');
+      showToast('Splits saved', 'success');
+      renderStatementLogs();
+      const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
+      if (rowsEl) rowsEl.style.display = 'block';
+    }
+
+    async function toggleStagedRowSkip(logIdx, rowIdx) {
+      const log = stmtLogsCache[logIdx];
+      const row = log && (log.staged_rows || [])[rowIdx];
+      if (!log || !row) return;
+      try {
+        const res = await _stmtPost('toggle_staged_row_skip', { log_name: log.name, row_name: row.name });
+        row.stage_status = res.stage_status || (row.stage_status === 'Skipped' ? 'Pending' : 'Skipped');
+        renderStatementLogs();
+        const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
+        if (rowsEl) rowsEl.style.display = 'block';
+      } catch (e) {
+        showToast(e?.message || 'Failed to update row status', 'error');
+      }
+    }
+
     async function updateStagedRowInline(logIdx, rowIdx, srcHint) {
       const log = stmtLogsCache[logIdx];
       if (!log || !log.staged_rows || !log.staged_rows[rowIdx]) return;
@@ -4734,14 +4860,15 @@
               ${log.status !== 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogRows(${idx})">Rows (${(log.staged_rows || []).length})</button>` : ''}
               {% if can_write %}
               ${!_hasRuleForLog(log) ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="prefillRuleFromLog(${idx})">Create Rule</button>` : ''}
+              ${log.status === 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;color:#dc2626;border-color:#fecaca;" onclick="deleteStatementLogPortal('${escHtml(log.name)}')">Delete</button>` : ''}
               ${log.status !== 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="parseStatementLogPortal('${escHtml(log.name)}')">Parse</button>
-              ${!isAlreadyImp ? `<button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="importStatementLogPortal('${escHtml(log.name)}')">Import</button>` : ''}
+              ${!isAlreadyImp ? `<button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="importStatementLogPortal('${escHtml(log.name)}')">Import</button>` : ((log.staged_rows || []).some(r => r.stage_status === 'Pending' || r.stage_status === 'Error') ? `<button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="importStatementLogPortal('${escHtml(log.name)}')">Import Remaining</button>` : '')}
               ${canUnmark ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogImportedPortal('${escHtml(log.name)}', 0)">Unmark Imported</button>` : (log.status !== 'Imported' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogImportedPortal('${escHtml(log.name)}', 1)">Mark Imported</button>` : '')}` : ''}
               {% endif %}
             </div>
           </div>
           <div id="stmt-log-rows-${idx}" style="display:none;margin-top:0.45rem;">
-            ${(log.staged_rows || []).length ? `${hasMultiTargetAccounts ? `<div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;font-size:0.76rem;"><label for="stmt-target-filter-${idx}" style="color:var(--text-muted);font-weight:600;">Target Account:</label><select id="stmt-target-filter-${idx}" class="form-control" style="max-width:280px;padding:0.22rem 0.45rem;font-size:0.76rem;height:auto;" onchange="filterStatementLogRows(${idx})"><option value="">All Target Accounts (${log.staged_rows.length})</option>${targetAccounts.map(acc => { const cnt = log.staged_rows.filter(r => (r.target_account || '').trim() === acc).length; return `<option value="${escHtml(acc)}">${escHtml(acc)} (${cnt})</option>`; }).join('')}</select><span id="stmt-target-filter-count-${idx}" style="color:var(--text-muted);font-size:0.73rem;"></span></div>` : ''}<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.76rem;border-collapse:collapse;"><thead><tr><th align="left">Date</th><th align="left">Type</th><th align="right">Amount</th><th align="left">Narration</th><th align="left">Target Account</th><th align="left">Counter Account</th><th align="left">Status</th><th align="left">Ref</th>{% if can_write %}<th align="left">Rule</th>{% endif %}</tr></thead><tbody>${log.staged_rows.map((r, rIdx) => { const isDup = r.stage_status === 'Duplicate'; const isError = r.stage_status === 'Error'; const isUnmatched = r.stage_status === 'Pending' && !r.suggested_account; const rowStyle = (isDup || isError) ? 'background:#fef2f2;color:#991b1b;' : (isUnmatched ? 'background:#fefce8;color:#854d0e;' : ''); const statusBadge = isDup ? '<span style="color:#dc2626;font-weight:700;">Duplicate</span>' : (isError ? `<span style="color:#dc2626;font-weight:700;" title="${escHtml(r.notes || '')}">Error</span>${r.notes ? `<div style="font-size:0.68rem;color:#991b1b;max-width:220px;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>` : ''}` : (isUnmatched ? '<span style="color:#b45309;font-weight:700;">Unmatched</span>' : escHtml(r.stage_status))); const counterCell = isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account); const canEditRow = {% if can_write %}true{% else %}false{% endif %} && r.stage_status !== 'Duplicate' && r.stage_status !== 'Imported'; const famSubSel = (canEditRow && r.tx_type === 'Family') ? `<select id="stmt-row-famtype-${idx}-${rIdx}" class="form-control" style="padding:0.12rem 0.25rem;font-size:0.68rem;height:auto;margin-top:0.2rem;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'famtype')"><option value="Expense Paid on Behalf"${(r.family_tx_type || 'Expense Paid on Behalf') === 'Expense Paid on Behalf' ? ' selected' : ''}>Paid on Behalf</option><option value="Settlement Received"${r.family_tx_type === 'Settlement Received' ? ' selected' : ''}>Settlement</option><option value="Advance Given"${r.family_tx_type === 'Advance Given' ? ' selected' : ''}>Advance</option></select>${r.family_company ? `<div style="font-size:0.66rem;color:var(--primary);font-weight:600;margin-top:0.12rem;">${escHtml(r.family_company)}</div>` : ''}` : ''; const typeCell = canEditRow ? `<select id="stmt-row-type-${idx}-${rIdx}" class="form-control" style="padding:0.14rem 0.3rem;font-size:0.72rem;height:auto;min-width:86px;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'type')"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>${famSubSel}` : escHtml(r.tx_type + (r.tx_type === 'Family' && r.family_company ? ' (' + r.family_company + ')' : '')); const narrCell = canEditRow ? `<input type="text" id="stmt-row-narr-${idx}-${rIdx}" class="form-control" value="${escHtml(r.narration || '')}" data-saved-value="${escHtml(r.narration || '')}" style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:170px;" onkeydown="handleStmtNarrKey(event, 'stmt-row-narr', ${idx}, ${rIdx}, 'narr')" onblur="blurStmtNarrInput('stmt-row-narr', ${idx}, ${rIdx}, 'narr')">` : escHtml(r.narration); const editableCounterCell = canEditRow ? _buildStmtAccountSearchHtml('stmt-row-acct', idx, rIdx, r.suggested_account || '', false) : counterCell; return `<tr data-target-account="${escHtml((r.target_account || '').trim())}" style="${rowStyle}"><td style="white-space:nowrap;">${escHtml(fmtStmtDate(r.tx_date))}</td><td>${typeCell}</td><td align="right">${r.amount}</td><td>${narrCell}</td><td>${escHtml(r.target_account)}</td><td>${editableCounterCell}</td><td>${statusBadge}</td><td>${escHtml(r.imported_reference)}</td>{% if can_write %}<td><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="openQuickRuleFromRow(${idx}, ${rIdx})">+ Rule</button></td>{% endif %}</tr>`; }).join('')}</tbody></table></div><div class="stmt-rows-mobile-cards">${log.staged_rows.map((r, rIdx) => { const isDup = r.stage_status === 'Duplicate'; const isError = r.stage_status === 'Error'; const isUnmatched = r.stage_status === 'Pending' && !r.suggested_account; const cardBg = (isDup || isError) ? 'background:#fef2f2;border-color:#fecaca;' : (isUnmatched ? 'background:#fefce8;border-color:#fde68a;' : 'background:var(--bg-card,#fff);border-color:var(--border-color);'); const statusBadge = isDup ? '<span style="color:#dc2626;font-weight:700;">Duplicate</span>' : (isError ? `<span style="color:#dc2626;font-weight:700;">Error</span>${r.notes ? `<div style="font-size:0.7rem;color:#991b1b;margin-top:0.15rem;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>` : ''}` : (isUnmatched ? '<span style="color:#b45309;font-weight:700;">Unmatched</span>' : `<span style="font-weight:600;">${escHtml(r.stage_status)}</span>`)); const counterTxt = isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account || '-'); const canEditMRow = {% if can_write %}true{% else %}false{% endif %} && r.stage_status === 'Pending'; const mNarrBlock = canEditMRow ? `<input type="text" id="stmt-m-row-narr-${idx}-${rIdx}" class="form-control" value="${escHtml(r.narration || '')}" data-saved-value="${escHtml(r.narration || '')}" style="padding:0.2rem 0.35rem;font-size:0.75rem;font-weight:600;height:auto;" onkeydown="handleStmtNarrKey(event, 'stmt-m-row-narr', ${idx}, ${rIdx}, 'm_narr')" onblur="blurStmtNarrInput('stmt-m-row-narr', ${idx}, ${rIdx}, 'm_narr')">` : `<div style="font-weight:600;overflow-wrap:anywhere;">${escHtml(r.narration)}</div>`; const mFamSub = (canEditMRow && r.tx_type === 'Family') ? `<div style="display:flex;gap:0.35rem;align-items:center;margin-top:0.2rem;"><select id="stmt-m-row-famtype-${idx}-${rIdx}" class="form-control" style="padding:0.18rem 0.3rem;font-size:0.72rem;height:auto;flex:1;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'm_famtype')"><option value="Expense Paid on Behalf"${(r.family_tx_type || 'Expense Paid on Behalf') === 'Expense Paid on Behalf' ? ' selected' : ''}>Expense Paid on Behalf</option><option value="Settlement Received"${r.family_tx_type === 'Settlement Received' ? ' selected' : ''}>Settlement Received</option><option value="Advance Given"${r.family_tx_type === 'Advance Given' ? ' selected' : ''}>Advance Given</option></select>${r.family_company ? `<span style="font-size:0.7rem;color:var(--primary);font-weight:700;white-space:nowrap;">${escHtml(r.family_company)}</span>` : ''}</div>` : ''; const mEditControls = canEditMRow ? `<div style="display:grid;grid-template-columns:105px 1fr;gap:0.4rem;margin-top:0.15rem;"><select id="stmt-m-row-type-${idx}-${rIdx}" class="form-control" style="padding:0.2rem 0.35rem;font-size:0.74rem;height:auto;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'm_type')"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>${_buildStmtAccountSearchHtml('stmt-m-row-acct', idx, rIdx, r.suggested_account || '', true)}</div>${mFamSub}` : ''; return `<div data-target-account="${escHtml((r.target_account || '').trim())}" style="border:1px solid;${cardBg}border-radius:8px;padding:0.55rem 0.65rem;font-size:0.78rem;display:grid;gap:0.3rem;"><div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><span style="color:var(--text-muted);font-weight:600;">${escHtml(fmtStmtDate(r.tx_date))} · ${escHtml(r.tx_type)}</span><strong style="font-variant-numeric:tabular-nums;">${r.amount}</strong></div>${mNarrBlock}<div style="font-size:0.73rem;color:var(--text-muted);overflow-wrap:anywhere;">${escHtml(r.target_account || '-')} &rarr; ${counterTxt}</div>${mEditControls}<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;margin-top:0.1rem;"><span style="font-size:0.72rem;">${statusBadge}${r.imported_reference ? ` · ${escHtml(r.imported_reference)}` : ''}</span>{% if can_write %}<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openQuickRuleFromRow(${idx}, ${rIdx})">+ Rule</button>{% endif %}</div></div>`; }).join('')}</div>` : '<div style="color:var(--text-muted);">No staged rows.</div>'}
+            ${(log.staged_rows || []).length ? `${hasMultiTargetAccounts ? `<div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.45rem;font-size:0.76rem;"><label for="stmt-target-filter-${idx}" style="color:var(--text-muted);font-weight:600;">Target Account:</label><select id="stmt-target-filter-${idx}" class="form-control" style="max-width:280px;padding:0.22rem 0.45rem;font-size:0.76rem;height:auto;" onchange="filterStatementLogRows(${idx})"><option value="">All Target Accounts (${log.staged_rows.length})</option>${targetAccounts.map(acc => { const cnt = log.staged_rows.filter(r => (r.target_account || '').trim() === acc).length; return `<option value="${escHtml(acc)}">${escHtml(acc)} (${cnt})</option>`; }).join('')}</select><span id="stmt-target-filter-count-${idx}" style="color:var(--text-muted);font-size:0.73rem;"></span></div>` : ''}<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.76rem;border-collapse:collapse;"><thead><tr><th align="left">Date</th><th align="left">Type</th><th align="right">Amount</th><th align="left">Narration</th><th align="left">Target Account</th><th align="left">Counter Account</th><th align="left">Status</th><th align="left">Ref</th>{% if can_write %}<th align="left">Rule</th>{% endif %}</tr></thead><tbody>${log.staged_rows.map((r, rIdx) => { const isDup = r.stage_status === 'Duplicate'; const isError = r.stage_status === 'Error'; const isUnmatched = r.stage_status === 'Pending' && !r.suggested_account; const rowStyle = (isDup || isError) ? 'background:#fef2f2;color:#991b1b;' : (isUnmatched ? 'background:#fefce8;color:#854d0e;' : ''); const statusBadge = isDup ? '<span style="color:#dc2626;font-weight:700;">Duplicate</span>' : (isError ? `<span style="color:#dc2626;font-weight:700;" title="${escHtml(r.notes || '')}">Error</span>${r.notes ? `<div style="font-size:0.68rem;color:#991b1b;max-width:220px;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>` : ''}` : (isUnmatched ? '<span style="color:#b45309;font-weight:700;">Unmatched</span>' : escHtml(r.stage_status))); const counterCell = isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account); const canEditRow = {% if can_write %}true{% else %}false{% endif %} && r.stage_status !== 'Duplicate' && r.stage_status !== 'Imported'; const famSubSel = (canEditRow && r.tx_type === 'Family') ? `<select id="stmt-row-famtype-${idx}-${rIdx}" class="form-control" style="padding:0.12rem 0.25rem;font-size:0.68rem;height:auto;margin-top:0.2rem;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'famtype')"><option value="Expense Paid on Behalf"${(r.family_tx_type || 'Expense Paid on Behalf') === 'Expense Paid on Behalf' ? ' selected' : ''}>Paid on Behalf</option><option value="Settlement Received"${r.family_tx_type === 'Settlement Received' ? ' selected' : ''}>Settlement</option><option value="Advance Given"${r.family_tx_type === 'Advance Given' ? ' selected' : ''}>Advance</option></select>${r.family_company ? `<div style="font-size:0.66rem;color:var(--primary);font-weight:600;margin-top:0.12rem;">${escHtml(r.family_company)}</div>` : ''}` : ''; const typeCell = canEditRow ? `<select id="stmt-row-type-${idx}-${rIdx}" class="form-control" style="padding:0.14rem 0.3rem;font-size:0.72rem;height:auto;min-width:86px;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'type')"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>${famSubSel}` : escHtml(r.tx_type + (r.tx_type === 'Family' && r.family_company ? ' (' + r.family_company + ')' : '')); const narrCell = canEditRow ? `<input type="text" id="stmt-row-narr-${idx}-${rIdx}" class="form-control" value="${escHtml(r.narration || '')}" data-saved-value="${escHtml(r.narration || '')}" style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:170px;" onkeydown="handleStmtNarrKey(event, 'stmt-row-narr', ${idx}, ${rIdx}, 'narr')" onblur="blurStmtNarrInput('stmt-row-narr', ${idx}, ${rIdx}, 'narr')">` : escHtml(r.narration); const editableCounterCell = canEditRow ? _buildStmtAccountSearchHtml('stmt-row-acct', idx, rIdx, r.suggested_account || '', false) : counterCell; return `<tr data-target-account="${escHtml((r.target_account || '').trim())}" style="${rowStyle}"><td style="white-space:nowrap;">${escHtml(fmtStmtDate(r.tx_date))}</td><td>${typeCell}</td><td align="right">${r.amount}</td><td>${narrCell}</td><td>${escHtml(r.target_account)}</td><td>${editableCounterCell}</td><td>${statusBadge}</td><td>${escHtml(r.imported_reference)}</td>{% if can_write %}<td><div style="display:flex;gap:0.25rem;flex-wrap:nowrap;"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="openQuickRuleFromRow(${idx}, ${rIdx})">+ Rule</button>${r.stage_status !== 'Imported' && r.stage_status !== 'Duplicate' ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;${r.splits_json ? 'color:#2563eb;border-color:#93c5fd;' : ''}" onclick="openStagedRowSplitModal(${idx}, ${rIdx})">${r.splits_json ? 'Split*' : 'Split'}</button><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;${r.stage_status === 'Skipped' ? 'color:#2563eb;' : 'color:#b45309;'}" onclick="toggleStagedRowSkip(${idx}, ${rIdx})">${r.stage_status === 'Skipped' ? 'Unskip' : 'Skip'}</button>` : ''}</div></td>{% endif %}</tr>`; }).join('')}</tbody></table></div><div class="stmt-rows-mobile-cards">${log.staged_rows.map((r, rIdx) => { const isDup = r.stage_status === 'Duplicate'; const isError = r.stage_status === 'Error'; const isUnmatched = r.stage_status === 'Pending' && !r.suggested_account; const cardBg = (isDup || isError) ? 'background:#fef2f2;border-color:#fecaca;' : (isUnmatched ? 'background:#fefce8;border-color:#fde68a;' : 'background:var(--bg-card,#fff);border-color:var(--border-color);'); const statusBadge = isDup ? '<span style="color:#dc2626;font-weight:700;">Duplicate</span>' : (isError ? `<span style="color:#dc2626;font-weight:700;">Error</span>${r.notes ? `<div style="font-size:0.7rem;color:#991b1b;margin-top:0.15rem;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>` : ''}` : (isUnmatched ? '<span style="color:#b45309;font-weight:700;">Unmatched</span>' : `<span style="font-weight:600;">${escHtml(r.stage_status)}</span>`)); const counterTxt = isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account || '-'); const canEditMRow = {% if can_write %}true{% else %}false{% endif %} && r.stage_status === 'Pending'; const mNarrBlock = canEditMRow ? `<input type="text" id="stmt-m-row-narr-${idx}-${rIdx}" class="form-control" value="${escHtml(r.narration || '')}" data-saved-value="${escHtml(r.narration || '')}" style="padding:0.2rem 0.35rem;font-size:0.75rem;font-weight:600;height:auto;" onkeydown="handleStmtNarrKey(event, 'stmt-m-row-narr', ${idx}, ${rIdx}, 'm_narr')" onblur="blurStmtNarrInput('stmt-m-row-narr', ${idx}, ${rIdx}, 'm_narr')">` : `<div style="font-weight:600;overflow-wrap:anywhere;">${escHtml(r.narration)}</div>`; const mFamSub = (canEditMRow && r.tx_type === 'Family') ? `<div style="display:flex;gap:0.35rem;align-items:center;margin-top:0.2rem;"><select id="stmt-m-row-famtype-${idx}-${rIdx}" class="form-control" style="padding:0.18rem 0.3rem;font-size:0.72rem;height:auto;flex:1;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'm_famtype')"><option value="Expense Paid on Behalf"${(r.family_tx_type || 'Expense Paid on Behalf') === 'Expense Paid on Behalf' ? ' selected' : ''}>Expense Paid on Behalf</option><option value="Settlement Received"${r.family_tx_type === 'Settlement Received' ? ' selected' : ''}>Settlement Received</option><option value="Advance Given"${r.family_tx_type === 'Advance Given' ? ' selected' : ''}>Advance Given</option></select>${r.family_company ? `<span style="font-size:0.7rem;color:var(--primary);font-weight:700;white-space:nowrap;">${escHtml(r.family_company)}</span>` : ''}</div>` : ''; const mEditControls = canEditMRow ? `<div style="display:grid;grid-template-columns:105px 1fr;gap:0.4rem;margin-top:0.15rem;"><select id="stmt-m-row-type-${idx}-${rIdx}" class="form-control" style="padding:0.2rem 0.35rem;font-size:0.74rem;height:auto;" onchange="updateStagedRowInline(${idx}, ${rIdx}, 'm_type')"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>${_buildStmtAccountSearchHtml('stmt-m-row-acct', idx, rIdx, r.suggested_account || '', true)}</div>${mFamSub}` : ''; return `<div data-target-account="${escHtml((r.target_account || '').trim())}" style="border:1px solid;${cardBg}border-radius:8px;padding:0.55rem 0.65rem;font-size:0.78rem;display:grid;gap:0.3rem;"><div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><span style="color:var(--text-muted);font-weight:600;">${escHtml(fmtStmtDate(r.tx_date))} · ${escHtml(r.tx_type)}</span><strong style="font-variant-numeric:tabular-nums;">${r.amount}</strong></div>${mNarrBlock}<div style="font-size:0.73rem;color:var(--text-muted);overflow-wrap:anywhere;">${escHtml(r.target_account || '-')} &rarr; ${counterTxt}</div>${mEditControls}<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;margin-top:0.1rem;"><span style="font-size:0.72rem;">${statusBadge}${r.imported_reference ? ` · ${escHtml(r.imported_reference)}` : ''}</span>{% if can_write %}<div style="display:flex;gap:0.3rem;"><button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openQuickRuleFromRow(${idx}, ${rIdx})">+ Rule</button>${r.stage_status !== 'Imported' && r.stage_status !== 'Duplicate' ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;${r.stage_status === 'Skipped' ? 'color:#2563eb;' : 'color:#b45309;'}" onclick="toggleStagedRowSkip(${idx}, ${rIdx})">${r.stage_status === 'Skipped' ? 'Unskip' : 'Skip'}</button>` : ''}</div>{% endif %}</div></div>`; }).join('')}</div>` : '<div style="color:var(--text-muted);">No staged rows.</div>'}
           </div>
         </div>
       `;
@@ -4941,6 +5068,17 @@ function _hasRuleForLog(log) {
 }
 
     function prefillRuleFromLog(idx) { editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
+
+    async function deleteStatementLogPortal(logName) {
+      if (!confirm('Delete unmatched email statement log ' + logName + '?')) return;
+      try {
+        await _stmtPost('delete_statement_log', { log_name: logName });
+        showToast('Statement log deleted', 'success');
+        await loadStatementData();
+      } catch (e) {
+        showToast(e?.message || 'Failed to delete statement log', 'error');
+      }
+    }
 
     async function parseStatementLogPortal(logName) {
       try {
@@ -6426,6 +6564,12 @@ function _hasRuleForLog(log) {
 
     function _computeStatementClosingBalances(items, accountName, acctInfo) {
       let running = acctInfo ? Number(acctInfo.balance || 0) : null;
+      if (running === null && items && items.length) {
+        running = Math.round(items.reduce((acc, tx) => {
+          const amt = Number(tx.amount || 0);
+          return acc + (tx.to_account === accountName ? amt : 0) - (tx.from_account === accountName ? amt : 0);
+        }, 0) * 100) / 100;
+      }
       return items.map(tx => {
         const amt = Number(tx.amount || 0);
         const isTo = tx.to_account === accountName;
@@ -6494,6 +6638,21 @@ function _hasRuleForLog(log) {
       document.getElementById('aqd-group').textContent = group || accountName;
       document.getElementById('aqd-balance').textContent = balText;
       document.getElementById('aqd-meta').textContent = (acctInfo && acctInfo.tx_count != null) ? (acctInfo.tx_count + ' entries') : '';
+
+      fetch('/api/method/family_erp.api.portal.get_accounts_overview', { credentials: 'same-origin' })
+        .then(r => r.json())
+        .then(json => {
+          const accounts = json && json.message && json.message.accounts;
+          if (!Array.isArray(accounts)) return;
+          accountsOverviewCache = accounts;
+          const fresh = accounts.find(a => a.name === accountName);
+          if (!fresh || acctStmtState.accountName !== accountName) return;
+          acctStmtState.acctInfo = fresh;
+          document.getElementById('aqd-balance').textContent = fmtInr(fresh.balance);
+          if (fresh.tx_count != null) document.getElementById('aqd-meta').textContent = fresh.tx_count + ' entries';
+          if (acctStmtState.rawItems && acctStmtState.rawItems.length) renderAccountStatementRows();
+        })
+        .catch(() => {});
 
       const filterBtn = document.getElementById('aqd-filter-tx-btn');
       const filterBar = document.getElementById('aqd-filter-bar');
@@ -6670,6 +6829,10 @@ function _hasRuleForLog(log) {
       }
       const sourceItems = hasFilter ? (st.filteredItems || []) : st.rawItems;
       const computedRows = _computeStatementClosingBalances(st.rawItems, st.accountName, st.acctInfo);
+      if (!st.acctInfo && computedRows.length && computedRows[0]._stmt_closing !== null) {
+        const balEl = document.getElementById('aqd-balance');
+        if (balEl && balEl.textContent === '-') balEl.textContent = fmtInr(computedRows[0]._stmt_closing);
+      }
       const closingMap = new Map(computedRows.map(r => [r.name, r._stmt_closing]));
       const rows = sourceItems.map(tx => {
         const isDebit = tx.from_account === st.accountName;
@@ -7281,6 +7444,29 @@ function _hasRuleForLog(log) {
       }
     }
 
+    function toggleEditTxSplitMode(enabled) {
+      const wrap = document.getElementById('txd-splits-wrap');
+      const rows = document.getElementById('txd-splits-rows');
+      if (wrap) wrap.style.display = enabled ? 'block' : 'none';
+      if (enabled) {
+        if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+        if (rows && !rows.children.length) { addEditTxSplitRow(); addEditTxSplitRow(); }
+      }
+    }
+
+    function addEditTxSplitRow(acct, amt) {
+      const rows = document.getElementById('txd-splits-rows');
+      if (!rows) return;
+      const div = document.createElement('div');
+      div.className = 'txd-split-row';
+      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
+      div.innerHTML =
+        '<input type="text" class="form-control txd-split-acct" list="rule-accounts-datalist" placeholder="Search account..." value="' + escHtml(acct || '') + '">' +
+        '<input type="number" step="0.01" class="form-control txd-split-amt" placeholder="Amount" value="' + escHtml(amt || '') + '">' +
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove()">&times;</button>';
+      rows.appendChild(div);
+    }
+
     async function switchTxDetailToEdit() {
       const tx = txCacheByVoucher[currentDetailVoucher];
       if (!tx) return;
@@ -7342,6 +7528,12 @@ function _hasRuleForLog(log) {
       btn.textContent = 'Saving...';
       const isFam = txDetailEditType === 'Family';
       try {
+        const isEditSplit = Boolean(document.getElementById('txd-split-toggle')?.checked);
+        const editSplits = isEditSplit ? Array.from(document.querySelectorAll('#txd-splits-rows .txd-split-row')).map(r => ({
+          account: (r.querySelector('.txd-split-acct')?.value || '').trim(),
+          amount: Number(r.querySelector('.txd-split-amt')?.value || 0)
+        })).filter(x => x.account && x.amount > 0) : null;
+        if (editSplits && editSplits.length) payload.splits = JSON.stringify(editSplits);
         const res = await fetch('/api/method/family_erp.api.portal.update_transaction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
@@ -7896,6 +8088,29 @@ function _hasRuleForLog(log) {
       if (modal) modal.classList.remove('open');
     }
 
+    function toggleTxSplitMode(enabled) {
+      const wrap = document.getElementById('tx-splits-wrap');
+      const rows = document.getElementById('tx-splits-rows');
+      if (wrap) wrap.style.display = enabled ? 'block' : 'none';
+      if (enabled) {
+        if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+        if (rows && !rows.children.length) { addTxSplitRow(); addTxSplitRow(); }
+      }
+    }
+
+    function addTxSplitRow(acct, amt) {
+      const rows = document.getElementById('tx-splits-rows');
+      if (!rows) return;
+      const div = document.createElement('div');
+      div.className = 'tx-split-row';
+      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
+      div.innerHTML =
+        '<input type="text" class="form-control tx-split-acct" list="rule-accounts-datalist" placeholder="Search account..." value="' + escHtml(acct || '') + '">' +
+        '<input type="number" step="0.01" class="form-control tx-split-amt" placeholder="Amount" value="' + escHtml(amt || '') + '">' +
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove()">&times;</button>';
+      rows.appendChild(div);
+    }
+
     async function submitTransaction(e) {
       e.preventDefault();
       const amt = evalSafeMath(document.getElementById('tx-amount-expr').value);
@@ -7907,6 +8122,12 @@ function _hasRuleForLog(log) {
       btn.disabled = true;
       btn.textContent = 'Saving...';
 
+      const isSplit = Boolean(document.getElementById('tx-split-toggle')?.checked);
+      const splits = isSplit ? Array.from(document.querySelectorAll('#tx-splits-rows .tx-split-row')).map(r => ({
+        account: (r.querySelector('.tx-split-acct')?.value || '').trim(),
+        amount: Number(r.querySelector('.tx-split-amt')?.value || 0)
+      })).filter(s => s.account && s.amount > 0) : null;
+
       const payload = {
         tx_type: modalTxType,
         posting_date: document.getElementById('tx-date').value,
@@ -7917,6 +8138,7 @@ function _hasRuleForLog(log) {
         family_company: modalTxType === 'Family' ? document.getElementById('tx-family-company').value : null,
         family_tx_type: modalTxType === 'Family' ? document.getElementById('tx-family-tx-type').value : null,
         tags: getSelectedTagsCsv('tx-tags-input'),
+        splits: (splits && splits.length) ? JSON.stringify(splits) : null,
         company: PORTAL_COMPANY
       };
 
@@ -9522,10 +9744,21 @@ function _hasRuleForLog(log) {
       { value: 'skip_transaction', label: 'Skip Transaction' }
     ];
 
-    function _populateRuleAccountsDatalist() {
+    let allAccountsDatalistCache = null;
+    async function _populateRuleAccountsDatalist() {
       const dl = document.getElementById('rule-accounts-datalist');
       if (!dl) return;
-      const names = Array.from(new Set((accountsOverviewCache || []).map(a => a.name).filter(Boolean))).sort();
+      if (!allAccountsDatalistCache || !allAccountsDatalistCache.length) {
+        try {
+          const res = await fetch('/api/method/family_erp.api.portal.get_all_accounts', { credentials: 'same-origin' });
+          const json = await res.json();
+          if (json && json.message && Array.isArray(json.message.accounts)) {
+            allAccountsDatalistCache = json.message.accounts;
+          }
+        } catch (_) {}
+      }
+      const source = (allAccountsDatalistCache && allAccountsDatalistCache.length) ? allAccountsDatalistCache : (accountsOverviewCache || []);
+      const names = Array.from(new Set(source.map(a => a.name).filter(Boolean))).sort();
       dl.innerHTML = names.map(n => '<option value="' + escHtml(n) + '"></option>').join('');
     }
 
@@ -9675,7 +9908,7 @@ function _hasRuleForLog(log) {
       row.innerHTML =
         '<select class="date-input rule-trig-type" style="flex:1 1 160px;" onchange="onRuleTriggerTypeChange(this)">' + opts + '</select>' +
         '<label style="display:flex;align-items:center;gap:0.25rem;font-size:0.76rem;cursor:pointer;">' +
-          '<input type="checkbox" class="rule-trig-invert"' + (Number(item.invert) === 1 ? ' checked' : '') + ' onchange="scheduleRuleConflictCheck()">' +
+          '<input type="checkbox" class="rule-trig-invert"' + (Number(item.negated ?? item.invert) === 1 ? ' checked' : '') + ' onchange="scheduleRuleConflictCheck()">' +
           '<span>NOT</span>' +
         '</label>' +
         '<input type="text" class="date-input rule-trig-val" style="flex:2 1 180px;" value="' + escHtml(item.trigger_value || '') + '"' +
@@ -9853,7 +10086,7 @@ function _hasRuleForLog(log) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
-          body: JSON.stringify(payload)
+          body: JSON.stringify({ rule_data: payload, allow_conflicts: allowConflicts ? 1 : 0 })
         });
         const json = await res.json();
         const msg = json.message;
@@ -9865,17 +10098,27 @@ function _hasRuleForLog(log) {
           return;
         }
         if (!res.ok || json.exc || !msg || !msg.ok) {
-          throw new Error('Save failed');
+          let errMsg = 'Failed to save automation rule';
+          try {
+            if (json._server_messages) {
+              const msgs = JSON.parse(json._server_messages);
+              const first = typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : msgs[0];
+              if (first && first.message) errMsg = first.message;
+            } else if (json.exception) {
+              errMsg = json.exception;
+            }
+          } catch (_) {}
+          throw new Error(errMsg);
         }
         closeRuleEditorModal();
         showToast(ruleEditorState.mode === 'edit' ? 'Automation rule updated' : 'Automation rule created', 'success');
         await loadAutomationRules();
         if (ruleEditorState.reparseLogName && document.getElementById('rule-editor-reparse')?.checked) {
-          await _stmtPost('reparse_statement_log', { log_name: ruleEditorState.reparseLogName });
+          await _stmtPost('parse_statement_log_portal', { log_name: ruleEditorState.reparseLogName });
           await loadStatementData();
         }
       } catch (err) {
-        showToast('Failed to save automation rule', 'error');
+        showToast(err?.message || 'Failed to save automation rule', 'error');
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Save Rule'; }
       }

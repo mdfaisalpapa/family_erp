@@ -1242,6 +1242,232 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
     return extracted
 
 
+_HDFC_BANK_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<wd>[\d,]+\.\d{2})\s+(?P<dep>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
+)
+
+
+def _is_hdfc_bank_statement(pages_text, pkey="auto"):
+    if pkey == "hdfc_bank":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    return (
+        ("HDFC" in joined or "SAVINGS ACCOUNT DETAILS" in joined)
+        and "TXN DATE" in joined
+        and "WITHDRAWALS" in joined
+        and "DEPOSITS" in joined
+        and "CLOSING BALANCE" in joined
+    )
+
+
+def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
+    date_fmt = getattr(rule, "date_format", "auto") or "auto"
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+
+    def _flush(item):
+        if not item:
+            return
+        body = re.sub(r"\s+", " ", item["narration"]).strip()
+        if not item["reference_no"]:
+            ref_m = re.search(r"\bRef\s+([0-9A-Za-z-]+)\b", body, re.IGNORECASE)
+            if ref_m:
+                item["reference_no"] = ref_m.group(1)
+        if not item["value_date"]:
+            vdt_m = re.search(r"\bValue\s+Dt\s+(\d{2}/\d{2}/\d{4})\b", body, re.IGNORECASE)
+            if vdt_m:
+                try:
+                    item["value_date"] = _parse_date_val(vdt_m.group(1), "DD/MM/YYYY")
+                except Exception:
+                    pass
+        if not item["value_date"]:
+            item["value_date"] = item["tx_date"]
+        item["narration"] = body[:240]
+        extracted.append(item)
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings:
+                current_suffix = detected
+        override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+
+        in_table = False
+        current_item = None
+        for raw_ln in page_txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            up = ln.upper()
+            if up.startswith("TXN DATE") and "WITHDRAWALS" in up and "CLOSING BALANCE" in up:
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if up.startswith("SUMMARY") or up.startswith("*** END OF STATEMENT"):
+                _flush(current_item)
+                current_item = None
+                in_table = False
+                break
+
+            m = _HDFC_BANK_TX_LINE_RE.match(ln)
+            if m:
+                _flush(current_item)
+                current_item = None
+                raw_dt = m.group("date").strip()
+                try:
+                    tx_dt = _parse_date_val(raw_dt, "DD/MM/YYYY" if date_fmt == "auto" else date_fmt)
+                except Exception:
+                    continue
+                wd = _parse_amount_val(m.group("wd")) or 0.0
+                dep = _parse_amount_val(m.group("dep")) or 0.0
+                bal = _parse_amount_val(m.group("bal"))
+                if wd <= 0 and dep <= 0:
+                    continue
+                is_credit = dep > 0
+                current_item = {
+                    "tx_date": tx_dt,
+                    "value_date": None,
+                    "tx_type": credit_type if is_credit else debit_type,
+                    "amount": dep if is_credit else wd,
+                    "narration": m.group("body").strip(),
+                    "reference_no": "",
+                    "balance_after": bal,
+                }
+                if override:
+                    current_item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        current_item["suggested_account"] = override["default_counter_account"]
+            elif current_item is not None:
+                current_item["narration"] += " " + ln
+
+        _flush(current_item)
+
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
+_CANARA_BANK_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+(?:(?P<body>.*?)\s+)?(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
+)
+
+
+def _is_canara_bank_statement(pages_text, pkey="auto"):
+    if pkey == "canara_bank":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    return (
+        ("CANARA" in joined or "E-PASS SHEET" in joined)
+        and "OPENING BALANCE" in joined
+    )
+
+
+def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
+    from datetime import datetime
+
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+    prev_bal = None
+    in_table = False
+    pending_narr = []
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings:
+                current_suffix = detected
+        override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+
+        current_item = None
+        for raw_ln in page_txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            up = ln.upper()
+            if up.startswith("OPENING BALANCE "):
+                m_ob = re.search(r"([\d,]+\.\d{2})", ln)
+                if m_ob and prev_bal is None:
+                    prev_bal = _parse_amount_val(m_ob.group(1))
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if up.startswith("OPENING BALANCE:") or up.startswith("CLOSING BALANCE:") or "END OF STATEMENT" in up:
+                if current_item:
+                    current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
+                    extracted.append(current_item)
+                    current_item = None
+                break
+
+            m = _CANARA_BANK_TX_LINE_RE.match(ln)
+            if m:
+                if current_item:
+                    current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
+                    extracted.append(current_item)
+                    current_item = None
+                raw_dt = m.group("date").strip()
+                try:
+                    tx_dt = datetime.strptime(raw_dt, "%d-%b-%Y").date().isoformat()
+                except Exception:
+                    pending_narr = []
+                    continue
+                amt = _parse_amount_val(m.group("amt")) or 0.0
+                bal = _parse_amount_val(m.group("bal"))
+                if amt <= 0:
+                    pending_narr = []
+                    continue
+                is_credit = (bal >= prev_bal) if (prev_bal is not None and bal is not None) else True
+                if bal is not None:
+                    prev_bal = bal
+                narr_parts = pending_narr + ([m.group("body").strip()] if m.group("body") else [])
+                pending_narr = []
+                current_item = {
+                    "tx_date": tx_dt,
+                    "value_date": tx_dt,
+                    "tx_type": credit_type if is_credit else debit_type,
+                    "amount": amt,
+                    "narration": " ".join(narr_parts),
+                    "reference_no": "",
+                    "balance_after": bal,
+                }
+                if override:
+                    current_item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        current_item["suggested_account"] = override["default_counter_account"]
+            else:
+                if current_item is not None:
+                    current_item["narration"] += " " + ln
+                else:
+                    pending_narr.append(ln)
+
+        if current_item:
+            current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
+            extracted.append(current_item)
+
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
 def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
@@ -1285,6 +1511,10 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             return _extract_kotak_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_hdfc_cc_statement(pages_text, pkey=pkey):
             return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_hdfc_bank_statement(pages_text, pkey=pkey):
+            return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
+        if _is_canara_bank_statement(pages_text, pkey=pkey):
+            return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
         for page, txt in zip(pdf.pages, pages_text):
             if "TRANSACTION DETAILS" in txt.upper():
                 detected = _detect_page_account_suffix(txt, mappings.keys() if mappings else None)
@@ -1433,6 +1663,41 @@ def _create_ledger_entry_for_row(log_doc, row):
         return "Unmatched", f"No counter account resolved for row {row.line_no}"
 
     post_date = str(getdate(row.tx_date))
+
+    raw_splits = getattr(row, "splits_json", None)
+    if raw_splits:
+        import json
+        split_rows = json.loads(raw_splits) if isinstance(raw_splits, str) else raw_splits
+        if isinstance(split_rows, list) and len(split_rows) > 0:
+            clean_splits = []
+            for s in split_rows:
+                s_acc = (s.get("account") or "").strip()
+                s_amt = flt(s.get("amount"))
+                if not s_acc or s_amt <= 0:
+                    frappe.throw("Each split row requires an account and amount > 0.")
+                clean_splits.append({"account": s_acc, "amount": s_amt})
+            if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
+                frappe.throw(f"Split amounts must equal row amount ({amt}).")
+            je = frappe.new_doc("Journal Entry")
+            je.voucher_type = "Journal Entry"
+            je.company = company
+            je.posting_date = post_date
+            je.user_remark = desc
+            if tx_type == "Income" or is_inflow_transfer:
+                je.append("accounts", {"account": target_account, "debit_in_account_currency": amt})
+                for s in clean_splits:
+                    je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
+            else:
+                je.append("accounts", {"account": target_account, "credit_in_account_currency": amt})
+                for s in clean_splits:
+                    je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+            je.flags.ignore_permissions = True
+            je.insert()
+            je.submit()
+            if tags:
+                DocTags("Journal Entry").add(je.name, *tags)
+            return "Journal Entry", je.name
+
     to_root_type = frappe.db.get_value("Account", counter_acc, "root_type")
 
     if tx_type == "Expense" and to_root_type == "Expense" and frappe.db.exists("DocType", "Quick Expense"):
@@ -1442,7 +1707,7 @@ def _create_ledger_entry_for_row(log_doc, row):
         qe.paid_from = target_account
         qe.expense_account = counter_acc
         qe.amount = amt
-        qe.description = desc or counter_acc
+        qe.description = (desc or counter_acc)[:140]
         qe.flags.ignore_permissions = True
         qe.insert()
         qe.submit()

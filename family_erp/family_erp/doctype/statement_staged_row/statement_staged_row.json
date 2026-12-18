@@ -21,7 +21,8 @@
   "stage_status",
   "imported_reference",
   "row_hash",
-  "notes"
+  "notes",
+  "splits_json"
  ],
  "fields": [
   {
@@ -133,6 +134,12 @@
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Notes"
+  },
+  {
+   "fieldname": "splits_json",
+   "fieldtype": "Long Text",
+   "label": "Splits JSON",
+   "hidden": 1
   }
  ],
  "index_web_pages_for_search": 1,
