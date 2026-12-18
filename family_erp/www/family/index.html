@@ -2398,6 +2398,7 @@
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
       <button class="tab-btn" data-tab="fund-flow" onclick="showTab('fund-flow', this)">Fund Flow</button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
+      <button class="tab-btn" data-tab="tneb" onclick="showTab('tneb', this)">TNEB</button>
       <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation</button>
     </nav>
 
@@ -4351,7 +4352,85 @@
       const q = (inp.value || '').trim().toLowerCase();
       const list = _getStmtRuleAccountList();
       const matches = q ? list.filter(it => it.value.toLowerCase().includes(q) || it.label.toLowerCase().includes(q)) : list;
+      const isCompact = (document.getElementById('tneb-compact') || {}).checked;
       let html = '';
+
+      if (isCompact) {
+        html += `<div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:6px;">
+          <table style="width:100%;border-collapse:collapse;font-size:0.74rem;line-height:1.25;">
+            <thead>
+              <tr style="background:#1e3a8a;color:#fff;">
+                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Property</th>
+                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Service No</th>`;
+        for (const pk of periods) {
+          html += `<th colspan="3" style="padding:3px 6px;text-align:center;border:1px solid #334155;">${fmtPeriod(pk)}</th>`;
+        }
+        html += `</tr><tr style="background:#e2e8f0;color:#0f172a;">`;
+        for (const pk of periods) {
+          html += `<th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Units</th>
+                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Amt</th>
+                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Avg</th>`;
+        }
+        html += `</tr></thead><tbody>`;
+
+        for (const [propName, grp] of Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0]))) {
+          const meterEntries = Object.entries(grp.meters).sort((a, b) => a[0].localeCompare(b[0]));
+          const propTotals = {};
+          for (const pk of periods) propTotals[pk] = { units: 0, amt: 0 };
+
+          meterEntries.forEach(([svc, mData], idx) => {
+            html += `<tr style="border-bottom:1px solid #e2e8f0;">`;
+            if (idx === 0) {
+              html += `<td rowspan="${meterEntries.length + 1}" style="padding:3px 6px;font-weight:600;vertical-align:middle;border:1px solid #cbd5e1;background:#f8fafc;">${propName}</td>`;
+            }
+            html += `<td style="padding:2px 6px;white-space:nowrap;border:1px solid #e2e8f0;">${svc}</td>`;
+            for (const pk of periods) {
+              const rec = mData.byPeriod[pk];
+              if (rec) {
+                const u = Number(rec.units_consumed || 0);
+                const a = Number(rec.amount_to_be_paid || 0);
+                const avg = u > 0 ? (a / u).toFixed(2) : '0.00';
+                propTotals[pk].units += u;
+                propTotals[pk].amt += a;
+                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${u}</td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${a.toLocaleString('en-IN')}</td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${avg}</td>`;
+              } else {
+                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>`;
+              }
+            }
+            html += `</tr>`;
+          });
+
+          html += `<tr style="background:#bbf7d0;font-weight:700;">
+            <td style="padding:2px 6px;border:1px solid #cbd5e1;">Total</td>`;
+          for (const pk of periods) {
+            const t = propTotals[pk];
+            grossByPeriod[pk].units += t.units;
+            grossByPeriod[pk].amt += t.amt;
+            const avg = t.units > 0 ? (t.amt / t.units).toFixed(2) : '0.00';
+            html += `<td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.units.toLocaleString('en-IN')}</td>
+                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.amt.toLocaleString('en-IN')}</td>
+                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${avg}</td>`;
+          }
+          html += `</tr>`;
+        }
+
+        html += `<tr style="background:#e2e8f0;font-weight:700;">
+          <td colspan="2" style="padding:4px 6px;border:1px solid #94a3b8;">Gross Total</td>`;
+        for (const pk of periods) {
+          const g = grossByPeriod[pk];
+          const avg = g.units > 0 ? (g.amt / g.units).toFixed(2) : '0.00';
+          html += `<td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${g.units.toLocaleString('en-IN')}</td>
+                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">₹${g.amt.toLocaleString('en-IN')}</td>
+                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${avg}</td>`;
+        }
+        html += `</tr></tbody></table></div>`;
+        el.innerHTML = html;
+        return;
+      }
       if (!matches.length) {
         html = '<div style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
@@ -5433,6 +5512,7 @@ function _hasRuleForLog(log) {
     }
 
     function showTab(tabId, btn) {
+      if (tabId === 'tneb' && typeof loadTnebReadings === 'function') loadTnebReadings();
       if (tabId !== 'automation' && AUTOMATION_SUBTABS.has(tabId)) {
         showTab('automation');
         switchAutomationTab(tabId);
@@ -10178,5 +10258,338 @@ function _hasRuleForLog(log) {
       <img id="att-lightbox-img" src="" alt="Receipt preview">
     </div>
   </div>
+  <div id="tab-tneb" class="tab-content" style="padding:16px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:8px;flex-wrap:wrap;">
+      <h3 style="margin:0;">TNEB Meter Readings</h3>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <details id="tneb-owner-dropdown" style="position:relative;">
+          <summary id="tneb-owner-summary" style="cursor:pointer;padding:4px 10px;border:1px solid var(--border-color,#ccc);border-radius:6px;background:var(--bg-card,#fff);list-style:none;font-size:0.88rem;">All Owners ▾</summary>
+          <div id="tneb-owner-list" style="position:absolute;top:100%;left:0;z-index:50;min-width:200px;background:var(--bg-card,#fff);border:1px solid var(--border-color,#ccc);border-radius:6px;padding:6px 10px;box-shadow:0 4px 12px rgba(0,0,0,0.12);max-height:220px;overflow-y:auto;"></div>
+        </details>
+        <select id="tneb-property-select" onchange="renderTnebTable()" style="padding:4px 8px;border:1px solid var(--border-color,#ccc);border-radius:6px;">
+          <option value="">All Properties</option>
+        </select>
+        <select id="tneb-month-select" onchange="loadTnebReadings()" style="padding:4px 8px;border:1px solid var(--border-color,#ccc);border-radius:6px;">
+          <option value="">All Months</option>
+          <option value="01">Jan</option><option value="02">Feb</option><option value="03">Mar</option>
+          <option value="04">Apr</option><option value="05">May</option><option value="06">Jun</option>
+          <option value="07">Jul</option><option value="08">Aug</option><option value="09">Sep</option>
+          <option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+        </select>
+        <select id="tneb-year-select" onchange="loadTnebReadings()" style="padding:4px 8px;border:1px solid var(--border-color,#ccc);border-radius:6px;">
+          <option value="">All Years</option>
+          <option value="2026">2026</option><option value="2025">2025</option>
+          <option value="2024">2024</option><option value="2023">2023</option>
+          <option value="2022">2022</option>
+        </select>
+        <input type="date" id="tneb-from-date" onchange="renderTnebTable()" title="From Due Date" style="padding:4px 8px;border:1px solid var(--border-color,#ccc);border-radius:6px;" />
+        <input type="date" id="tneb-to-date" onchange="renderTnebTable()" title="To Due Date" style="padding:4px 8px;border:1px solid var(--border-color,#ccc);border-radius:6px;" />
+        <label style="display:flex;align-items:center;gap:4px;font-size:0.82rem;cursor:pointer;">
+          <input type="checkbox" id="tneb-compact" checked onchange="renderTnebTable()" />
+          <span>Compact</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:4px;font-size:0.82rem;cursor:pointer;">
+          <input type="checkbox" id="tneb-show-empty" onchange="renderTnebTable()" />
+          <span>Show Empty Periods</span>
+        </label>
+        <button type="button" class="btn btn-sm" onclick="document.querySelectorAll('#tneb-owner-list input[type=checkbox]').forEach(c=>c.checked=false);document.getElementById('tneb-property-select').value='';document.getElementById('tneb-month-select').value='';document.getElementById('tneb-year-select').value='';document.getElementById('tneb-from-date').value='';document.getElementById('tneb-to-date').value='';onTnebOwnerChange();loadTnebReadings()">Reset</button>
+        <button type="button" class="btn btn-sm" onclick="loadTnebReadings()">Refresh</button>
+      </div>
+    </div>
+    <div id="tneb-readings-container" style="overflow-x:auto;">Loading TNEB readings...</div>
+  </div>
+
+  <script>
+    let _tnebRowsCache = [];
+
+    function populateTnebSelect(id, values, allLabel) {
+      const sel = document.getElementById(id);
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = `<option value="">${allLabel}</option>` +
+        values.map(v => `<option value="${v}">${v}</option>`).join('');
+      if (values.includes(prev)) sel.value = prev;
+    }
+
+    function getSelectedTnebOwners() {
+      return Array.from(document.querySelectorAll('#tneb-owner-list input[type=checkbox]:checked')).map(c => c.value);
+    }
+
+    function populateTnebOwners(owners) {
+      const box = document.getElementById('tneb-owner-list');
+      if (!box) return;
+      const prev = new Set(getSelectedTnebOwners());
+      box.innerHTML = owners.map(o =>
+        `<label style="display:flex;align-items:center;gap:6px;padding:3px 0;cursor:pointer;font-size:0.85rem;">
+          <input type="checkbox" value="${o}" ${prev.has(o) ? 'checked' : ''} onchange="onTnebOwnerChange()" />
+          <span>${o}</span>
+        </label>`
+      ).join('') || '<span style="font-size:0.82rem;color:var(--text-muted);">No owners</span>';
+      updateTnebOwnerSummary();
+    }
+
+    function updateTnebOwnerSummary() {
+      const sum = document.getElementById('tneb-owner-summary');
+      if (!sum) return;
+      const sel = getSelectedTnebOwners();
+      sum.textContent = sel.length ? `Owners (${sel.length}) ▾` : 'All Owners ▾';
+    }
+
+    function onTnebOwnerChange() {
+      updateTnebOwnerSummary();
+      const owners = getSelectedTnebOwners();
+      const props = [...new Set(
+        _tnebRowsCache
+          .filter(r => !owners.length || owners.includes(r.owner_company || ''))
+          .map(r => r.property)
+          .filter(Boolean)
+      )].sort();
+      populateTnebSelect('tneb-property-select', props, 'All Properties');
+      renderTnebTable();
+    }
+
+    function renderTnebTable() {
+      const el = document.getElementById('tneb-readings-container');
+      if (!el) return;
+      const owners = getSelectedTnebOwners();
+      const prop = (document.getElementById('tneb-property-select') || {}).value || '';
+      const fromDt = (document.getElementById('tneb-from-date') || {}).value || '';
+      const toDt = (document.getElementById('tneb-to-date') || {}).value || '';
+      const rows = _tnebRowsCache.filter(r => {
+        const dt = r.due_date || r.assessment_date || '';
+        return (!owners.length || owners.includes(r.owner_company || ''))
+          && (!prop || (r.property || '') === prop)
+          && (!fromDt || dt >= fromDt)
+          && (!toDt || dt <= toDt);
+      });
+      if (!rows.length) {
+        el.innerHTML = '<p style="color:var(--text-muted);">No TNEB readings found.</p>';
+        return;
+      }
+
+      // Collect unique 2-month bimonthly cycles (e.g. 2026-B4 -> Jul-Aug 26)
+      const periodKey = (r) => {
+        const d = (r.due_date || r.assessment_date || '').slice(0, 7);
+        if (!d || !d.includes('-')) return 'Unknown';
+        const [y, m] = d.split('-');
+        const bi = Math.ceil(parseInt(m, 10) / 2);
+        return `${y}-B${bi}`;
+      };
+      const BI_LABELS = { 1: 'Jan-Feb', 2: 'Mar-Apr', 3: 'May-Jun', 4: 'Jul-Aug', 5: 'Sep-Oct', 6: 'Nov-Dec' };
+      const fmtPeriod = (pk) => {
+        const m = pk.match(/^(\d{4})-B(\d)$/);
+        if (!m) return pk;
+        return `${BI_LABELS[m[2]] || ''} ${m[1].slice(2)}`;
+      };
+      let allPeriods = [...new Set(rows.map(periodKey))].sort();
+      const showEmpty = (document.getElementById('tneb-show-empty') || {}).checked;
+      if (!showEmpty) {
+        allPeriods = allPeriods.filter(pk => rows.some(r => periodKey(r) === pk && Number(r.amount_to_be_paid || 0) > 0));
+      }
+      const periods = (fromDt || toDt) ? allPeriods : allPeriods.slice(-4);
+
+      // Group by Property -> Service No -> Period
+      const groups = {};
+      for (const r of rows) {
+        const pName = r.property || 'Unlinked Property';
+        if (!groups[pName]) groups[pName] = { owner: r.owner_company || '', meters: {} };
+        const svc = r.service_no || '';
+        if (!groups[pName].meters[svc]) {
+          groups[pName].meters[svc] = { label: r.meter_label || '', byPeriod: {} };
+        }
+        const pk = periodKey(r);
+        groups[pName].meters[svc].byPeriod[pk] = r;
+      }
+
+      const grossByPeriod = {};
+      for (const pk of periods) grossByPeriod[pk] = { units: 0, amt: 0 };
+
+      const isCompact = (document.getElementById('tneb-compact') || {}).checked;
+      let html = '';
+
+      if (isCompact) {
+        html += `<div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:6px;">
+          <table style="width:100%;border-collapse:collapse;font-size:0.74rem;line-height:1.25;">
+            <thead>
+              <tr style="background:#1e3a8a;color:#fff;">
+                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Property</th>
+                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Service No</th>`;
+        for (const pk of periods) {
+          html += `<th colspan="3" style="padding:3px 6px;text-align:center;border:1px solid #334155;">${fmtPeriod(pk)}</th>`;
+        }
+        html += `</tr><tr style="background:#e2e8f0;color:#0f172a;">`;
+        for (const pk of periods) {
+          html += `<th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Units</th>
+                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Amt</th>
+                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Avg</th>`;
+        }
+        html += `</tr></thead><tbody>`;
+
+        for (const [propName, grp] of Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0]))) {
+          const meterEntries = Object.entries(grp.meters).sort((a, b) => a[0].localeCompare(b[0]));
+          const propTotals = {};
+          for (const pk of periods) propTotals[pk] = { units: 0, amt: 0 };
+
+          meterEntries.forEach(([svc, mData], idx) => {
+            html += `<tr style="border-bottom:1px solid #e2e8f0;">`;
+            if (idx === 0) {
+              html += `<td rowspan="${meterEntries.length + 1}" style="padding:3px 6px;font-weight:600;vertical-align:middle;border:1px solid #cbd5e1;background:#f8fafc;">${propName}</td>`;
+            }
+            html += `<td style="padding:2px 6px;white-space:nowrap;border:1px solid #e2e8f0;">${svc}</td>`;
+            for (const pk of periods) {
+              const rec = mData.byPeriod[pk];
+              if (rec) {
+                const u = Number(rec.units_consumed || 0);
+                const a = Number(rec.amount_to_be_paid || 0);
+                const avg = u > 0 ? (a / u).toFixed(2) : '0.00';
+                propTotals[pk].units += u;
+                propTotals[pk].amt += a;
+                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${u}</td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${a.toLocaleString('en-IN')}</td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${avg}</td>`;
+              } else {
+                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>`;
+              }
+            }
+            html += `</tr>`;
+          });
+
+          html += `<tr style="background:#bbf7d0;font-weight:700;">
+            <td style="padding:2px 6px;border:1px solid #cbd5e1;">Total</td>`;
+          for (const pk of periods) {
+            const t = propTotals[pk];
+            grossByPeriod[pk].units += t.units;
+            grossByPeriod[pk].amt += t.amt;
+            const avg = t.units > 0 ? (t.amt / t.units).toFixed(2) : '0.00';
+            html += `<td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.units.toLocaleString('en-IN')}</td>
+                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.amt.toLocaleString('en-IN')}</td>
+                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${avg}</td>`;
+          }
+          html += `</tr>`;
+        }
+
+        html += `<tr style="background:#e2e8f0;font-weight:700;">
+          <td colspan="2" style="padding:4px 6px;border:1px solid #94a3b8;">Gross Total</td>`;
+        for (const pk of periods) {
+          const g = grossByPeriod[pk];
+          const avg = g.units > 0 ? (g.amt / g.units).toFixed(2) : '0.00';
+          html += `<td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${g.units.toLocaleString('en-IN')}</td>
+                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">₹${g.amt.toLocaleString('en-IN')}</td>
+                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${avg}</td>`;
+        }
+        html += `</tr></tbody></table></div>`;
+        el.innerHTML = html;
+        return;
+      }
+      for (const [propName, grp] of Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0]))) {
+        const meterEntries = Object.entries(grp.meters).sort((a, b) => a[0].localeCompare(b[0]));
+        const propTotals = {};
+        for (const pk of periods) propTotals[pk] = { units: 0, amt: 0 };
+
+        for (const [, mData] of meterEntries) {
+          for (const pk of periods) {
+            const rec = mData.byPeriod[pk];
+            if (rec) {
+              propTotals[pk].units += Number(rec.units_consumed || 0);
+              propTotals[pk].amt += Number(rec.amount_to_be_paid || 0);
+            }
+          }
+        }
+        for (const pk of periods) {
+          grossByPeriod[pk].units += propTotals[pk].units;
+          grossByPeriod[pk].amt += propTotals[pk].amt;
+        }
+
+        html += `<details open style="margin-bottom:10px;border:1px solid var(--border-color,#ddd);border-radius:8px;overflow:hidden;">
+          <summary style="cursor:pointer;padding:10px 12px;background:var(--bg-subtle,#f8fafc);display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:0.9rem;">
+            <span>▸ ${propName}${grp.owner ? ' <span style="font-weight:400;color:var(--text-muted);">(' + grp.owner + ')</span>' : ''}</span>
+            <span style="font-size:0.85rem;">${meterEntries.length} meters</span>
+          </summary>
+          <div style="overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-subtle,#f8fafc);">
+                  <th rowspan="2" style="padding:6px 8px;text-align:left;">Service No</th>
+                  <th rowspan="2" style="padding:6px 8px;text-align:left;">Label</th>`;
+        for (const pk of periods) {
+          html += `<th colspan="3" style="padding:6px 8px;text-align:center;border-left:1px solid var(--border-color,#ddd);">${fmtPeriod(pk)}</th>`;
+        }
+        html += `</tr><tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-subtle,#f8fafc);">`;
+        for (const pk of periods) {
+          html += `<th style="padding:4px 6px;text-align:right;border-left:1px solid var(--border-color,#ddd);">Units</th>
+                   <th style="padding:4px 6px;text-align:right;">Amount</th>
+                   <th style="padding:4px 6px;text-align:right;">Avg</th>`;
+        }
+        html += `</tr></thead><tbody>`;
+
+        for (const [svc, mData] of meterEntries) {
+          html += `<tr style="border-bottom:1px solid var(--border-color,#eee);">
+            <td style="padding:6px 8px;white-space:nowrap;">${svc}</td>
+            <td style="padding:6px 8px;">${mData.label}</td>`;
+          for (const pk of periods) {
+            const rec = mData.byPeriod[pk];
+            if (rec) {
+              const u = Number(rec.units_consumed || 0);
+              const a = Number(rec.amount_to_be_paid || 0);
+              const avg = u > 0 ? (a / u).toFixed(2) : '0.00';
+              html += `<td style="padding:6px;text-align:right;border-left:1px solid var(--border-color,#eee);">${u}</td>
+                       <td style="padding:6px;text-align:right;">₹${a.toLocaleString('en-IN')}</td>
+                       <td style="padding:6px;text-align:right;">${avg}</td>`;
+            } else {
+              html += `<td style="padding:6px;text-align:right;border-left:1px solid var(--border-color,#eee);color:var(--text-muted);">—</td>
+                       <td style="padding:6px;text-align:right;color:var(--text-muted);">—</td>
+                       <td style="padding:6px;text-align:right;color:var(--text-muted);">—</td>`;
+            }
+          }
+          html += `</tr>`;
+        }
+
+        html += `<tr style="background:#dcfce7;font-weight:700;border-top:1px solid var(--border-color,#ccc);">
+          <td colspan="2" style="padding:6px 8px;">Total - ${propName}</td>`;
+        for (const pk of periods) {
+          const t = propTotals[pk];
+          const avg = t.units > 0 ? (t.amt / t.units).toFixed(2) : '0.00';
+          html += `<td style="padding:6px;text-align:right;border-left:1px solid var(--border-color,#ccc);">${t.units.toLocaleString('en-IN')}</td>
+                   <td style="padding:6px;text-align:right;">₹${t.amt.toLocaleString('en-IN')}</td>
+                   <td style="padding:6px;text-align:right;">${avg}</td>`;
+        }
+        html += `</tr></tbody></table></div></details>`;
+      }
+
+      html += `<div style="overflow-x:auto;border:1px solid var(--border-color,#ddd);border-radius:8px;background:#f1f5f9;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.85rem;font-weight:700;">
+          <tr><td style="padding:8px;">Gross Total</td>`;
+      for (const pk of periods) {
+        const g = grossByPeriod[pk];
+        html += `<td style="padding:8px;text-align:right;border-left:1px solid var(--border-color,#ddd);">${fmtPeriod(pk)}: ${g.units.toLocaleString('en-IN')}u · ₹${g.amt.toLocaleString('en-IN')}</td>`;
+      }
+      html += `</tr></table></div>`;
+      el.innerHTML = html;
+    }
+
+    async function loadTnebReadings() {
+      const el = document.getElementById('tneb-readings-container');
+      if (!el) return;
+      el.innerHTML = 'Loading TNEB readings...';
+      const m = (document.getElementById('tneb-month-select') || {}).value || '';
+      const y = (document.getElementById('tneb-year-select') || {}).value || '';
+      const month = (y && m) ? `${y}-${m}` : '';
+      const qs = month ? `&month=${encodeURIComponent(month)}` : '';
+      try {
+        const res = await fetch(`/api/method/family_erp.api.portal.get_tneb_readings?limit=500${qs}`);
+        const data = await res.json();
+        _tnebRowsCache = (data.message && data.message.readings) || [];
+        const owners = [...new Set(_tnebRowsCache.map(r => r.owner_company).filter(Boolean))].sort();
+        const props = [...new Set(_tnebRowsCache.map(r => r.property).filter(Boolean))].sort();
+        populateTnebOwners(owners);
+        populateTnebSelect('tneb-property-select', props, 'All Properties');
+        renderTnebTable();
+      } catch (e) {
+        el.innerHTML = '<p style="color:red;">Failed to load TNEB readings.</p>';
+      }
+    }
+  </script>
 </body>
 </html>

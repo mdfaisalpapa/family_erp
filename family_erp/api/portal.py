@@ -3788,6 +3788,248 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
 
 
+@frappe.whitelist(methods=["POST"])
+def ingest_amazon_pay_transactions(transactions, target_account=None):
+	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
+	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
+
+	if isinstance(transactions, str):
+		transactions = json.loads(transactions)
+	if not isinstance(transactions, list) or not transactions:
+		frappe.throw(_("transactions must be a non-empty list"))
+
+	company = (
+		frappe.defaults.get_user_default("Company")
+		or frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	)
+	if not company:
+		frappe.throw(_("Could not determine primary company"))
+
+	if not target_account:
+		target_account = frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+			"name",
+		)
+
+	staged_rows = []
+	skipped = 0
+	seen_hashes = {}
+
+	for idx, tx in enumerate(transactions, start=1):
+		tx_date = str(tx.get("tx_date") or "").strip()
+		amount = flt(tx.get("amount") or 0)
+		narration = str(tx.get("narration") or "").strip()
+		if not tx_date or amount <= 0 or not narration:
+			skipped += 1
+			continue
+
+		tx_type = str(tx.get("tx_type") or "Expense").strip()
+		if tx_type not in ("Expense", "Income", "Transfer"):
+			tx_type = "Expense"
+
+		item = {
+			"tx_date": tx_date,
+			"tx_type": tx_type,
+			"amount": amount,
+			"narration": narration,
+			"reference_no": str(tx.get("reference_no") or "").strip(),
+		}
+		account_key = target_account or "Amazon Pay"
+		base_hash = _compute_row_hash(account_key, item, occurrence=1)
+		occ = seen_hashes.get(base_hash, 0) + 1
+		seen_hashes[base_hash] = occ
+		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
+
+		if _duplicate_reason(account_key, item, row_hash, occurrence=occ):
+			skipped += 1
+			continue
+
+		staged_rows.append(
+			{
+				"line_no": len(staged_rows) + 1,
+				"tx_date": tx_date,
+				"tx_type": tx_type,
+				"orig_tx_type": tx_type,
+				"amount": amount,
+				"narration": narration,
+				"reference_no": item["reference_no"],
+				"target_account": target_account,
+				"stage_status": "Pending",
+				"row_hash": row_hash,
+			}
+		)
+
+	if not staged_rows:
+		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
+
+	log_doc = frappe.get_doc(
+		{
+			"doctype": "Email Statement Log",
+			"message_id": f"amazon-pay-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
+			"received_on": frappe.utils.now_datetime(),
+			"status": "Parsed",
+			"from_address": "tampermonkey@amazon.in",
+			"subject": f"Amazon Pay Sync ({len(staged_rows)} transactions)",
+			"company": company,
+			"target_account": target_account,
+			"rows_parsed": len(staged_rows),
+			"staged_rows": staged_rows,
+		}
+	)
+	log_doc.flags.ignore_permissions = True
+	log_doc.insert()
+	frappe.db.commit()
+
+	return {
+		"ok": True,
+		"log_name": log_doc.name,
+		"added": len(staged_rows),
+		"skipped": skipped,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_tneb_readings(readings):
+	"""Save scraped TNEB bimonthly meter readings into TNEB Meter Reading."""
+	if isinstance(readings, str):
+		readings = json.loads(readings)
+	if not isinstance(readings, list) or not readings:
+		frappe.throw(_("readings must be a non-empty list"))
+
+	eb_services = frappe.get_all(
+		"Property EB Service",
+		filters={"is_active": 1, "parenttype": "Property"},
+		fields=["service_no", "meter_label", "parent"],
+		ignore_permissions=True,
+	)
+	prop_names = list({r.parent for r in eb_services if r.parent})
+	prop_map = {}
+	if prop_names:
+		for p in frappe.get_all(
+			"Property",
+			filters={"name": ["in", prop_names]},
+			fields=["name", "owner_company"],
+			ignore_permissions=True,
+		):
+			prop_map[p.name] = p.owner_company
+
+	service_map = {}
+	for row in eb_services:
+		sn = str(row.service_no or "").strip()
+		comp = prop_map.get(row.parent)
+		if sn and comp:
+			service_map[sn] = {
+				"property": row.parent,
+				"owner_company": comp,
+				"meter_label": row.meter_label or "",
+			}
+
+	added = 0
+	skipped = 0
+	unmatched = []
+
+	for item in readings:
+		service_no = str(item.get("service_no") or "").strip()
+		assessment_date = str(item.get("assessment_date") or item.get("bill_date") or "").strip()
+		if not service_no or not assessment_date:
+			skipped += 1
+			continue
+
+		info = service_map.get(service_no)
+		if not info:
+			unmatched.append(service_no)
+
+		reading_key = f"{service_no}-{assessment_date}"
+		if frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key}):
+			skipped += 1
+			continue
+
+		amount_to_be_paid = flt(item.get("amount_to_be_paid") or item.get("amount") or 0)
+		amount_paid = flt(item.get("amount_paid") or 0)
+		payment_status = "Paid" if (amount_paid > 0 and amount_paid >= amount_to_be_paid) else "Unpaid"
+
+		doc = frappe.get_doc(
+			{
+				"doctype": "TNEB Meter Reading",
+				"reading_key": reading_key,
+				"property": info["property"] if info else None,
+				"owner_company": info["owner_company"] if info else None,
+				"service_no": service_no,
+				"meter_label": info["meter_label"] if info else "",
+				"consumer_name": str(item.get("consumer_name") or "").strip(),
+				"meter_no": str(item.get("meter_no") or "").strip(),
+				"assessment_date": assessment_date,
+				"reading_status": str(item.get("reading_status") or "").strip(),
+				"kwh_reading": flt(item.get("kwh_reading") or 0),
+				"kvah_reading": flt(item.get("kvah_reading") or 0),
+				"recorded_demand": flt(item.get("recorded_demand") or 0),
+				"units_consumed": flt(item.get("units_consumed") or 0),
+				"cc_charges": flt(item.get("cc_charges") or 0),
+				"total_charges": flt(item.get("total_charges") or 0),
+				"amount_to_be_paid": amount_to_be_paid,
+				"due_date": str(item.get("due_date") or "").strip() or None,
+				"amount_paid": amount_paid,
+				"receipt_no": str(item.get("receipt_no") or "").strip(),
+				"payment_date": str(item.get("payment_date") or "").strip() or None,
+				"payment_status": payment_status,
+			}
+		)
+		doc.flags.ignore_permissions = True
+		doc.insert()
+		added += 1
+
+	if added:
+		frappe.db.commit()
+
+	return {
+		"ok": True,
+		"added": added,
+		"skipped": skipped,
+		"unmatched_services": list(dict.fromkeys(unmatched)),
+	}
+
+
+@frappe.whitelist()
+def get_tneb_readings(limit=500, month=None):
+	"""Return TNEB Meter Readings for the user's portal company (or all for mdfaisalpapa@gmail.com)."""
+	company, _can_write = _resolve_portal_company()
+	filters = {}
+	if frappe.session.user != "mdfaisalpapa@gmail.com" and company:
+		filters["owner_company"] = company
+
+	if month:
+		month = str(month).strip()
+		if len(month) == 7 and "-" in month:
+			start_date = f"{month}-01"
+			end_date = frappe.utils.get_last_day(start_date)
+			filters["due_date"] = ["between", [start_date, str(end_date)]]
+
+	rows = frappe.db.get_all(
+		"TNEB Meter Reading",
+		filters=filters,
+		fields=[
+			"name",
+			"property",
+			"owner_company",
+			"service_no",
+			"meter_label",
+			"consumer_name",
+			"assessment_date",
+			"kwh_reading",
+			"units_consumed",
+			"amount_to_be_paid",
+			"due_date",
+			"amount_paid",
+			"payment_status",
+			"receipt_no",
+		],
+		order_by="assessment_date desc, service_no asc",
+		limit_page_length=int(limit or 500),
+	)
+	return {"ok": True, "company": company, "readings": rows}
+
+
 def _validate_imap_hostname(email_server):
 	server = (email_server or "").strip()
 	if (
@@ -4061,3 +4303,245 @@ def update_staged_row_fields(
 	log_doc.save()
 	frappe.db.commit()
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_amazon_pay_transactions(transactions, target_account=None):
+	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
+	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
+
+	if isinstance(transactions, str):
+		transactions = json.loads(transactions)
+	if not isinstance(transactions, list) or not transactions:
+		frappe.throw(_("transactions must be a non-empty list"))
+
+	company = (
+		frappe.defaults.get_user_default("Company")
+		or frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	)
+	if not company:
+		frappe.throw(_("Could not determine primary company"))
+
+	if not target_account:
+		target_account = frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+			"name",
+		)
+
+	staged_rows = []
+	skipped = 0
+	seen_hashes = {}
+
+	for idx, tx in enumerate(transactions, start=1):
+		tx_date = str(tx.get("tx_date") or "").strip()
+		amount = flt(tx.get("amount") or 0)
+		narration = str(tx.get("narration") or "").strip()
+		if not tx_date or amount <= 0 or not narration:
+			skipped += 1
+			continue
+
+		tx_type = str(tx.get("tx_type") or "Expense").strip()
+		if tx_type not in ("Expense", "Income", "Transfer"):
+			tx_type = "Expense"
+
+		item = {
+			"tx_date": tx_date,
+			"tx_type": tx_type,
+			"amount": amount,
+			"narration": narration,
+			"reference_no": str(tx.get("reference_no") or "").strip(),
+		}
+		account_key = target_account or "Amazon Pay"
+		base_hash = _compute_row_hash(account_key, item, occurrence=1)
+		occ = seen_hashes.get(base_hash, 0) + 1
+		seen_hashes[base_hash] = occ
+		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
+
+		if _duplicate_reason(account_key, item, row_hash, occurrence=occ):
+			skipped += 1
+			continue
+
+		staged_rows.append(
+			{
+				"line_no": len(staged_rows) + 1,
+				"tx_date": tx_date,
+				"tx_type": tx_type,
+				"orig_tx_type": tx_type,
+				"amount": amount,
+				"narration": narration,
+				"reference_no": item["reference_no"],
+				"target_account": target_account,
+				"stage_status": "Pending",
+				"row_hash": row_hash,
+			}
+		)
+
+	if not staged_rows:
+		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
+
+	log_doc = frappe.get_doc(
+		{
+			"doctype": "Email Statement Log",
+			"message_id": f"amazon-pay-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
+			"received_on": frappe.utils.now_datetime(),
+			"status": "Parsed",
+			"from_address": "tampermonkey@amazon.in",
+			"subject": f"Amazon Pay Sync ({len(staged_rows)} transactions)",
+			"company": company,
+			"target_account": target_account,
+			"rows_parsed": len(staged_rows),
+			"staged_rows": staged_rows,
+		}
+	)
+	log_doc.flags.ignore_permissions = True
+	log_doc.insert()
+	frappe.db.commit()
+
+	return {
+		"ok": True,
+		"log_name": log_doc.name,
+		"added": len(staged_rows),
+		"skipped": skipped,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_tneb_readings(readings):
+	"""Save scraped TNEB bimonthly meter readings into TNEB Meter Reading."""
+	if isinstance(readings, str):
+		readings = json.loads(readings)
+	if not isinstance(readings, list) or not readings:
+		frappe.throw(_("readings must be a non-empty list"))
+
+	eb_services = frappe.get_all(
+		"Property EB Service",
+		filters={"is_active": 1, "parenttype": "Property"},
+		fields=["service_no", "meter_label", "parent"],
+		ignore_permissions=True,
+	)
+	prop_names = list({r.parent for r in eb_services if r.parent})
+	prop_map = {}
+	if prop_names:
+		for p in frappe.get_all(
+			"Property",
+			filters={"name": ["in", prop_names]},
+			fields=["name", "owner_company"],
+			ignore_permissions=True,
+		):
+			prop_map[p.name] = p.owner_company
+
+	service_map = {}
+	for row in eb_services:
+		sn = str(row.service_no or "").strip()
+		comp = prop_map.get(row.parent)
+		if sn and comp:
+			service_map[sn] = {
+				"property": row.parent,
+				"owner_company": comp,
+				"meter_label": row.meter_label or "",
+			}
+
+	added = 0
+	skipped = 0
+	unmatched = []
+
+	for item in readings:
+		service_no = str(item.get("service_no") or "").strip()
+		assessment_date = str(item.get("assessment_date") or item.get("bill_date") or "").strip()
+		if not service_no or not assessment_date:
+			skipped += 1
+			continue
+
+		info = service_map.get(service_no)
+		if not info:
+			unmatched.append(service_no)
+
+		reading_key = f"{service_no}-{assessment_date}"
+		if frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key}):
+			skipped += 1
+			continue
+
+		amount_to_be_paid = flt(item.get("amount_to_be_paid") or item.get("amount") or 0)
+		amount_paid = flt(item.get("amount_paid") or 0)
+		payment_status = "Paid" if (amount_paid > 0 and amount_paid >= amount_to_be_paid) else "Unpaid"
+
+		doc = frappe.get_doc(
+			{
+				"doctype": "TNEB Meter Reading",
+				"reading_key": reading_key,
+				"property": info["property"] if info else None,
+				"owner_company": info["owner_company"] if info else None,
+				"service_no": service_no,
+				"meter_label": info["meter_label"] if info else "",
+				"consumer_name": str(item.get("consumer_name") or "").strip(),
+				"meter_no": str(item.get("meter_no") or "").strip(),
+				"assessment_date": assessment_date,
+				"reading_status": str(item.get("reading_status") or "").strip(),
+				"kwh_reading": flt(item.get("kwh_reading") or 0),
+				"kvah_reading": flt(item.get("kvah_reading") or 0),
+				"recorded_demand": flt(item.get("recorded_demand") or 0),
+				"units_consumed": flt(item.get("units_consumed") or 0),
+				"cc_charges": flt(item.get("cc_charges") or 0),
+				"total_charges": flt(item.get("total_charges") or 0),
+				"amount_to_be_paid": amount_to_be_paid,
+				"due_date": str(item.get("due_date") or "").strip() or None,
+				"amount_paid": amount_paid,
+				"receipt_no": str(item.get("receipt_no") or "").strip(),
+				"payment_date": str(item.get("payment_date") or "").strip() or None,
+				"payment_status": payment_status,
+			}
+		)
+		doc.flags.ignore_permissions = True
+		doc.insert()
+		added += 1
+
+	if added:
+		frappe.db.commit()
+
+	return {
+		"ok": True,
+		"added": added,
+		"skipped": skipped,
+		"unmatched_services": list(dict.fromkeys(unmatched)),
+	}
+
+
+@frappe.whitelist()
+def get_tneb_readings(limit=500, month=None):
+	"""Return TNEB Meter Readings for the user's portal company (or all for mdfaisalpapa@gmail.com)."""
+	company, _can_write = _resolve_portal_company()
+	filters = {}
+	if frappe.session.user != "mdfaisalpapa@gmail.com" and company:
+		filters["owner_company"] = company
+
+	if month:
+		month = str(month).strip()
+		if len(month) == 7 and "-" in month:
+			start_date = f"{month}-01"
+			end_date = frappe.utils.get_last_day(start_date)
+			filters["due_date"] = ["between", [start_date, str(end_date)]]
+
+	rows = frappe.db.get_all(
+		"TNEB Meter Reading",
+		filters=filters,
+		fields=[
+			"name",
+			"property",
+			"owner_company",
+			"service_no",
+			"meter_label",
+			"consumer_name",
+			"assessment_date",
+			"kwh_reading",
+			"units_consumed",
+			"amount_to_be_paid",
+			"due_date",
+			"amount_paid",
+			"payment_status",
+			"receipt_no",
+		],
+		order_by="assessment_date desc, service_no asc",
+		limit_page_length=int(limit or 500),
+	)
+	return {"ok": True, "company": company, "readings": rows}

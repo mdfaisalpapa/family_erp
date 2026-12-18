@@ -1,0 +1,196 @@
+{
+ "actions": [],
+ "autoname": "field:reading_key",
+ "creation": "2026-12-18 10:45:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "property",
+  "owner_company",
+  "service_no",
+  "meter_label",
+  "consumer_name",
+  "meter_no",
+  "column_break_reading",
+  "assessment_date",
+  "reading_status",
+  "kwh_reading",
+  "kvah_reading",
+  "recorded_demand",
+  "units_consumed",
+  "section_break_bill",
+  "cc_charges",
+  "total_charges",
+  "amount_to_be_paid",
+  "due_date",
+  "column_break_payment",
+  "amount_paid",
+  "receipt_no",
+  "payment_date",
+  "payment_status",
+  "reading_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "property",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Property",
+   "options": "Property"
+  },
+  {
+   "fieldname": "owner_company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Owner Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "service_no",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Service No",
+   "reqd": 1
+  },
+  {
+   "fieldname": "meter_label",
+   "fieldtype": "Data",
+   "label": "Meter Label"
+  },
+  {
+   "fieldname": "consumer_name",
+   "fieldtype": "Data",
+   "label": "Consumer Name"
+  },
+  {
+   "fieldname": "meter_no",
+   "fieldtype": "Data",
+   "label": "Meter No"
+  },
+  {
+   "fieldname": "column_break_reading",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "assessment_date",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Assessment Date",
+   "reqd": 1
+  },
+  {
+   "fieldname": "reading_status",
+   "fieldtype": "Data",
+   "label": "Reading Status"
+  },
+  {
+   "fieldname": "kwh_reading",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "KWH Reading"
+  },
+  {
+   "fieldname": "kvah_reading",
+   "fieldtype": "Float",
+   "label": "KVAH Reading"
+  },
+  {
+   "fieldname": "recorded_demand",
+   "fieldtype": "Float",
+   "label": "Recorded Demand"
+  },
+  {
+   "fieldname": "units_consumed",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Units Consumed"
+  },
+  {
+   "fieldname": "section_break_bill",
+   "fieldtype": "Section Break",
+   "label": "Bill & Payment Details"
+  },
+  {
+   "fieldname": "cc_charges",
+   "fieldtype": "Currency",
+   "label": "CC Charges"
+  },
+  {
+   "fieldname": "total_charges",
+   "fieldtype": "Currency",
+   "label": "Total Charges"
+  },
+  {
+   "fieldname": "amount_to_be_paid",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Amount To Be Paid"
+  },
+  {
+   "fieldname": "due_date",
+   "fieldtype": "Date",
+   "label": "Due Date"
+  },
+  {
+   "fieldname": "column_break_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "amount_paid",
+   "fieldtype": "Currency",
+   "label": "Amount Paid"
+  },
+  {
+   "fieldname": "receipt_no",
+   "fieldtype": "Data",
+   "label": "Receipt No"
+  },
+  {
+   "fieldname": "payment_date",
+   "fieldtype": "Date",
+   "label": "Payment Date"
+  },
+  {
+   "default": "Unpaid",
+   "fieldname": "payment_status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Payment Status",
+   "options": "Paid\nUnpaid"
+  },
+  {
+   "fieldname": "reading_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Reading Key",
+   "reqd": 1,
+   "unique": 1
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "links": [],
+ "modified": "2026-12-18 10:45:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "TNEB Meter Reading",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "assessment_date",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
