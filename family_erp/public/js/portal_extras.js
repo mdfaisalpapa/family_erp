@@ -381,14 +381,118 @@
 
   window.filterTransactionsByTag = function (tagName) {
     showTab('dashboard');
-    const search = document.getElementById('tx-search-input');
+    const search = document.getElementById('tx-search');
     if (search) {
       search.value = tagName;
-      if (typeof onTxFilterChange === 'function') onTxFilterChange();
+      if (typeof debouncedLoadTransactions === 'function') debouncedLoadTransactions();
       else if (typeof loadTransactions === 'function') loadTransactions(false);
+      document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     toast(`Filtered transactions by "${tagName}"`, 'info');
   };
+
+  window.filterHomeTxByType = function (txType) {
+    const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${txType}"]`);
+    if (typeof setTxTypeFilter === 'function') setTxTypeFilter(txType, pill);
+    document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  window.applyTxDatePreset = function (preset) {
+    const fromEl = document.getElementById('tx-from-date');
+    const toEl = document.getElementById('tx-to-date');
+    if (!fromEl || !toEl) return;
+    const now = new Date();
+    const fmt = (d) => d.toISOString().slice(0, 10);
+    if (preset === 'this-month') {
+      fromEl.value = fmt(new Date(now.getFullYear(), now.getMonth(), 1));
+      toEl.value = fmt(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+    } else if (preset === 'last-month') {
+      fromEl.value = fmt(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+      toEl.value = fmt(new Date(now.getFullYear(), now.getMonth(), 0));
+    } else if (preset === 'fy') {
+      const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+      fromEl.value = `${fyYear}-04-01`;
+      toEl.value = `${fyYear + 1}-03-31`;
+    } else {
+      fromEl.value = '';
+      toEl.value = '';
+    }
+    if (typeof loadTransactions === 'function') loadTransactions(false);
+  };
+
+  window.syncHeroPeriodLabel = function () {
+    const picker = document.getElementById('dash-month-picker');
+    const lbl = document.getElementById('hero-period-label');
+    if (!lbl) return;
+    const val = (picker && picker.value) || new Date().toISOString().slice(0, 7);
+    if (picker && !picker.value) picker.value = val;
+    const [y, m] = val.split('-').map(Number);
+    if (!y || !m) { lbl.textContent = val; return; }
+    lbl.textContent = new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  };
+
+  window.shiftDashMonth = function (delta) {
+    const picker = document.getElementById('dash-month-picker');
+    if (!picker) return;
+    const cur = picker.value || new Date().toISOString().slice(0, 7);
+    const [y, m] = cur.split('-').map(Number);
+    const d = new Date(y, (m - 1) + delta, 1);
+    picker.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    syncHeroPeriodLabel();
+    if (typeof loadDashboard === 'function') loadDashboard();
+  };
+
+  window.openSuggestedBudgetsShortcut = function () {
+    showTab('budget');
+    setTimeout(() => {
+      const panel = document.getElementById('budget-suggestions-panel');
+      if (panel && panel.style.display !== 'block' && typeof toggleBudgetSuggestionsUI === 'function') {
+        toggleBudgetSuggestionsUI();
+      }
+    }, 180);
+  };
+
+  async function refreshNavPendingBadge() {
+    const navBadge = document.getElementById('nav-pending-badge');
+    const tabBadge = document.getElementById('stmt-pending-tab-badge');
+    if (!navBadge && !tabBadge) return;
+    try {
+      const data = await _stmtGet('get_pending_staged_rows', { limit: 1 });
+      const total = Number((data && data.summary && data.summary.total) || 0);
+      [navBadge, tabBadge].forEach((b) => {
+        if (!b) return;
+        b.textContent = String(total);
+        b.style.display = total > 0 ? 'inline-block' : 'none';
+      });
+    } catch (_) {}
+  }
+
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      openCommandPalette();
+      return;
+    }
+    if (e.key === 'Escape') {
+      closeCommandPalette();
+      return;
+    }
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '/') {
+      const s = document.getElementById('tx-search');
+      if (s && s.offsetParent !== null) {
+        e.preventDefault();
+        s.focus();
+      }
+    } else if (e.key.toLowerCase() === 'n') {
+      if (typeof openTxModal === 'function' && document.querySelector('#tab-dashboard.active')) {
+        e.preventDefault();
+        openTxModal();
+      }
+    }
+  });
 
   window.openTxModalForAccount = async function (acctName) {
     if (typeof openTxModal !== 'function') return;
@@ -793,16 +897,11 @@
       : '<div style="font-size:0.8rem;color:var(--text-muted);padding:0.5rem;">No matches.</div>';
   };
 
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      openCommandPalette();
-    } else if (e.key === 'Escape') {
-      closeCommandPalette();
-    }
-  });
-
   document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => { if (typeof loadDashboardExtras === 'function') loadDashboardExtras(); }, 250);
+    setTimeout(() => {
+      if (typeof syncHeroPeriodLabel === 'function') syncHeroPeriodLabel();
+      if (typeof loadDashboardExtras === 'function') loadDashboardExtras();
+      refreshNavPendingBadge();
+    }, 250);
   });
 })();

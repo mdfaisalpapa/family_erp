@@ -24,7 +24,7 @@
     <!-- Top Bar (Sleek 56px Bookkeeping Header) -->
     <header class="top-bar">
       <div class="brand-section">
-        <div class="brand-icon">F</div>
+        <div class="brand-icon">{{ (selected_company or 'F')[:1] }}</div>
         <div class="brand-text">
           <h1>{{ selected_company }}</h1>
           <p>{{ user_name }}</p>
@@ -41,8 +41,9 @@
         <a href="/app" class="btn btn-outline" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Desk</a>
         {% endif %}
 
+        <button type="button" onclick="openCommandPalette()" class="btn btn-outline desktop-only-btn" style="padding: 0.36rem 0.65rem; font-size: 0.78rem; color: var(--text-muted);" title="Quick search (Ctrl+K)" aria-label="Quick search">&#128269; Search <kbd style="font-size:0.68rem;padding:0.05rem 0.3rem;border:1px solid var(--border-color);border-radius:4px;margin-left:0.2rem;">⌘K</kbd></button>
         {% if can_write %}
-        <button type="button" onclick="openTxModal()" class="btn btn-primary desktop-only-btn" style="padding: 0.42rem 0.85rem; font-size: 0.84rem;">+ New</button>
+        <button type="button" onclick="openTxModal()" class="btn btn-primary desktop-only-btn" style="padding: 0.42rem 0.85rem; font-size: 0.84rem;" title="New Transaction (N)">+ New</button>
         <button type="button" onclick="openVoiceModal()" class="icon-btn" title="Voice Assistant" aria-label="Voice Assistant">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
         </button>
@@ -58,7 +59,7 @@
       </div>
     </header>
 
-    <!-- Primary 4-Tab Navigation -->
+    <!-- Primary Navigation -->
     <nav class="tabs-nav">
       <button class="tab-btn active" data-tab="dashboard" onclick="showTab('dashboard', this)">Home</button>
       <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
@@ -67,7 +68,7 @@
       <button class="tab-btn" data-tab="fund-flow" onclick="showTab('fund-flow', this)">Fund Flow</button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
       <button class="tab-btn" data-tab="tneb" onclick="showTab('tneb', this)">TNEB</button>
-      <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation</button>
+      <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation <span id="nav-pending-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.66rem;font-weight:700;border-radius:999px;padding:0.04rem 0.38rem;margin-left:0.2rem;">0</span></button>
     </nav>
 
 
@@ -75,21 +76,28 @@
     <div id="tab-dashboard" class="tab-content active">
       <section class="hero-summary-card">
         <div class="hero-top-row">
-          <div>
-            <div class="hero-label">Bank &amp; Cash Balance</div>
+          <div style="cursor:pointer;" onclick="showTab('accounts')" title="View all accounts">
+            <div class="hero-label">Bank &amp; Cash Balance &rarr;</div>
             <div class="hero-amount" id="kpi-bank-cash">Loading...</div>
           </div>
-          <div class="hero-networth-box">
-            <div class="hero-label">Net Worth</div>
-            <div class="hero-networth-val" id="kpi-net-worth">-</div>
+          <div style="display:flex;align-items:flex-start;gap:1.1rem;flex-wrap:wrap;justify-content:flex-end;">
+            <div style="display:flex;align-items:center;gap:0.35rem;background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);border-radius:999px;padding:0.2rem 0.45rem;">
+              <button type="button" onclick="shiftDashMonth(-1)" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.95rem;padding:0 0.25rem;" title="Previous month">&lsaquo;</button>
+              <span id="hero-period-label" style="font-size:0.78rem;font-weight:700;min-width:68px;text-align:center;">This Month</span>
+              <button type="button" onclick="shiftDashMonth(1)" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.95rem;padding:0 0.25rem;" title="Next month">&rsaquo;</button>
+            </div>
+            <div class="hero-networth-box" style="cursor:pointer;" onclick="showTab('balance-sheet')" title="View Balance Sheet">
+              <div class="hero-label">Net Worth &rarr;</div>
+              <div class="hero-networth-val" id="kpi-net-worth">-</div>
+            </div>
           </div>
         </div>
         <div class="hero-metrics-row">
-          <div class="hero-metric-item">
+          <div class="hero-metric-item" style="cursor:pointer;" onclick="filterHomeTxByType('Income')" title="Filter Income transactions">
             <span class="hero-metric-lbl">Income</span>
             <span class="hero-metric-val inc" id="kpi-income">-</span>
           </div>
-          <div class="hero-metric-item">
+          <div class="hero-metric-item" style="cursor:pointer;" onclick="filterHomeTxByType('Expense')" title="Filter Expense transactions">
             <span class="hero-metric-lbl">Expense</span>
             <span class="hero-metric-val exp" id="kpi-expense">-</span>
           </div>
@@ -119,6 +127,14 @@
           </div>
         </div>
 
+        <div class="panel-card" id="dash-upcoming-card">
+          <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <h3 class="panel-title">Upcoming Due</h3>
+            <span class="pie-period-badge" id="upcoming-due-badge">Loading...</span>
+          </div>
+          <div id="upcoming-due-list" style="font-size:0.82rem;color:var(--text-muted);max-height:280px;overflow-y:auto;">Loading upcoming dues...</div>
+        </div>
+
         <div class="panel-card" id="dash-todo-card" data-card="todo_list" style="display: none;">
           <div class="panel-header">
             <h3 class="panel-title">To-Do Transactions</h3>
@@ -129,8 +145,15 @@
 
       <!-- Collapsible Secondary Insights (Collapsed by default) -->
       <details class="insights-details" style="margin-bottom: 1rem;">
-        <summary class="insights-summary">More Insights &mdash; Weekly Spending, Top Categories, Calendar &amp; Tags</summary>
+        <summary class="insights-summary">More Insights &mdash; Net Worth Trend, Weekly Spending, Top Categories, Calendar &amp; Tags</summary>
         <div class="insights-body dash-grid" style="margin-bottom: 0;">
+          <div class="panel-card" style="grid-column: 1 / -1; border-color: #f1f5f9;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">12-Month Net Worth</h3>
+              <span class="pie-period-badge" id="net-worth-trend-badge">Loading...</span>
+            </div>
+            <div id="net-worth-trend-chart" style="font-size:0.82rem;color:var(--text-muted);">Loading trend...</div>
+          </div>
           <div class="panel-card" data-card="weekly_chart" style="border-color: #f1f5f9;">
             <div class="panel-header">
               <h3 class="panel-title">Weekly Spending</h3>
@@ -152,7 +175,7 @@
           <div class="panel-card" data-card="calendar" style="border-color: #f1f5f9;">
             <div class="panel-header">
               <h3 class="panel-title">Monthly Calendar</h3>
-              <input type="month" id="dash-month-picker" class="date-input" onchange="loadDashboard()">
+              <input type="month" id="dash-month-picker" class="date-input" onchange="if(typeof syncHeroPeriodLabel==='function')syncHeroPeriodLabel();loadDashboard()">
             </div>
             <div class="cal-weekdays"><div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div></div>
             <div class="cal-grid" id="dash-calendar"></div>
@@ -174,12 +197,20 @@
         {% if can_write %}
         <div class="tpl-bar" id="tx-template-bar"></div>
         {% endif %}
-        <div class="filter-toolbar">
-          <div class="pill-group" id="tx-type-pills">
-            <button type="button" class="pill-btn active" data-type="" onclick="setTxTypeFilter('', this)">All</button>
-            <button type="button" class="pill-btn" data-type="Expense" onclick="setTxTypeFilter('Expense', this)">Expense</button>
-            <button type="button" class="pill-btn" data-type="Income" onclick="setTxTypeFilter('Income', this)">Income</button>
-            <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxTypeFilter('Transfer', this)">Transfer</button>
+        <div class="filter-toolbar" style="gap:0.5rem;">
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <div class="pill-group" id="tx-type-pills">
+              <button type="button" class="pill-btn active" data-type="" onclick="setTxTypeFilter('', this)">All</button>
+              <button type="button" class="pill-btn" data-type="Expense" onclick="setTxTypeFilter('Expense', this)">Expense</button>
+              <button type="button" class="pill-btn" data-type="Income" onclick="setTxTypeFilter('Income', this)">Income</button>
+              <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxTypeFilter('Transfer', this)">Transfer</button>
+            </div>
+            <div class="pill-group" style="font-size:0.74rem;">
+              <button type="button" class="pill-btn" onclick="applyTxDatePreset('this-month')">This Mo</button>
+              <button type="button" class="pill-btn" onclick="applyTxDatePreset('last-month')">Last Mo</button>
+              <button type="button" class="pill-btn" onclick="applyTxDatePreset('fy')">FY</button>
+              <button type="button" class="pill-btn" onclick="applyTxDatePreset('all')">All</button>
+            </div>
           </div>
           <div class="date-filter-form">
             <input type="date" id="tx-from-date" class="date-input" title="From Date" onchange="loadTransactions(false)">
@@ -206,22 +237,6 @@
           <button type="button" id="tx-load-more" class="btn btn-outline" style="display: none;" onclick="loadTransactions(true)">Load More</button>
         </div>
       </section>
-      <div class="dashboard-extras-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:1rem;margin-top:1rem;">
-        <div class="panel-card">
-          <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <h3 class="panel-title">Upcoming Due</h3>
-            <span class="pie-period-badge" id="upcoming-due-badge">Loading...</span>
-          </div>
-          <div id="upcoming-due-list" style="font-size:0.82rem;color:var(--text-muted);">Loading upcoming dues...</div>
-        </div>
-        <div class="panel-card">
-          <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-            <h3 class="panel-title">12-Month Net Worth</h3>
-            <span class="pie-period-badge" id="net-worth-trend-badge">Loading...</span>
-          </div>
-          <div id="net-worth-trend-chart" style="font-size:0.82rem;color:var(--text-muted);">Loading trend...</div>
-        </div>
-      </div>
     </div>
 
     <!-- Tab: Accounts -->
@@ -7372,7 +7387,7 @@ function _hasRuleForLog(log) {
       const el = document.getElementById('dash-budget-strip');
       if (!el) return;
       if (!items || !items.length) {
-        el.innerHTML = '<span style="color:var(--text-muted);">No budgets configured yet.</span><button type="button" class="view-all-link" onclick="showTab(\'budget\')">Set a budget &rarr;</button>';
+        el.innerHTML = '<span style="color:var(--text-muted);">No budgets configured yet.</span><div style="display:flex;gap:0.65rem;align-items:center;"><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.76rem;" onclick="openSuggestedBudgetsShortcut()">Suggest from 3-Mo Avg</button><button type="button" class="view-all-link" onclick="showTab(\'budget\')">Set a budget &rarr;</button></div>';
         return;
       }
       const over = items.filter(b => b.status === 'over' || (b.percent_used || 0) >= 100);
@@ -9479,6 +9494,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=4"></script>
 </body>
 </html>
