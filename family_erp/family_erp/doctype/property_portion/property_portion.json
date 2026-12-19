@@ -1,0 +1,72 @@
+{
+ "actions": [],
+ "creation": "2026-12-20 04:33:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "portion_label",
+  "portion_type",
+  "eb_service_no",
+  "eb_split_mode",
+  "eb_share_pct",
+  "is_active"
+ ],
+ "fields": [
+  {
+   "fieldname": "portion_label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Portion / Unit",
+   "reqd": 1
+  },
+  {
+   "default": "Residential",
+   "fieldname": "portion_type",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Type",
+   "options": "Residential\nCommercial\nParking\nOther"
+  },
+  {
+   "fieldname": "eb_service_no",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "TNEB Service No"
+  },
+  {
+   "default": "Individual",
+   "fieldname": "eb_split_mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "EB Split Mode",
+   "options": "Individual\nSub-meter\nEqual Split\nPercentage"
+  },
+  {
+   "default": "0",
+   "fieldname": "eb_share_pct",
+   "fieldtype": "Float",
+   "label": "EB Share %"
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Active"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-20 04:33:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Property Portion",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "ASC",
+ "states": [],
+ "track_changes": 1
+}

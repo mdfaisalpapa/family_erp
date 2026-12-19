@@ -73,6 +73,244 @@
     }
     sel.innerHTML = opts.join('');
     sel.value = selectedServiceNo || '';
+
+    // Also populate portion datalist for this property
+    const pdl = document.getElementById('lease-portion-datalist');
+    if (pdl) {
+      const pmap = (typeof leaseCache !== 'undefined' && leaseCache.portions_by_property) || {};
+      pdl.innerHTML = (pmap[propName] || []).map((p) => `<option value="${esc(p.portion_label)}"></option>`).join('');
+    }
+  };
+
+  window.applySelectedPortionDefaults = function (portionLabel) {
+    const propName = document.getElementById('lease-property')?.value || '';
+    const pmap = (typeof leaseCache !== 'undefined' && leaseCache.portions_by_property) || {};
+    const pt = (pmap[propName] || []).find((p) => String(p.portion_label || '').trim() === String(portionLabel || '').trim());
+    if (!pt) return;
+    if (pt.eb_service_no) {
+      const snEl = document.getElementById('lease-eb-service-no');
+      if (snEl) snEl.value = pt.eb_service_no;
+    }
+    if (pt.eb_split_mode) {
+      const mEl = document.getElementById('lease-eb-split-mode');
+      if (mEl) mEl.value = pt.eb_split_mode;
+    }
+    const pctEl = document.getElementById('lease-eb-share-pct');
+    if (pctEl) pctEl.value = pt.eb_share_pct || 0;
+  };
+
+  // ---------- 6. Edit Property & Portions Modal ----------
+  function _ensurePropertyEditModal() {
+    let modal = document.getElementById('property-edit-modal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'property-edit-modal';
+    modal.className = 'modal-backdrop';
+    modal.onclick = (e) => { if (e.target === modal) closePropertyEditModal(); };
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:700px;width:96%;">
+      <div class="modal-header">
+        <h3 id="prop-edit-title" style="margin:0;font-size:1.05rem;font-weight:700;">Edit Property</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="closePropertyEditModal()">&times;</button>
+      </div>
+      <form id="prop-edit-form" onsubmit="submitPropertyEditForm(event)" style="max-height:78vh;overflow-y:auto;display:grid;gap:0.75rem;padding-right:0.2rem;">
+        <input type="hidden" id="pe-name">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.55rem;">
+          <div class="form-field" style="margin:0;">
+            <label for="pe-owner">Owner Company</label>
+            <input type="text" id="pe-owner" class="form-control" disabled>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="pe-type">Property Type</label>
+            <select id="pe-type" class="form-control">
+              <option value="Independent House">Independent House</option>
+              <option value="Flat">Flat</option>
+              <option value="Commercial">Commercial</option>
+              <option value="Plot">Plot</option>
+            </select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="pe-prop-tax">Property Tax No</label>
+            <input type="text" id="pe-prop-tax" class="form-control">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="pe-water-tax">Water Tax No</label>
+            <input type="text" id="pe-water-tax" class="form-control">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="pe-water-no">Water Consumer No</label>
+            <input type="text" id="pe-water-no" class="form-control">
+          </div>
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;padding-top:1.3rem;">
+            <input type="checkbox" id="pe-active" checked> Active
+          </label>
+        </div>
+        <div class="form-field" style="margin:0;">
+          <label for="pe-address">Address</label>
+          <textarea id="pe-address" class="form-control" rows="2"></textarea>
+        </div>
+
+        <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.65rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <strong style="font-size:0.83rem;">TNEB Meters</strong>
+            <button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.74rem;" onclick="addPropMeterRow()">+ Add Meter</button>
+          </div>
+          <div id="pe-meters-rows" style="display:grid;gap:0.4rem;"></div>
+        </div>
+
+        <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.65rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+            <strong style="font-size:0.83rem;">Portions / Units</strong>
+            <button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.74rem;" onclick="addPropPortionRow()">+ Add Portion</button>
+          </div>
+          <div id="pe-portions-rows" style="display:grid;gap:0.4rem;"></div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;padding-top:0.4rem;border-top:1px solid var(--border-color);">
+          <button type="button" class="btn btn-outline" onclick="closePropertyEditModal()">Cancel</button>
+          <button type="submit" id="pe-save-btn" class="btn btn-primary">Save Property</button>
+        </div>
+      </form>
+    </div>`;
+    document.body.appendChild(modal);
+    return modal;
+  }
+
+  function _collectCurrentMeterNumbers() {
+    return Array.from(document.querySelectorAll('#pe-meters-rows .pe-meter-sn'))
+      .map((el) => el.value.trim())
+      .filter(Boolean);
+  }
+
+  window.addPropMeterRow = function (row) {
+    const r = row || { service_no: '', consumer_name: '', meter_label: '', is_active: 1 };
+    const wrap = document.getElementById('pe-meters-rows');
+    if (!wrap) return;
+    const div = document.createElement('div');
+    div.className = 'pe-meter-row';
+    div.style.cssText = 'display:grid;grid-template-columns:1.2fr 1.2fr 1fr auto auto;gap:0.35rem;align-items:center;';
+    div.innerHTML = `<input type="text" class="form-control pe-meter-sn" placeholder="Service No *" value="${esc(r.service_no)}" style="font-size:0.76rem;padding:0.25rem 0.4rem;" oninput="refreshPortionMeterSelects()">
+      <input type="text" class="form-control pe-meter-consumer" placeholder="Consumer Name" value="${esc(r.consumer_name)}" style="font-size:0.76rem;padding:0.25rem 0.4rem;">
+      <input type="text" class="form-control pe-meter-label" placeholder="Floor / Label" value="${esc(r.meter_label)}" style="font-size:0.76rem;padding:0.25rem 0.4rem;">
+      <label style="font-size:0.72rem;white-space:nowrap;"><input type="checkbox" class="pe-meter-active"${r.is_active ? ' checked' : ''}> On</label>
+      <button type="button" class="btn btn-outline" style="padding:0.15rem 0.4rem;font-size:0.72rem;color:#dc2626;" onclick="this.parentElement.remove();refreshPortionMeterSelects()">&times;</button>`;
+    wrap.appendChild(div);
+    refreshPortionMeterSelects();
+  };
+
+  window.refreshPortionMeterSelects = function () {
+    const sns = Array.from(new Set(_collectCurrentMeterNumbers()));
+    document.querySelectorAll('#pe-portions-rows .pe-portion-sn').forEach((sel) => {
+      const prev = sel.value || sel.dataset.initVal || '';
+      const opts = ['<option value="">(No meter)</option>'].concat(
+        sns.map((sn) => `<option value="${esc(sn)}">${esc(sn)}</option>`)
+      );
+      if (prev && !sns.includes(prev)) opts.push(`<option value="${esc(prev)}">${esc(prev)}</option>`);
+      sel.innerHTML = opts.join('');
+      sel.value = prev;
+      delete sel.dataset.initVal;
+    });
+  };
+
+  window.addPropPortionRow = function (row) {
+    const p = row || { portion_label: '', portion_type: 'Residential', eb_service_no: '', eb_split_mode: 'Individual', eb_share_pct: 0, is_active: 1 };
+    const wrap = document.getElementById('pe-portions-rows');
+    if (!wrap) return;
+    const div = document.createElement('div');
+    div.className = 'pe-portion-row';
+    div.style.cssText = 'display:grid;grid-template-columns:1.2fr 0.9fr 1fr 0.95fr 0.6fr auto auto;gap:0.3rem;align-items:center;';
+    div.innerHTML = `<input type="text" class="form-control pe-portion-label" placeholder="Portion (e.g. Ground Floor)" value="${esc(p.portion_label)}" style="font-size:0.75rem;padding:0.25rem 0.4rem;">
+      <select class="form-control pe-portion-type" style="font-size:0.74rem;padding:0.24rem 0.3rem;">
+        <option value="Residential"${p.portion_type === 'Residential' ? ' selected' : ''}>Residential</option>
+        <option value="Commercial"${p.portion_type === 'Commercial' ? ' selected' : ''}>Commercial</option>
+        <option value="Parking"${p.portion_type === 'Parking' ? ' selected' : ''}>Parking</option>
+        <option value="Other"${p.portion_type === 'Other' ? ' selected' : ''}>Other</option>
+      </select>
+      <select class="form-control pe-portion-sn" data-init-val="${esc(p.eb_service_no || '')}" style="font-size:0.74rem;padding:0.24rem 0.3rem;"></select>
+      <select class="form-control pe-portion-mode" style="font-size:0.74rem;padding:0.24rem 0.3rem;">
+        <option value="Individual"${p.eb_split_mode === 'Individual' ? ' selected' : ''}>Individual</option>
+        <option value="Sub-meter"${p.eb_split_mode === 'Sub-meter' ? ' selected' : ''}>Sub-meter</option>
+        <option value="Equal Split"${p.eb_split_mode === 'Equal Split' ? ' selected' : ''}>Equal Split</option>
+        <option value="Percentage"${p.eb_split_mode === 'Percentage' ? ' selected' : ''}>Percentage</option>
+      </select>
+      <input type="number" step="0.1" min="0" max="100" class="form-control pe-portion-pct" placeholder="%" value="${p.eb_share_pct || 0}" style="font-size:0.74rem;padding:0.24rem 0.3rem;">
+      <label style="font-size:0.72rem;white-space:nowrap;"><input type="checkbox" class="pe-portion-active"${p.is_active ? ' checked' : ''}> On</label>
+      <button type="button" class="btn btn-outline" style="padding:0.15rem 0.4rem;font-size:0.72rem;color:#dc2626;" onclick="this.parentElement.remove()">&times;</button>`;
+    wrap.appendChild(div);
+    refreshPortionMeterSelects();
+  };
+
+  window.openPropertyEditModal = async function (propName) {
+    const modal = _ensurePropertyEditModal();
+    document.getElementById('prop-edit-title').textContent = `Edit Property: ${propName}`;
+    document.getElementById('pe-meters-rows').innerHTML = '';
+    document.getElementById('pe-portions-rows').innerHTML = '';
+    modal.classList.add('open');
+    try {
+      const res = await _stmtGet('get_property_details', { property_name: propName });
+      const p = res.property || {};
+      document.getElementById('pe-name').value = p.name || '';
+      document.getElementById('pe-owner').value = p.owner_company || '';
+      document.getElementById('pe-type').value = p.property_type || 'Independent House';
+      document.getElementById('pe-prop-tax').value = p.property_tax_assessment_no || '';
+      document.getElementById('pe-water-tax').value = p.water_tax_assessment_no || '';
+      document.getElementById('pe-water-no').value = p.water_consumer_no || '';
+      document.getElementById('pe-active').checked = Boolean(p.is_active);
+      document.getElementById('pe-address').value = p.address || '';
+      (p.eb_services || []).forEach((m) => addPropMeterRow(m));
+      (p.portions || []).forEach((pt) => addPropPortionRow(pt));
+      if (!(p.portions || []).length) addPropPortionRow();
+    } catch (e) {
+      toast(e.message || 'Failed to load property details', 'error');
+      closePropertyEditModal();
+    }
+  };
+
+  window.closePropertyEditModal = function () {
+    const m = document.getElementById('property-edit-modal');
+    if (m) m.classList.remove('open');
+  };
+
+  window.submitPropertyEditForm = async function (e) {
+    e.preventDefault();
+    const btn = document.getElementById('pe-save-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+    try {
+      const meters = Array.from(document.querySelectorAll('#pe-meters-rows .pe-meter-row')).map((r) => ({
+        service_no: r.querySelector('.pe-meter-sn')?.value.trim() || '',
+        consumer_name: r.querySelector('.pe-meter-consumer')?.value.trim() || '',
+        meter_label: r.querySelector('.pe-meter-label')?.value.trim() || '',
+        is_active: r.querySelector('.pe-meter-active')?.checked ? 1 : 0,
+      })).filter((m) => m.service_no);
+      const portions = Array.from(document.querySelectorAll('#pe-portions-rows .pe-portion-row')).map((r) => ({
+        portion_label: r.querySelector('.pe-portion-label')?.value.trim() || '',
+        portion_type: r.querySelector('.pe-portion-type')?.value || 'Residential',
+        eb_service_no: r.querySelector('.pe-portion-sn')?.value || '',
+        eb_split_mode: r.querySelector('.pe-portion-mode')?.value || 'Individual',
+        eb_share_pct: Number(r.querySelector('.pe-portion-pct')?.value || 0),
+        is_active: r.querySelector('.pe-portion-active')?.checked ? 1 : 0,
+      })).filter((p) => p.portion_label);
+
+      await _stmtPost('save_property_details', {
+        property_data: JSON.stringify({
+          name: document.getElementById('pe-name').value,
+          property_type: document.getElementById('pe-type').value,
+          is_active: document.getElementById('pe-active').checked ? 1 : 0,
+          property_tax_assessment_no: document.getElementById('pe-prop-tax').value,
+          water_tax_assessment_no: document.getElementById('pe-water-tax').value,
+          water_consumer_no: document.getElementById('pe-water-no').value,
+          address: document.getElementById('pe-address').value,
+          eb_services: meters,
+          portions,
+        }),
+      });
+      closePropertyEditModal();
+      toast('Property saved — refreshing...', 'success');
+      setTimeout(() => window.location.reload(), 450);
+    } catch (err) {
+      toast(err.message || 'Failed to save property', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Save Property'; }
+    }
   };
 
   window.loadTnebShareForBillModal = async function (leaseName) {

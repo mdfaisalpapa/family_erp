@@ -103,6 +103,7 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 
 	prop_names = [p["name"] for p in properties]
 	eb_services_by_property = {}
+	portions_by_property = {}
 	if prop_names:
 		for eb in frappe.get_all(
 			"Property EB Service",
@@ -112,6 +113,14 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 			ignore_permissions=True,
 		):
 			eb_services_by_property.setdefault(eb.parent, []).append(eb)
+		for pt in frappe.get_all(
+			"Property Portion",
+			filters={"parent": ["in", prop_names], "is_active": 1},
+			fields=["parent", "portion_label", "portion_type", "eb_service_no", "eb_split_mode", "eb_share_pct"],
+			order_by="idx asc",
+			ignore_permissions=True,
+		):
+			portions_by_property.setdefault(pt.parent, []).append(pt)
 
 	bills = frappe.get_list(
 		"Tenant Monthly Bill",
@@ -193,6 +202,7 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		"companies": companies,
 		"properties": properties,
 		"eb_services_by_property": eb_services_by_property,
+		"portions_by_property": portions_by_property,
 		"tenants": tenants,
 		"leases": leases,
 		"bills": bills,
@@ -491,3 +501,129 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None):
 		}
 	finally:
 		frappe.set_user(prev_user)
+
+
+@frappe.whitelist()
+def get_property_details(property_name):
+	"""Return editable Property fields including TNEB meters and Portions."""
+	_resolve_portal_company()
+	clean_name = (property_name or "").strip()
+	if not clean_name or not frappe.db.exists("Property", clean_name):
+		frappe.throw(_("Property '{0}' not found.").format(clean_name), frappe.DoesNotExistError)
+	doc = frappe.get_doc("Property", clean_name)
+	doc.check_permission("read")
+	return {
+		"ok": True,
+		"property": {
+			"name": doc.name,
+			"property_name": doc.property_name,
+			"owner_company": doc.owner_company,
+			"cost_center": doc.cost_center or "",
+			"property_type": doc.property_type or "Independent House",
+			"is_active": cint(doc.is_active),
+			"eb_consumer_no": doc.eb_consumer_no or "",
+			"water_consumer_no": doc.water_consumer_no or "",
+			"property_tax_assessment_no": doc.property_tax_assessment_no or "",
+			"water_tax_assessment_no": doc.water_tax_assessment_no or "",
+			"address": doc.address or "",
+			"eb_services": [
+				{
+					"service_no": r.service_no or "",
+					"consumer_name": r.consumer_name or "",
+					"meter_label": r.meter_label or "",
+					"is_active": cint(r.is_active),
+				}
+				for r in (doc.eb_services or [])
+			],
+			"portions": [
+				{
+					"portion_label": p.portion_label or "",
+					"portion_type": p.portion_type or "Residential",
+					"eb_service_no": p.eb_service_no or "",
+					"eb_split_mode": p.eb_split_mode or "Individual",
+					"eb_share_pct": flt(p.eb_share_pct or 0),
+					"is_active": cint(p.is_active),
+				}
+				for p in (doc.portions or [])
+			],
+		},
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_property_details(property_data):
+	"""Update Property metadata, TNEB meters, and Portions (enforces Option B Property Manager permissions)."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	_resolve_portal_company()
+	if not has_cross_company_property_access():
+		frappe.throw(_("Only Property Manager or System Manager can edit properties."), frappe.PermissionError)
+
+	data = _parse_json_dict(property_data)
+	clean_name = (data.get("name") or "").strip()
+	if not clean_name or not frappe.db.exists("Property", clean_name):
+		frappe.throw(_("Property '{0}' not found.").format(clean_name), frappe.DoesNotExistError)
+
+	doc = frappe.get_doc("Property", clean_name)
+	doc.check_permission("write")
+
+	prop_type = (data.get("property_type") or "").strip()
+	if prop_type in ("Flat", "Independent House", "Commercial", "Plot", ""):
+		doc.property_type = prop_type
+	doc.is_active = 1 if cint(data.get("is_active", 1)) else 0
+	doc.water_consumer_no = (data.get("water_consumer_no") or "").strip()
+	doc.property_tax_assessment_no = (data.get("property_tax_assessment_no") or "").strip()
+	doc.water_tax_assessment_no = (data.get("water_tax_assessment_no") or "").strip()
+	doc.address = (data.get("address") or "").strip()
+
+	if isinstance(data.get("eb_services"), list):
+		doc.set("eb_services", [])
+		for r in data["eb_services"]:
+			sn = (r.get("service_no") or "").strip()
+			if not sn:
+				continue
+			doc.append(
+				"eb_services",
+				{
+					"service_no": sn,
+					"consumer_name": (r.get("consumer_name") or "").strip(),
+					"meter_label": (r.get("meter_label") or "").strip(),
+					"is_active": 1 if cint(r.get("is_active", 1)) else 0,
+				},
+			)
+		active_sns = [r.service_no for r in doc.eb_services if r.is_active]
+		if active_sns:
+			doc.eb_consumer_no = ", ".join(active_sns)[:255]
+
+	if isinstance(data.get("portions"), list):
+		doc.set("portions", [])
+		for p in data["portions"]:
+			lbl = (p.get("portion_label") or "").strip()
+			if not lbl:
+				continue
+			ptype = (p.get("portion_type") or "Residential").strip()
+			if ptype not in ("Residential", "Commercial", "Parking", "Other"):
+				ptype = "Residential"
+			mode = (p.get("eb_split_mode") or "Individual").strip()
+			if mode not in ("Individual", "Sub-meter", "Equal Split", "Percentage"):
+				mode = "Individual"
+			doc.append(
+				"portions",
+				{
+					"portion_label": lbl,
+					"portion_type": ptype,
+					"eb_service_no": (p.get("eb_service_no") or "").strip(),
+					"eb_split_mode": mode,
+					"eb_share_pct": flt(p.get("eb_share_pct") or 0),
+					"is_active": 1 if cint(p.get("is_active", 1)) else 0,
+				},
+			)
+
+	doc.save()
+	frappe.db.commit()
+	return {
+		"ok": True,
+		"name": doc.name,
+		"meters_count": len(doc.eb_services or []),
+		"portions_count": len(doc.portions or []),
+	}

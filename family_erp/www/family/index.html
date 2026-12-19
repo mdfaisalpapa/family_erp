@@ -660,7 +660,12 @@
           <div>
             <div class="property-card-header">
               <h3 class="property-title">{{ prop.property_name }}</h3>
-              <span class="badge-prop-type">{{ prop.property_type or 'Property' }}</span>
+              <div style="display:flex;align-items:center;gap:0.35rem;">
+                <span class="badge-prop-type">{{ prop.property_type or 'Property' }}</span>
+                {% if can_manage_properties %}
+                <button type="button" class="btn btn-outline" style="padding:0.16rem 0.48rem;font-size:0.72rem;" onclick="openPropertyEditModal('{{ prop.name }}')">Edit</button>
+                {% endif %}
+              </div>
             </div>
 
             <div class="meta-list">
@@ -720,6 +725,29 @@
                 {% endfor %}
               {% else %}
                 <div style="font-size: 0.8rem; color: var(--text-muted); font-style: italic;">No active meters recorded</div>
+              {% endif %}
+            </div>
+
+            <!-- Portions / Units -->
+            <div class="eb-section" style="margin-top:0.65rem;">
+              <div class="eb-header">
+                <span>Portions / Units</span>
+                <span>({{ (prop.portions or []) | length }})</span>
+              </div>
+              {% if prop.portions %}
+                {% for pt in prop.portions %}
+                <div class="eb-item">
+                  <div>
+                    <span class="eb-num">{{ pt.portion_label }}</span>
+                    <span style="font-size: 0.72rem; color: #4b5563;">&bull; {{ pt.portion_type or 'Residential' }}</span>
+                    <div class="eb-consumer">
+                      {% if pt.eb_service_no %}EB {{ pt.eb_service_no }} &bull; {% endif %}{{ pt.eb_split_mode or 'Individual' }}{% if pt.eb_split_mode == 'Percentage' and pt.eb_share_pct %} ({{ pt.eb_share_pct }}%){% endif %}
+                    </div>
+                  </div>
+                </div>
+                {% endfor %}
+              {% else %}
+                <div style="font-size: 0.8rem; color: var(--text-muted); font-style: italic;">No portions configured{% if can_manage_properties %} &mdash; click Edit to add{% endif %}</div>
               {% endif %}
             </div>
           </div>
@@ -1176,7 +1204,8 @@
           </div>
           <div class="form-field" style="margin:0;">
             <label for="lease-portion-label">Portion / Unit <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(for shared property)</span></label>
-            <input type="text" id="lease-portion-label" class="form-control" placeholder="e.g. Ground Floor, Shop 1">
+            <input type="text" id="lease-portion-label" list="lease-portion-datalist" class="form-control" placeholder="e.g. Ground Floor, Shop 1" onchange="if(window.applySelectedPortionDefaults) applySelectedPortionDefaults(this.value)">
+            <datalist id="lease-portion-datalist"></datalist>
           </div>
           <div class="form-field" style="margin:0;">
             <label for="lease-tenant">Tenant Name * <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(auto-creates if new)</span></label>
@@ -9368,6 +9397,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=2"></script>
 </body>
 </html>

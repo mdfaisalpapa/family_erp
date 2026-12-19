@@ -13,6 +13,7 @@
   "column_break_tax",
   "eb_consumer_no",
   "eb_services",
+  "portions",
   "water_consumer_no",
   "property_tax_assessment_no",
   "water_tax_assessment_no",
@@ -68,6 +69,12 @@
    "fieldtype": "Table",
    "label": "TNEB Service Numbers",
    "options": "Property EB Service"
+  },
+  {
+   "fieldname": "portions",
+   "fieldtype": "Table",
+   "label": "Portions / Units",
+   "options": "Property Portion"
   },
   {
    "fieldname": "water_consumer_no",

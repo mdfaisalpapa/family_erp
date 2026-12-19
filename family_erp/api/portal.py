@@ -4239,6 +4239,8 @@ from family_erp.api.leases import (  # noqa: F401
 	submit_or_cancel_tenant_bill,
 	get_tneb_share_for_lease,
 	mark_tenant_bill_paid,
+	get_property_details,
+	save_property_details,
 )
 
 from family_erp.api.insights import (  # noqa: F401

@@ -166,12 +166,20 @@ def get_context(context):
 			fields=["service_no", "consumer_name", "meter_label"],
 			order_by="idx asc, creation asc",
 		)
+		portions = frappe.get_all(
+			"Property Portion",
+			filters={"parent": prop["name"], "is_active": 1},
+			fields=["portion_label", "portion_type", "eb_service_no", "eb_split_mode", "eb_share_pct"],
+			order_by="idx asc, creation asc",
+		)
 		prop["eb_services"] = services
+		prop["portions"] = portions
 		total_active_meters += len(services)
 
 	context["properties"] = properties
 	context["properties_count"] = len(properties)
 	context["active_meters_count"] = total_active_meters
+	context["can_manage_properties"] = has_cross_company_property_access()
 
 
 def _populate_dues_statement(context, raw_data, to_date):
