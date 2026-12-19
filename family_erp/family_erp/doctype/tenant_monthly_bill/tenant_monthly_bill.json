@@ -97,6 +97,7 @@
   },
   {
    "fetch_from": "lease_agreement.monthly_rent",
+   "fetch_if_empty": 1,
    "fieldname": "rent_amount",
    "fieldtype": "Currency",
    "label": "Rent Amount"
@@ -119,6 +120,7 @@
   },
   {
    "fetch_from": "lease_agreement.eb_rate_per_unit",
+   "fetch_if_empty": 1,
    "fieldname": "eb_rate",
    "fieldtype": "Currency",
    "label": "EB Rate Per Unit"
@@ -134,6 +136,7 @@
   },
   {
    "fetch_from": "lease_agreement.fixed_water_charge",
+   "fetch_if_empty": 1,
    "fieldname": "water_amount",
    "fieldtype": "Currency",
    "label": "Water Amount"

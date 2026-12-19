@@ -4250,6 +4250,59 @@ from family_erp.api.insights import (  # noqa: F401
 	get_command_palette_index,
 )
 
+
+@frappe.whitelist()
+def get_account_groups_for_create():
+	"""Return group Accounts for creating a new leaf Account in the locked company."""
+	company, can_write = _resolve_portal_company()
+	groups = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 1},
+		fields=["name", "account_name", "root_type", "account_type"],
+		order_by="root_type asc, account_name asc",
+		limit_page_length=200,
+	)
+	return {"ok": True, "company": company, "can_write": can_write, "groups": groups}
+
+
+@frappe.whitelist(methods=["POST"])
+def create_portal_account(account_data):
+	"""Create a new leaf Account strictly inside the user's locked company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	data = _parse_json_dict(account_data)
+	account_name = (data.get("account_name") or "").strip()
+	parent_account = (data.get("parent_account") or "").strip()
+	account_type = (data.get("account_type") or "").strip()
+	if not account_name:
+		frappe.throw(_("Account Name is required."))
+	if not parent_account:
+		frappe.throw(_("Parent Group Account is required."))
+	parent_info = frappe.db.get_value("Account", parent_account, ["company", "is_group", "root_type"], as_dict=True)
+	if not parent_info or not parent_info.is_group:
+		frappe.throw(_("Select a valid group account."))
+	if parent_info.company != company:
+		frappe.throw(_("Parent account belongs to another company."), frappe.PermissionError)
+
+	prev_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		doc = frappe.new_doc("Account")
+		doc.account_name = account_name
+		doc.parent_account = parent_account
+		doc.company = company
+		doc.is_group = 0
+		if account_type:
+			doc.account_type = account_type
+		doc.flags.ignore_permissions = True
+		doc.insert()
+		frappe.db.commit()
+		return {"ok": True, "name": doc.name, "account_name": doc.account_name, "root_type": doc.root_type}
+	finally:
+		frappe.set_user(prev_user)
+
 from family_erp.api.savings import (  # noqa: F401
 	get_savings_goals,
 	save_savings_goal,

@@ -278,7 +278,7 @@ def save_lease_agreement(lease_data):
 
 @frappe.whitelist(methods=["POST"])
 def create_tenant_monthly_bill(bill_data, submit=1):
-	"""Create (and optionally submit) a Tenant Monthly Bill for a Lease Agreement."""
+	"""Create or update a draft (and optionally submit) Tenant Monthly Bill for a Lease Agreement."""
 	from family_erp.setup.permissions import has_cross_company_property_access
 
 	_resolve_portal_company()
@@ -286,6 +286,7 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 		frappe.throw(_("Only Property Manager or System Manager can generate rent bills."), frappe.PermissionError)
 
 	data = _parse_json_dict(bill_data)
+	bill_name = (data.get("name") or "").strip()
 	lease_name = (data.get("lease_agreement") or "").strip()
 	billing_month = (data.get("billing_month") or "").strip()
 	if not lease_name or not frappe.db.exists("Lease Agreement", lease_name):
@@ -293,16 +294,23 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 	if not billing_month:
 		frappe.throw(_("Billing Month (YYYY-MM) is required."))
 
-	existing = frappe.db.get_value(
-		"Tenant Monthly Bill",
-		{"lease_agreement": lease_name, "billing_month": billing_month, "docstatus": ["!=", 2]},
-		"name",
-	)
-	if existing:
-		frappe.throw(_("A bill ({0}) already exists for {1} in {2}.").format(existing, lease_name, billing_month))
+	if bill_name:
+		if not frappe.db.exists("Tenant Monthly Bill", bill_name):
+			frappe.throw(_("Tenant Monthly Bill '{0}' not found.").format(bill_name), frappe.DoesNotExistError)
+		doc = frappe.get_doc("Tenant Monthly Bill", bill_name)
+		if doc.docstatus != 0:
+			frappe.throw(_("Only draft bills can be edited."))
+	else:
+		existing = frappe.db.get_value(
+			"Tenant Monthly Bill",
+			{"lease_agreement": lease_name, "billing_month": billing_month, "docstatus": ["!=", 2]},
+			"name",
+		)
+		if existing:
+			frappe.throw(_("A bill ({0}) already exists for {1} in {2}.").format(existing, lease_name, billing_month))
+		doc = frappe.new_doc("Tenant Monthly Bill")
 
 	lease = frappe.get_doc("Lease Agreement", lease_name)
-	doc = frappe.new_doc("Tenant Monthly Bill")
 	doc.lease_agreement = lease.name
 	doc.property = lease.property
 	doc.owner_company = lease.owner_company
@@ -318,7 +326,10 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 	doc.other_charges = flt(data.get("other_charges") or 0)
 	doc.other_charges_note = (data.get("other_charges_note") or "").strip()
 
-	doc.insert()
+	if bill_name:
+		doc.save()
+	else:
+		doc.insert()
 	if cint(submit):
 		doc.submit()
 	frappe.db.commit()
@@ -561,11 +572,21 @@ def save_property_details(property_data):
 
 	data = _parse_json_dict(property_data)
 	clean_name = (data.get("name") or "").strip()
-	if not clean_name or not frappe.db.exists("Property", clean_name):
-		frappe.throw(_("Property '{0}' not found.").format(clean_name), frappe.DoesNotExistError)
-
-	doc = frappe.get_doc("Property", clean_name)
-	doc.check_permission("write")
+	if clean_name:
+		doc = frappe.get_doc("Property", clean_name)
+		doc.check_permission("write")
+	else:
+		prop_name = (data.get("property_name") or "").strip()
+		owner_company = (data.get("owner_company") or "").strip()
+		if not prop_name:
+			frappe.throw(_("Property Name is required."))
+		if not owner_company or not frappe.db.exists("Company", owner_company):
+			frappe.throw(_("Please select a valid Owner Company."))
+		if frappe.db.exists("Property", prop_name):
+			frappe.throw(_("Property '{0}' already exists.").format(prop_name))
+		doc = frappe.new_doc("Property")
+		doc.property_name = prop_name
+		doc.owner_company = owner_company
 
 	prop_type = (data.get("property_type") or "").strip()
 	if prop_type in ("Flat", "Independent House", "Commercial", "Plot", ""):
@@ -619,7 +640,10 @@ def save_property_details(property_data):
 				},
 			)
 
-	doc.save()
+	if clean_name:
+		doc.save()
+	else:
+		doc.insert()
 	frappe.db.commit()
 	return {
 		"ok": True,

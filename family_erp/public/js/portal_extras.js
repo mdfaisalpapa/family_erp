@@ -51,7 +51,7 @@
       } else {
         box.innerHTML = `<div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem;">${hits.length} Match${hits.length === 1 ? '' : 'es'} vs Existing Submitted JEs</div>` +
           hits.slice(0, 15).map((m) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.28rem 0;border-top:1px solid #dbeafe;flex-wrap:wrap;font-size:0.72rem;">
-            <div style="min-width:0;"><strong>${esc(inr(m.amount))}</strong> · ${esc(m.target_account)} (${esc(m.tx_date)}) ↔ <strong>${esc(m.je_name)}</strong> (${esc(m.je_account)}, ${esc(m.je_date)})<div style="color:var(--text-muted);font-size:0.68rem;">${esc(m.narration)}</div></div>
+            <div style="min-width:0;"><strong>${esc(inr(m.amount))}</strong> · ${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.target_account, m.target_account, true) : esc(m.target_account)} (${esc(m.tx_date)}) ↔ <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(m.je_name)}')"><strong>${esc(m.je_name)}</strong></button> (${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.je_account, m.je_account, true) : esc(m.je_account)}, ${esc(m.je_date)})<div style="color:var(--text-muted);font-size:0.68rem;">${esc(m.narration)}</div></div>
             ${data.can_write ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${esc(m.row_name)}'])">Skip Duplicate</button>` : ''}
           </div>`).join('');
       }
@@ -244,6 +244,16 @@
     document.getElementById('prop-edit-title').textContent = `Edit Property: ${propName}`;
     document.getElementById('pe-meters-rows').innerHTML = '';
     document.getElementById('pe-portions-rows').innerHTML = '';
+    const nw = document.getElementById('pe-prop-name-wrap');
+    if (nw) nw.style.display = 'none';
+    const ni = document.getElementById('pe-prop-name-input');
+    if (ni) ni.required = false;
+    const oe = document.getElementById('pe-owner');
+    if (oe && oe.tagName === 'SELECT') {
+      const inp = document.createElement('input');
+      inp.type = 'text'; inp.id = 'pe-owner'; inp.className = 'form-control'; inp.disabled = true;
+      oe.replaceWith(inp);
+    }
     modal.classList.add('open');
     try {
       const res = await _stmtGet('get_property_details', { property_name: propName });
@@ -290,9 +300,13 @@
         is_active: r.querySelector('.pe-portion-active')?.checked ? 1 : 0,
       })).filter((p) => p.portion_label);
 
+      const ownerVal = document.getElementById('pe-owner')?.value || '';
+      const propNameInput = document.getElementById('pe-prop-name-input');
       await _stmtPost('save_property_details', {
         property_data: JSON.stringify({
           name: document.getElementById('pe-name').value,
+          property_name: propNameInput ? propNameInput.value : '',
+          owner_company: ownerVal,
           property_type: document.getElementById('pe-type').value,
           is_active: document.getElementById('pe-active').checked ? 1 : 0,
           property_tax_assessment_no: document.getElementById('pe-prop-tax').value,
@@ -310,6 +324,236 @@
       toast(err.message || 'Failed to save property', 'error');
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'Save Property'; }
+    }
+  };
+
+  // ---------- 7. Cross-Entity Links, Quick-Add Property/Account, Draft Bill Edit, Renew Lease ----------
+  window.openRefOrDesk = function (ref) {
+    const clean = String(ref || '').trim();
+    if (!clean) return;
+    if (typeof openTxDetailModal === 'function' && (typeof txCacheByVoucher !== 'undefined') && txCacheByVoucher[clean]) {
+      openTxDetailModal(clean);
+      return;
+    }
+    if (clean.startsWith('Journal Entry: ')) {
+      window.open('/app/journal-entry/' + encodeURIComponent(clean.slice(15).trim()), '_blank', 'noopener');
+    } else if (clean.startsWith('Quick Expense: ')) {
+      window.open('/app/quick-expense/' + encodeURIComponent(clean.slice(15).trim()), '_blank', 'noopener');
+    } else if (clean.startsWith('Family Transaction: ')) {
+      window.open('/app/family-transaction/' + encodeURIComponent(clean.slice(20).trim()), '_blank', 'noopener');
+    } else {
+      window.open('/app/journal-entry/' + encodeURIComponent(clean), '_blank', 'noopener');
+    }
+  };
+
+  window.jumpToTnebService = function (_serviceNo, propName) {
+    showTab('tneb');
+    setTimeout(() => {
+      const sel = document.getElementById('tneb-property-select');
+      if (sel && propName) {
+        const match = Array.from(sel.options).find((o) => o.value === propName || o.text.includes(propName));
+        if (match) {
+          sel.value = match.value;
+          if (typeof renderTnebTable === 'function') renderTnebTable();
+        }
+      }
+    }, 350);
+  };
+
+  window.jumpToStatementLog = function (logName) {
+    showTab('automation');
+    if (typeof switchAutomationTab === 'function') switchAutomationTab('statement-logs');
+    setTimeout(() => {
+      const logs = (typeof stmtLogsCache !== 'undefined' ? stmtLogsCache : []);
+      const idx = logs.findIndex((l) => l.name === logName);
+      if (idx >= 0) {
+        const el = document.getElementById('stmt-log-rows-' + idx);
+        if (el) {
+          el.style.display = 'block';
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      } else {
+        const filter = document.getElementById('stmt-subject-filter');
+        if (filter) { filter.value = logName; if (typeof renderStatementLogs === 'function') renderStatementLogs(); }
+      }
+    }, 250);
+  };
+
+  window.filterTransactionsByTag = function (tagName) {
+    showTab('dashboard');
+    const search = document.getElementById('tx-search-input');
+    if (search) {
+      search.value = tagName;
+      if (typeof onTxFilterChange === 'function') onTxFilterChange();
+      else if (typeof loadTransactions === 'function') loadTransactions(false);
+    }
+    toast(`Filtered transactions by "${tagName}"`, 'info');
+  };
+
+  window.openTxModalForAccount = async function (acctName) {
+    if (typeof openTxModal !== 'function') return;
+    await openTxModal();
+    if (typeof setModalAccountValue === 'function') {
+      setModalAccountValue('tx-from-account', acctName, false);
+    } else {
+      const el = document.getElementById('tx-from-account');
+      if (el) el.value = acctName;
+    }
+  };
+
+  window.openLeaseForPortion = async function (propName, portionLabel, serviceNo, mode, pct) {
+    if (typeof loadLeasesAndBills === 'function' && (!(leaseCache.properties || []).length)) {
+      await loadLeasesAndBills();
+    }
+    if (typeof openLeaseModal !== 'function') return;
+    openLeaseModal();
+    document.getElementById('lease-property').value = propName;
+    if (window.populateLeaseMeterOptions) populateLeaseMeterOptions(propName, serviceNo || '');
+    document.getElementById('lease-portion-label').value = portionLabel || '';
+    document.getElementById('lease-eb-split-mode').value = mode || 'Individual';
+    document.getElementById('lease-eb-share-pct').value = Number(pct || 0);
+  };
+
+  window.cloneLeaseModal = function (leaseName) {
+    const existing = (leaseCache.leases || []).find((l) => l.name === leaseName);
+    if (!existing || typeof openLeaseModal !== 'function') return;
+    openLeaseModal(leaseName);
+    document.getElementById('lease-modal-title').textContent = 'Renew / Clone Lease';
+    document.getElementById('lease-name').value = '';
+    document.getElementById('lease-status').value = 'Active';
+    document.getElementById('lease-start-date').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('lease-end-date').value = '';
+  };
+
+  window.editDraftTenantBill = function (billName) {
+    const b = (leaseCache.bills || []).find((x) => x.name === billName);
+    if (!b || b.docstatus !== 0 || typeof openTenantBillModal !== 'function') return;
+    openTenantBillModal(b.lease_agreement);
+    const idEl = document.getElementById('tbill-name');
+    if (idEl) idEl.value = b.name;
+    document.getElementById('tbill-month').value = b.billing_month || '';
+    document.getElementById('tbill-posting-date').value = b.posting_date || '';
+    document.getElementById('tbill-rent').value = b.rent_amount || 0;
+    document.getElementById('tbill-water').value = b.water_amount || 0;
+    document.getElementById('tbill-eb-prev').value = b.eb_prev_reading || 0;
+    document.getElementById('tbill-eb-curr').value = b.eb_curr_reading || 0;
+    document.getElementById('tbill-eb-rate').value = b.eb_rate || 0;
+    document.getElementById('tbill-other').value = b.other_charges || 0;
+    document.getElementById('tbill-other-note').value = b.other_charges_note || '';
+    document.getElementById('tbill-submit-now').checked = false;
+    if (typeof recalcTenantBillPreview === 'function') recalcTenantBillPreview();
+  };
+
+  window.openNewPropertyModal = async function () {
+    const modal = _ensurePropertyEditModal();
+    document.getElementById('prop-edit-title').textContent = 'New Property';
+    document.getElementById('pe-name').value = '';
+    const ownerEl = document.getElementById('pe-owner');
+    const compList = (leaseCache.companies && leaseCache.companies.length) ? leaseCache.companies : [PORTAL_COMPANY || 'Faisal Household'];
+    if (ownerEl && ownerEl.tagName === 'INPUT') {
+      const sel = document.createElement('select');
+      sel.id = 'pe-owner';
+      sel.className = 'form-control';
+      ownerEl.replaceWith(sel);
+    }
+    const ownerSel = document.getElementById('pe-owner');
+    if (ownerSel && ownerSel.tagName === 'SELECT') {
+      ownerSel.disabled = false;
+      ownerSel.innerHTML = compList.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    }
+    if (!document.getElementById('pe-prop-name-input')) {
+      const nameWrap = document.createElement('div');
+      nameWrap.id = 'pe-prop-name-wrap';
+      nameWrap.className = 'form-field';
+      nameWrap.style.margin = '0';
+      nameWrap.innerHTML = '<label for="pe-prop-name-input">Property Name *</label><input type="text" id="pe-prop-name-input" class="form-control" placeholder="e.g. Anna Nagar Flat" required>';
+      document.getElementById('prop-edit-form').insertBefore(nameWrap, document.getElementById('pe-name').nextSibling);
+    } else {
+      document.getElementById('pe-prop-name-wrap').style.display = '';
+      document.getElementById('pe-prop-name-input').value = '';
+      document.getElementById('pe-prop-name-input').required = true;
+    }
+    document.getElementById('pe-type').value = 'Independent House';
+    document.getElementById('pe-prop-tax').value = '';
+    document.getElementById('pe-water-tax').value = '';
+    document.getElementById('pe-water-no').value = '';
+    document.getElementById('pe-active').checked = true;
+    document.getElementById('pe-address').value = '';
+    document.getElementById('pe-meters-rows').innerHTML = '';
+    document.getElementById('pe-portions-rows').innerHTML = '';
+    addPropMeterRow();
+    addPropPortionRow();
+    modal.classList.add('open');
+  };
+
+  window.openNewAccountModal = async function () {
+    let modal = document.getElementById('new-account-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'new-account-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      modal.innerHTML = `<div class="modal-dialog" style="max-width:440px;width:95%;">
+        <div class="modal-header">
+          <h3 style="margin:0;font-size:1.05rem;font-weight:700;">New Account</h3>
+          <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="document.getElementById('new-account-modal').classList.remove('open')">&times;</button>
+        </div>
+        <form id="new-account-form" onsubmit="submitNewAccountForm(event)" style="display:grid;gap:0.65rem;">
+          <div class="form-field" style="margin:0;">
+            <label for="na-name">Account Name *</label>
+            <input type="text" id="na-name" class="form-control" placeholder="e.g. ICICI Savings, Petrol, Dividends" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="na-parent">Parent Group *</label>
+            <select id="na-parent" class="form-control" required></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="na-type">Account Type (optional)</label>
+            <select id="na-type" class="form-control">
+              <option value="">Default</option>
+              <option value="Bank">Bank</option>
+              <option value="Cash">Cash</option>
+              <option value="Expense Account">Expense Account</option>
+              <option value="Income Account">Income Account</option>
+            </select>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
+            <button type="button" class="btn btn-outline" onclick="document.getElementById('new-account-modal').classList.remove('open')">Cancel</button>
+            <button type="submit" id="na-save-btn" class="btn btn-primary">Create Account</button>
+          </div>
+        </form>
+      </div>`;
+      document.body.appendChild(modal);
+    }
+    modal.classList.add('open');
+    try {
+      const data = await _stmtGet('get_account_groups_for_create');
+      document.getElementById('na-parent').innerHTML = (data.groups || []).map((g) => `<option value="${esc(g.name)}">${esc(g.account_name)} (${esc(g.root_type)})</option>`).join('');
+      document.getElementById('na-name').value = '';
+    } catch (e) {
+      toast(e.message || 'Failed to load account groups', 'error');
+    }
+  };
+
+  window.submitNewAccountForm = async function (e) {
+    e.preventDefault();
+    const btn = document.getElementById('na-save-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating...'; }
+    try {
+      const res = await _stmtPost('create_portal_account', {
+        account_data: JSON.stringify({
+          account_name: document.getElementById('na-name').value,
+          parent_account: document.getElementById('na-parent').value,
+          account_type: document.getElementById('na-type').value,
+        }),
+      });
+      document.getElementById('new-account-modal').classList.remove('open');
+      toast(`Created account: ${res.name}`, 'success');
+      if (typeof loadAccountsOverview === 'function') loadAccountsOverview();
+    } catch (err) {
+      toast(err.message || 'Failed to create account', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Create Account'; }
     }
   };
 
@@ -375,7 +619,10 @@
       }
       el.innerHTML = items.slice(0, 12).map((it) => {
         const chipBg = it.overdue ? 'background:#fef2f2;color:#dc2626;' : (it.kind === 'TNEB' ? 'background:#fef3c7;color:#92400e;' : (it.kind === 'Rent Due' ? 'background:#dcfce7;color:#166534;' : 'background:#eff6ff;color:#1d4ed8;'));
-        return `<div onclick="showTab('${esc(it.tab)}')" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.38rem 0;border-bottom:1px solid var(--border-color);font-size:0.79rem;">
+        const clickAction = it.kind === 'Rent Due'
+          ? `showTab('properties');setTimeout(()=>{if(typeof openTenantBillModal==='function')openTenantBillModal('${esc(it.ref)}')},200);`
+          : (it.kind === 'TNEB' ? `jumpToTnebService('','${esc(String(it.title || '').split(' · ')[0])}')` : `showTab('${esc(it.tab)}')`);
+        return `<div onclick="${clickAction}" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.38rem 0;border-bottom:1px solid var(--border-color);font-size:0.79rem;">
           <div style="min-width:0;">
             <span class="pie-period-badge" style="${chipBg}font-size:0.66rem;padding:0.06rem 0.4rem;">${esc(it.kind)}</span>
             <strong style="margin-left:0.25rem;">${esc(it.title)}</strong>
@@ -525,7 +772,7 @@
     const acctItems = (idx.accounts || []).map((a) => ({
       label: a.account_name || a.name,
       sub: `Account · ${a.root_type || ''}`,
-      run: () => { showTab('accounts'); },
+      run: () => { if (typeof openBankAccount === 'function') openBankAccount(a.name); else showTab('accounts'); },
     }));
     const propItems = (idx.properties || []).map((p) => ({
       label: p.property_name || p.name,
