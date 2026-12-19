@@ -1662,6 +1662,145 @@
     document.addEventListener('DOMContentLoaded', () => _selBodyObs.observe(document.body, { childList: true, subtree: true }));
   }
 
+  // ---------- 10b. Reusable Clear Button for All Search Boxes & Account Combos ----------
+  const CLEARABLE_SEARCH_SELECTOR = [
+    'input[type="search"]',
+    '.stmt-acct-combo > input[type="text"]',
+    '#stmt-subject-filter',
+    '.stmt-split-acct',
+    '.txd-split-acct',
+    '.tx-split-acct',
+    'input[list="pending-acct-datalist"]',
+  ].join(', ');
+
+  window.enhanceClearableSearch = function (inp) {
+    if (!inp || inp.tagName !== 'INPUT') return;
+    if (inp.classList.contains('searchable-select-input') || inp.dataset.clearableEnhanced === '1') return;
+    inp.dataset.clearableEnhanced = '1';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'search-clear-btn';
+    btn.title = 'Clear';
+    btn.setAttribute('aria-label', 'Clear');
+    btn.innerHTML = '&times;';
+
+    const nativeInputValDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    const getVal = () => nativeInputValDesc.get.call(inp);
+    const setVal = (v) => nativeInputValDesc.set.call(inp, v);
+
+    function syncBtn() {
+      const show = getVal().length > 0 && !inp.disabled && !inp.readOnly;
+      btn.style.display = show ? 'inline-flex' : 'none';
+      inp.classList.toggle('has-search-clear', show);
+    }
+
+    try {
+      Object.defineProperty(inp, 'value', {
+        configurable: true,
+        get() { return getVal(); },
+        set(v) {
+          setVal(v);
+          syncBtn();
+        },
+      });
+    } catch (_) {}
+
+    btn.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const wasFocused = (document.activeElement === inp);
+      const combo = inp.closest('.stmt-acct-combo');
+
+      setVal('');
+      syncBtn();
+
+      if (combo) {
+        const fieldId = combo.getAttribute('data-acct-combo');
+        const menu = combo.querySelector('.stmt-acct-combo-menu');
+        if (fieldId && typeof window.setModalAccountValue === 'function') {
+          window.setModalAccountValue(fieldId, '', true);
+          if (wasFocused) {
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+          } else if (menu) {
+            menu.style.display = 'none';
+          }
+          syncBtn();
+          return;
+        }
+        const stmtRowMatch = (inp.id || '').match(/^(stmt-(?:m-)?row-acct)-(\d+)-(\d+)$/);
+        if (stmtRowMatch && !wasFocused && typeof window.pickStmtAcctSearch === 'function') {
+          window.pickStmtAcctSearch(null, stmtRowMatch[1], Number(stmtRowMatch[2]), Number(stmtRowMatch[3]), '', stmtRowMatch[1].includes('-m-') ? 'm_acct' : 'acct');
+          syncBtn();
+          return;
+        }
+        if (wasFocused) {
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+        } else {
+          if (inp.hasAttribute('data-saved-value')) inp.setAttribute('data-saved-value', '');
+          if (menu) menu.style.display = 'none';
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+          if (menu) menu.style.display = 'none';
+        }
+        syncBtn();
+        return;
+      }
+
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      inp.focus();
+      syncBtn();
+    });
+
+    ['input', 'change', 'focus', 'blur'].forEach((evt) => inp.addEventListener(evt, syncBtn));
+
+    const inCombo = Boolean(inp.closest('.stmt-acct-combo'));
+    if (!inCombo) {
+      const wrap = document.createElement('div');
+      wrap.className = 'search-clear-wrap';
+      if (inp.style.flex) { wrap.style.flex = inp.style.flex; inp.style.flex = ''; }
+      if (inp.style.width) { wrap.style.width = inp.style.width; }
+      if (inp.style.minWidth) { wrap.style.minWidth = inp.style.minWidth; inp.style.minWidth = '0'; }
+      if (inp.style.maxWidth) { wrap.style.maxWidth = inp.style.maxWidth; inp.style.maxWidth = '100%'; }
+      inp.style.width = '100%';
+      inp.parentNode.insertBefore(wrap, inp);
+      wrap.appendChild(inp);
+      wrap.appendChild(btn);
+    } else {
+      const combo = inp.parentNode;
+      if (inp.style.minWidth && !combo.style.minWidth) combo.style.minWidth = inp.style.minWidth;
+      if (inp.style.maxWidth && !combo.style.maxWidth) combo.style.maxWidth = inp.style.maxWidth;
+      if (inp.style.maxWidth) inp.style.width = '100%';
+      combo.insertBefore(btn, inp.nextSibling);
+    }
+
+    syncBtn();
+  };
+
+  window.enhanceAllClearableSearches = function (root) {
+    (root || document).querySelectorAll(CLEARABLE_SEARCH_SELECTOR).forEach(enhanceClearableSearch);
+  };
+
+  const _clearBodyObs = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches && node.matches(CLEARABLE_SEARCH_SELECTOR)) enhanceClearableSearch(node);
+        if (node.querySelectorAll) node.querySelectorAll(CLEARABLE_SEARCH_SELECTOR).forEach(enhanceClearableSearch);
+      }
+    }
+  });
+  if (document.body) {
+    window.enhanceAllClearableSearches();
+    _clearBodyObs.observe(document.body, { childList: true, subtree: true });
+  } else {
+    document.addEventListener('DOMContentLoaded', () => {
+      window.enhanceAllClearableSearches();
+      _clearBodyObs.observe(document.body, { childList: true, subtree: true });
+    });
+  }
+
   // ---------- 11. TNEB Property Usage / Amount Movement Chart ----------
   const TNEB_CHART_PALETTE = [
     '#1e3a8a', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#475569',
