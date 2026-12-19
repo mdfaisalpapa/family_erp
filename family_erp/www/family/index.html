@@ -206,6 +206,22 @@
           <button type="button" id="tx-load-more" class="btn btn-outline" style="display: none;" onclick="loadTransactions(true)">Load More</button>
         </div>
       </section>
+      <div class="dashboard-extras-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:1rem;margin-top:1rem;">
+        <div class="panel-card">
+          <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <h3 class="panel-title">Upcoming Due</h3>
+            <span class="pie-period-badge" id="upcoming-due-badge">Loading...</span>
+          </div>
+          <div id="upcoming-due-list" style="font-size:0.82rem;color:var(--text-muted);">Loading upcoming dues...</div>
+        </div>
+        <div class="panel-card">
+          <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <h3 class="panel-title">12-Month Net Worth</h3>
+            <span class="pie-period-badge" id="net-worth-trend-badge">Loading...</span>
+          </div>
+          <div id="net-worth-trend-chart" style="font-size:0.82rem;color:var(--text-muted);">Loading trend...</div>
+        </div>
+      </div>
     </div>
 
     <!-- Tab: Accounts -->
@@ -234,10 +250,12 @@
           <div style="display: flex; gap: 0.45rem; align-items: center;">
             <input type="month" id="budget-month-picker" class="date-input" onchange="loadBudgets()">
             {% if can_write %}
+            <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="toggleBudgetSuggestionsUI()">Suggest (3-Mo Avg)</button>
             <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openBudgetModal()">+ New Budget</button>
             {% endif %}
           </div>
         </div>
+        <div id="budget-suggestions-panel" style="display:none;margin-bottom:0.75rem;padding:0.65rem 0.75rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);"></div>
         <div class="cat-list" id="budgets-list">
           <div style="color: var(--text-muted); font-size: 0.85rem;">Loading budgets...</div>
         </div>
@@ -831,6 +849,9 @@
                 <span class="pie-period-badge" id="pending-inbox-summary">Loading...</span>
               </div>
               <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                {% if can_write %}
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="rerunRulesOnPendingUI()">Re-run Rules</button>
+                {% endif %}
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="findTransferPairsUI()">Find Transfer Pairs</button>
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="loadPendingInbox()">Refresh</button>
               </div>
@@ -1151,7 +1172,11 @@
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.6rem;">
           <div class="form-field" style="margin:0;">
             <label for="lease-property">Property *</label>
-            <select id="lease-property" class="form-control" required></select>
+            <select id="lease-property" class="form-control" required onchange="if(window.populateLeaseMeterOptions) populateLeaseMeterOptions(this.value, '')"></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-portion-label">Portion / Unit <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(for shared property)</span></label>
+            <input type="text" id="lease-portion-label" class="form-control" placeholder="e.g. Ground Floor, Shop 1">
           </div>
           <div class="form-field" style="margin:0;">
             <label for="lease-tenant">Tenant Name * <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(auto-creates if new)</span></label>
@@ -1181,6 +1206,23 @@
           <div class="form-field" style="margin:0;">
             <label for="lease-security-deposit">Security Deposit (₹)</label>
             <input type="number" step="0.01" min="0" id="lease-security-deposit" class="form-control" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-eb-service-no">TNEB Service No</label>
+            <select id="lease-eb-service-no" class="form-control"></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-eb-split-mode">EB Split Mode</label>
+            <select id="lease-eb-split-mode" class="form-control">
+              <option value="Individual">Individual (100%)</option>
+              <option value="Sub-meter">Sub-meter (kWh reading)</option>
+              <option value="Equal Split">Equal Split across portions</option>
+              <option value="Percentage">Percentage Share (%)</option>
+            </select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-eb-share-pct">EB Share % <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(if Percentage)</span></label>
+            <input type="number" step="0.1" min="0" max="100" id="lease-eb-share-pct" class="form-control" value="0">
           </div>
           <div class="form-field" style="margin:0;">
             <label for="lease-eb-rate">EB Rate / Unit (₹)</label>
@@ -1256,6 +1298,7 @@
             <input type="text" id="tbill-other-note" class="form-control" placeholder="e.g. Maintenance / repair">
           </div>
         </div>
+        <div id="tbill-tneb-share-info" style="display:none;padding:0.5rem 0.65rem;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-size:0.76rem;color:#1e3a8a;"></div>
         <div id="tbill-live-total" style="padding:0.55rem 0.7rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);font-size:0.8rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
           <span>EB: 0 units (₹0.00)</span>
           <strong>Total: ₹0.00</strong>
@@ -2256,6 +2299,7 @@
         const pairs = data.pairs || [];
         if (!pairs.length) {
           panel.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;"><span>No matching transfer pairs found (±3 days, opposite direction, different account).</span><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="document.getElementById(\'pending-transfer-pairs-panel\').style.display=\'none\'">Close</button></div>';
+          if (typeof loadExistingJeMatchesIntoPanel === 'function') loadExistingJeMatchesIntoPanel();
           return;
         }
         const canWrite = Boolean(data.can_write);
@@ -2268,6 +2312,7 @@
           ${canWrite ? `<button type="button" class="btn btn-primary" style="padding:0.18rem 0.55rem;font-size:0.72rem;" onclick="linkTransferPairUI('${escHtml(p.out_row.name)}','${escHtml(p.in_row.name)}')">Link &amp; Import</button>` : ''}
         </div>`).join('');
         panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;"><strong>${pairs.length} Transfer Pair Candidate${pairs.length === 1 ? '' : 's'}</strong><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="document.getElementById('pending-transfer-pairs-panel').style.display='none'">Close</button></div>${itemsHtml}`;
+        if (typeof loadExistingJeMatchesIntoPanel === 'function') loadExistingJeMatchesIntoPanel();
       } catch (e) {
         panel.innerHTML = `<span style="color:#dc2626;">${escHtml(e.message || 'Failed to scan transfer pairs.')}</span>`;
       }
@@ -2387,7 +2432,7 @@
           ? `<input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Pick counter account..." style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:175px;" onchange="savePendingRowInline('${escHtml(r.name)}','suggested_account',this.value)">`
           : (isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account));
         const actionCell = canWrite
-          ? `<div style="display:flex;gap:0.25rem;white-space:nowrap;">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="bulkImportSelectedPendingRows(['${escHtml(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escHtml(r.name)}'])">Skip</button></div>`
+          ? `<div style="display:flex;gap:0.25rem;white-space:nowrap;">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="bulkImportSelectedPendingRows(['${escHtml(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openRuleFromPendingRow('${escHtml(r.name)}')">+ Rule</button><button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escHtml(r.name)}'])">Skip</button></div>`
           : '';
         return `<tr style="${bg}border-bottom:1px solid var(--border-color);">
           ${canWrite ? `<td style="padding:0.32rem 0.35rem;"><input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escHtml(r.name)}', this.checked)"></td>` : ''}
@@ -7753,7 +7798,7 @@ function _hasRuleForLog(log) {
           ${canManage ? '<th align="right" style="padding:0.3rem;">Actions</th>' : ''}
         </tr></thead>
         <tbody>${leases.map(l => `<tr style="border-bottom:1px solid var(--border-color);">
-          <td style="padding:0.32rem;"><strong>${escHtml(l.property)}</strong><div style="font-size:0.68rem;color:var(--text-muted);">${escHtml(l.owner_company)}</div></td>
+          <td style="padding:0.32rem;"><strong>${escHtml(l.property)}${l.portion_label ? ` · ${escHtml(l.portion_label)}` : ''}</strong><div style="font-size:0.68rem;color:var(--text-muted);">${escHtml(l.owner_company)}${l.eb_service_no ? ` · EB ${escHtml(l.eb_service_no)} (${escHtml(l.eb_split_mode || 'Individual')})` : ''}</div></td>
           <td style="padding:0.32rem;">${escHtml(l.tenant)}</td>
           <td align="right" style="padding:0.32rem;font-variant-numeric:tabular-nums;font-weight:600;">${escHtml(fmtInr(l.monthly_rent))}</td>
           <td align="right" style="padding:0.32rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(l.security_deposit))}</td>
@@ -7797,8 +7842,8 @@ function _hasRuleForLog(log) {
           <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(b.eb_amount))}<div style="font-size:0.66rem;color:var(--text-muted);">${b.eb_units}u</div></td>
           <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr((b.water_amount || 0) + (b.other_charges || 0)))}</td>
           <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;font-weight:700;">${escHtml(fmtInr(b.total_amount))}</td>
-          <td style="padding:0.3rem;"><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span>${b.sales_invoice ? `<div style="font-size:0.66rem;color:var(--text-muted);">${escHtml(b.sales_invoice)}</div>` : ''}</td>
-          ${canManage ? `<td align="right" style="padding:0.3rem;white-space:nowrap;">${b.docstatus === 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</td>` : ''}
+          <td style="padding:0.3rem;"><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span>${b.invoice_status ? ` <span class="pie-period-badge" style="${b.invoice_status === 'Paid' ? 'background:#dcfce7;color:#166534;' : 'background:#fef3c7;color:#92400e;'}font-size:0.65rem;">${escHtml(b.invoice_status)}</span>` : ''}${b.sales_invoice ? `<div style="font-size:0.66rem;color:var(--text-muted);">${escHtml(b.sales_invoice)}</div>` : ''}</td>
+          ${canManage ? `<td align="right" style="padding:0.3rem;white-space:nowrap;">${b.docstatus === 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `${b.outstanding_amount > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="markTenantBillPaidUI('${escHtml(b.name)}')">Mark Paid</button> ` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</td>` : ''}
         </tr>`).join('')}</tbody>
       </table></div><div class="stmt-rows-mobile-cards">${bills.map(b => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.25rem;">
         <div style="display:flex;justify-content:space-between;"><strong>${escHtml(b.billing_month)} · ${escHtml(b.property)}</strong><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span></div>
@@ -7818,6 +7863,10 @@ function _hasRuleForLog(log) {
       document.getElementById('lease-modal-title').textContent = existing ? 'Edit Lease Agreement' : 'New Lease Agreement';
       document.getElementById('lease-name').value = existing ? existing.name : '';
       document.getElementById('lease-property').value = existing ? existing.property : ((leaseCache.properties[0] || {}).name || '');
+      document.getElementById('lease-portion-label').value = existing ? (existing.portion_label || '') : '';
+      if (window.populateLeaseMeterOptions) populateLeaseMeterOptions(document.getElementById('lease-property').value, existing ? (existing.eb_service_no || '') : '');
+      document.getElementById('lease-eb-split-mode').value = existing ? (existing.eb_split_mode || 'Individual') : 'Individual';
+      document.getElementById('lease-eb-share-pct').value = existing ? (existing.eb_share_pct || 0) : 0;
       document.getElementById('lease-tenant').value = existing ? existing.tenant : '';
       document.getElementById('lease-status').value = existing ? existing.status : 'Active';
       document.getElementById('lease-start-date').value = existing ? existing.start_date : new Date().toISOString().slice(0, 10);
@@ -7844,6 +7893,10 @@ function _hasRuleForLog(log) {
           lease_data: JSON.stringify({
             name: document.getElementById('lease-name').value,
             property: document.getElementById('lease-property').value,
+            portion_label: document.getElementById('lease-portion-label').value,
+            eb_service_no: document.getElementById('lease-eb-service-no').value,
+            eb_split_mode: document.getElementById('lease-eb-split-mode').value,
+            eb_share_pct: Number(document.getElementById('lease-eb-share-pct').value || 0),
             tenant: document.getElementById('lease-tenant').value,
             status: document.getElementById('lease-status').value,
             start_date: document.getElementById('lease-start-date').value,
@@ -7899,6 +7952,7 @@ function _hasRuleForLog(log) {
       document.getElementById('tbill-eb-prev').value = l.last_eb_reading || 0;
       document.getElementById('tbill-eb-curr').value = l.last_eb_reading || 0;
       recalcTenantBillPreview();
+      if (typeof loadTnebShareForBillModal === 'function') loadTnebShareForBillModal(ln);
     }
 
     function recalcTenantBillPreview() {
@@ -9314,5 +9368,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=1"></script>
 </body>
 </html>

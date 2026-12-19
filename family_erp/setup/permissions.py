@@ -237,6 +237,55 @@ def grant_cross_company_property_access(user_email, companies=None, role=PROPERT
 	return {"user": user_email, "role": role, "created_permissions": created}
 
 
+def sync_property_manager_permissions_for_company(doc, method=None):
+	"""Auto-grant scoped Property/Rental/TNEB User Permissions when a new Company is created."""
+	company_name = getattr(doc, "name", None)
+	if not company_name:
+		return
+	pm_users = frappe.get_all(
+		"Has Role",
+		filters={"role": PROPERTY_MANAGER_ROLE, "parenttype": "User"},
+		pluck="parent",
+	)
+	for user_email in set(pm_users or []):
+		if not user_email or user_email in ("Administrator", "Guest"):
+			continue
+		if not frappe.db.get_value("User", user_email, "enabled"):
+			continue
+		has_global = frappe.db.exists(
+			"User Permission",
+			{
+				"user": user_email,
+				"allow": "Company",
+				"for_value": company_name,
+				"apply_to_all_doctypes": 1,
+			},
+		)
+		if has_global:
+			continue
+		for dt in PROPERTY_SCOPED_DOCTYPES:
+			exists = frappe.db.exists(
+				"User Permission",
+				{
+					"user": user_email,
+					"allow": "Company",
+					"for_value": company_name,
+					"applicable_for": dt,
+				},
+			)
+			if exists:
+				continue
+			up = frappe.new_doc("User Permission")
+			up.user = user_email
+			up.allow = "Company"
+			up.for_value = company_name
+			up.apply_to_all_doctypes = 0
+			up.applicable_for = dt
+			up.flags.ignore_permissions = True
+			up.insert()
+		frappe.clear_cache(user=user_email)
+
+
 def provision_family_user(email, first_name, company, password=None, allow_desk=False, role=None):
 	"""
 	Creates or updates a user for portal access.

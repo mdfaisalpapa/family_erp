@@ -278,5 +278,8 @@ get_website_user_home_page = "family_erp.www.family.index.get_home_page"
 doc_events = {
 	"Journal Entry": {
 		"on_submit": "family_erp.api.automation_rules.apply_automation_rules_to_je",
-	}
+	},
+	"Company": {
+		"after_insert": "family_erp.setup.permissions.sync_property_manager_permissions_for_company",
+	},
 }

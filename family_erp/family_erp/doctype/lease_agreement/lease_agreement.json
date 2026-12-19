@@ -7,6 +7,7 @@
  "field_order": [
   "naming_series",
   "property",
+  "portion_label",
   "owner_company",
   "tenant",
   "status",
@@ -17,6 +18,9 @@
   "monthly_rent",
   "security_deposit",
   "column_break_utilities",
+  "eb_service_no",
+  "eb_split_mode",
+  "eb_share_pct",
   "eb_rate_per_unit",
   "water_charge_type",
   "fixed_water_charge"
@@ -37,6 +41,12 @@
    "label": "Property",
    "options": "Property",
    "reqd": 1
+  },
+  {
+   "fieldname": "portion_label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Portion / Unit"
   },
   {
    "fetch_from": "property.owner_company",
@@ -98,6 +108,24 @@
   {
    "fieldname": "column_break_utilities",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "eb_service_no",
+   "fieldtype": "Data",
+   "label": "TNEB Service No"
+  },
+  {
+   "default": "Individual",
+   "fieldname": "eb_split_mode",
+   "fieldtype": "Select",
+   "label": "EB Split Mode",
+   "options": "Individual\nSub-meter\nEqual Split\nPercentage"
+  },
+  {
+   "default": "0",
+   "fieldname": "eb_share_pct",
+   "fieldtype": "Float",
+   "label": "EB Share %"
   },
   {
    "default": "0",

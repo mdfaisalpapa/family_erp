@@ -1,0 +1,268 @@
+# Copyright (c) 2026, Mohammed Faisal and contributors
+# For license information, please see license.txt
+
+import calendar
+import datetime
+
+import frappe
+from frappe import _
+from frappe.utils import add_days, add_months, flt, get_first_day, get_last_day, getdate, today
+
+from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+
+
+@frappe.whitelist()
+def get_upcoming_due(days_ahead=30):
+	"""Unified Upcoming Due list combining Recurring Rules, unpaid TNEB bills, and active Lease rent dues."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	company, _can_write = _resolve_portal_company()
+	horizon = max(7, min(int(days_ahead or 30), 90))
+	start_dt = getdate(today())
+	end_dt = getdate(add_days(start_dt, horizon))
+	items = []
+
+	# 1. Active Family Recurring Rules
+	for r in frappe.get_all(
+		"Family Recurring Rule",
+		filters={"company": company, "is_active": 1, "next_run_date": ["between", [add_days(start_dt, -7), end_dt]]},
+		fields=["name", "rule_name", "next_run_date", "amount", "tx_type", "frequency"],
+		order_by="next_run_date asc",
+		limit_page_length=50,
+	):
+		items.append(
+			{
+				"kind": "Recurring",
+				"title": r.rule_name,
+				"subtitle": f"{r.tx_type} · {r.frequency}",
+				"due_date": str(r.next_run_date),
+				"amount": round(flt(r.amount or 0), 2),
+				"overdue": getdate(r.next_run_date) < start_dt,
+				"ref": r.name,
+				"tab": "automation",
+			}
+		)
+
+	# 2. Unpaid TNEB Meter Readings (scoped via Frappe User Permissions!)
+	tneb_filters = {"payment_status": "Unpaid", "amount_to_be_paid": [">", 0]}
+	if not has_cross_company_property_access():
+		tneb_filters["owner_company"] = company
+	for t in frappe.get_list(
+		"TNEB Meter Reading",
+		filters=tneb_filters,
+		fields=["name", "property", "meter_label", "service_no", "owner_company", "due_date", "amount_to_be_paid"],
+		order_by="due_date asc",
+		limit_page_length=50,
+	):
+		if not t.due_date or getdate(t.due_date) > end_dt:
+			continue
+		items.append(
+			{
+				"kind": "TNEB",
+				"title": f"{t.property or t.service_no}" + (f" · {t.meter_label}" if t.meter_label else ""),
+				"subtitle": f"{t.service_no} · {t.owner_company or ''}",
+				"due_date": str(t.due_date),
+				"amount": round(flt(t.amount_to_be_paid or 0), 2),
+				"overdue": getdate(t.due_date) < start_dt,
+				"ref": t.name,
+				"tab": "tneb",
+			}
+		)
+
+	# 3. Active Lease Agreements not yet billed for the current month
+	cur_month = str(start_dt)[:7]
+	lease_filters = {"status": "Active"}
+	if not has_cross_company_property_access():
+		lease_filters["owner_company"] = company
+	active_leases = frappe.get_list(
+		"Lease Agreement",
+		filters=lease_filters,
+		fields=["name", "property", "portion_label", "tenant", "owner_company", "monthly_rent"],
+		limit_page_length=100,
+	)
+	if active_leases:
+		billed_leases = set(
+			frappe.get_all(
+				"Tenant Monthly Bill",
+				filters={"billing_month": cur_month, "docstatus": ["!=", 2], "lease_agreement": ["in", [l.name for l in active_leases]]},
+				pluck="lease_agreement",
+				ignore_permissions=True,
+			)
+		)
+		month_due = str(get_first_day(start_dt))
+		for l in active_leases:
+			if l.name in billed_leases:
+				continue
+			lbl = l.property + (f" ({l.portion_label})" if l.portion_label else "")
+			items.append(
+				{
+					"kind": "Rent Due",
+					"title": lbl,
+					"subtitle": f"Unbilled {cur_month} · {l.tenant}",
+					"due_date": month_due,
+					"amount": round(flt(l.monthly_rent or 0), 2),
+					"overdue": False,
+					"ref": l.name,
+					"tab": "properties",
+				}
+			)
+
+	items.sort(key=lambda x: (0 if x["overdue"] else 1, x["due_date"], x["kind"]))
+	return {
+		"ok": True,
+		"items": items[:50],
+		"summary": {
+			"total": len(items),
+			"overdue": sum(1 for i in items if i["overdue"]),
+			"tneb_total": round(sum(i["amount"] for i in items if i["kind"] == "TNEB"), 2),
+			"recurring_total": round(sum(i["amount"] for i in items if i["kind"] == "Recurring"), 2),
+			"rent_total": round(sum(i["amount"] for i in items if i["kind"] == "Rent Due"), 2),
+		},
+	}
+
+
+@frappe.whitelist()
+def get_net_worth_and_savings_trend(months=12):
+	"""Return monthly Assets, Liabilities, Net Worth, Income, Expense, and Savings Rate % from GL Entry."""
+	company, _can_write = _resolve_portal_company()
+	n = max(3, min(int(months or 12), 24))
+	end_ref = getdate(today())
+	first_month = get_first_day(add_months(end_ref, -(n - 1)))
+
+	# Opening Asset / Liability balance before the chart window
+	opening_rows = frappe.db.sql(
+		"""SELECT a.root_type, COALESCE(SUM(gle.debit - gle.credit), 0) AS net
+		   FROM `tabGL Entry` gle
+		   INNER JOIN `tabAccount` a ON a.name = gle.account
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.posting_date < %s
+		     AND a.root_type IN ('Asset', 'Liability')
+		   GROUP BY a.root_type""",
+		(company, first_month),
+		as_dict=True,
+	)
+	cum_assets = 0.0
+	cum_liab = 0.0
+	for r in opening_rows:
+		if r.root_type == "Asset":
+			cum_assets = flt(r.net or 0)
+		elif r.root_type == "Liability":
+			cum_liab = -flt(r.net or 0)
+
+	monthly_rows = frappe.db.sql(
+		"""SELECT DATE_FORMAT(gle.posting_date, '%%Y-%%m') AS ym,
+		          a.root_type,
+		          COALESCE(SUM(gle.debit - gle.credit), 0) AS net_dr
+		   FROM `tabGL Entry` gle
+		   INNER JOIN `tabAccount` a ON a.name = gle.account
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.posting_date >= %s AND gle.posting_date <= %s
+		     AND a.root_type IN ('Asset', 'Liability', 'Income', 'Expense')
+		   GROUP BY ym, a.root_type""",
+		(company, first_month, end_ref),
+		as_dict=True,
+	)
+	bucket = {}
+	for r in monthly_rows:
+		bucket.setdefault(r.ym, {})[r.root_type] = flt(r.net_dr or 0)
+
+	series = []
+	for i in range(n):
+		dt = add_months(first_month, i)
+		ym = str(dt)[:7]
+		b = bucket.get(ym, {})
+		cum_assets += flt(b.get("Asset", 0.0))
+		cum_liab += -flt(b.get("Liability", 0.0))
+		inc = round(max(0.0, -flt(b.get("Income", 0.0))), 2)
+		exp = round(max(0.0, flt(b.get("Expense", 0.0))), 2)
+		savings = round(inc - exp, 2)
+		rate = round((savings / inc) * 100.0, 1) if inc > 0 else 0.0
+		series.append(
+			{
+				"month": ym,
+				"label": f"{calendar.month_abbr[getdate(dt).month]} '{str(getdate(dt).year)[-2:]}",
+				"assets": round(cum_assets, 2),
+				"liabilities": round(cum_liab, 2),
+				"net_worth": round(cum_assets - cum_liab, 2),
+				"income": inc,
+				"expense": exp,
+				"savings": savings,
+				"savings_rate": rate,
+			}
+		)
+
+	return {"ok": True, "company": company, "series": series}
+
+
+@frappe.whitelist()
+def suggest_budget_limits(months=3):
+	"""Suggest monthly Family Budget Limit amounts from trailing N-month average expenses."""
+	company, can_write = _resolve_portal_company()
+	n = max(1, min(int(months or 3), 12))
+	end_ref = get_last_day(add_months(getdate(today()), -1))
+	start_ref = get_first_day(add_months(end_ref, -(n - 1)))
+
+	existing = set(
+		frappe.get_all("Family Budget Limit", filters={"company": company, "is_active": 1}, pluck="expense_account")
+	)
+	rows = frappe.db.sql(
+		"""SELECT gle.account, a.account_name,
+		          COALESCE(SUM(gle.debit - gle.credit), 0) AS total_spent
+		   FROM `tabGL Entry` gle
+		   INNER JOIN `tabAccount` a ON a.name = gle.account
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND a.root_type = 'Expense' AND a.is_group = 0
+		     AND gle.posting_date BETWEEN %s AND %s
+		   GROUP BY gle.account, a.account_name
+		   HAVING total_spent > 100
+		   ORDER BY total_spent DESC
+		   LIMIT 25""",
+		(company, start_ref, end_ref),
+		as_dict=True,
+	)
+	suggestions = []
+	for r in rows:
+		avg_amt = flt(r.total_spent) / n
+		# Round up to nearest 100
+		rounded = float(int((avg_amt + 99) // 100) * 100)
+		suggestions.append(
+			{
+				"account": r.account,
+				"account_name": r.account_name or r.account,
+				"avg_monthly": round(avg_amt, 2),
+				"suggested_limit": rounded,
+				"has_budget": r.account in existing,
+			}
+		)
+	return {"ok": True, "can_write": can_write, "months": n, "suggestions": suggestions}
+
+
+@frappe.whitelist()
+def get_command_palette_index():
+	"""Lightweight lookup index for Ctrl+K / Cmd+K quick navigation."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	company, can_write = _resolve_portal_company()
+	accounts = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 0},
+		fields=["name", "account_name", "root_type", "account_type"],
+		order_by="account_name asc",
+		limit_page_length=250,
+	)
+	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
+	properties = frappe.get_list(
+		"Property",
+		filters=prop_filters,
+		fields=["name", "property_name", "owner_company"],
+		order_by="property_name asc",
+		limit_page_length=50,
+	)
+	rules = frappe.get_all(
+		"Family Automation Rule",
+		filters={"is_active": 1},
+		fields=["name", "title"],
+		order_by="title asc",
+		limit_page_length=150,
+	)
+	return {"ok": True, "can_write": can_write, "accounts": accounts, "properties": properties, "rules": rules}

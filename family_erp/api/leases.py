@@ -82,6 +82,7 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		fields=[
 			"name",
 			"property",
+			"portion_label",
 			"owner_company",
 			"tenant",
 			"status",
@@ -89,6 +90,9 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 			"end_date",
 			"monthly_rent",
 			"security_deposit",
+			"eb_service_no",
+			"eb_split_mode",
+			"eb_share_pct",
 			"eb_rate_per_unit",
 			"water_charge_type",
 			"fixed_water_charge",
@@ -96,6 +100,18 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		order_by="status asc, creation desc",
 		limit_page_length=200,
 	)
+
+	prop_names = [p["name"] for p in properties]
+	eb_services_by_property = {}
+	if prop_names:
+		for eb in frappe.get_all(
+			"Property EB Service",
+			filters={"parent": ["in", prop_names], "is_active": 1},
+			fields=["parent", "service_no", "meter_label", "consumer_name"],
+			order_by="idx asc",
+			ignore_permissions=True,
+		):
+			eb_services_by_property.setdefault(eb.parent, []).append(eb)
 
 	bills = frappe.get_list(
 		"Tenant Monthly Bill",
@@ -133,11 +149,24 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		if b.lease_agreement not in last_eb_by_lease and b.eb_curr_reading is not None:
 			last_eb_by_lease[b.lease_agreement] = flt(b.eb_curr_reading)
 
+	# Fetch live Sales Invoice status/outstanding for submitted bills
+	si_names = list({b.sales_invoice for b in bills if b.sales_invoice})
+	si_map = {}
+	if si_names:
+		for si in frappe.get_all(
+			"Sales Invoice",
+			filters={"name": ["in", si_names]},
+			fields=["name", "status", "outstanding_amount", "docstatus"],
+			ignore_permissions=True,
+		):
+			si_map[si.name] = si
+
 	for l in leases:
 		l["start_date"] = str(l["start_date"]) if l.get("start_date") else ""
 		l["end_date"] = str(l["end_date"]) if l.get("end_date") else ""
 		l["monthly_rent"] = flt(l.get("monthly_rent") or 0)
 		l["security_deposit"] = flt(l.get("security_deposit") or 0)
+		l["eb_share_pct"] = flt(l.get("eb_share_pct") or 0)
 		l["eb_rate_per_unit"] = flt(l.get("eb_rate_per_unit") or 0)
 		l["fixed_water_charge"] = flt(l.get("fixed_water_charge") or 0)
 		l["last_eb_reading"] = last_eb_by_lease.get(l["name"], 0.0)
@@ -146,6 +175,9 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		b["posting_date"] = str(b["posting_date"]) if b.get("posting_date") else ""
 		for fld in ("rent_amount", "eb_prev_reading", "eb_curr_reading", "eb_units", "eb_rate", "eb_amount", "water_amount", "other_charges", "total_amount"):
 			b[fld] = flt(b.get(fld) or 0)
+		si_info = si_map.get(b.sales_invoice) if b.sales_invoice else None
+		b["invoice_status"] = si_info.status if si_info else ""
+		b["outstanding_amount"] = flt(si_info.outstanding_amount) if si_info else 0.0
 
 	target_month = (month or str(today())[:7]).strip()
 	active_leases = [l for l in leases if l.get("status") == "Active"]
@@ -160,6 +192,7 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		"current_month": target_month,
 		"companies": companies,
 		"properties": properties,
+		"eb_services_by_property": eb_services_by_property,
 		"tenants": tenants,
 		"leases": leases,
 		"bills": bills,
@@ -207,6 +240,7 @@ def save_lease_agreement(lease_data):
 		doc = frappe.new_doc("Lease Agreement")
 
 	doc.property = prop_name
+	doc.portion_label = (data.get("portion_label") or "").strip()
 	doc.owner_company = frappe.db.get_value("Property", prop_name, "owner_company")
 	doc.tenant = tenant
 	doc.status = status
@@ -214,6 +248,12 @@ def save_lease_agreement(lease_data):
 	doc.end_date = (data.get("end_date") or "").strip() or None
 	doc.monthly_rent = flt(data.get("monthly_rent") or 0)
 	doc.security_deposit = flt(data.get("security_deposit") or 0)
+	doc.eb_service_no = (data.get("eb_service_no") or "").strip()
+	split_mode = (data.get("eb_split_mode") or "Individual").strip()
+	if split_mode not in ("Individual", "Sub-meter", "Equal Split", "Percentage"):
+		split_mode = "Individual"
+	doc.eb_split_mode = split_mode
+	doc.eb_share_pct = flt(data.get("eb_share_pct") or 0)
 	doc.eb_rate_per_unit = flt(data.get("eb_rate_per_unit") or 0)
 	doc.water_charge_type = water_type
 	doc.fixed_water_charge = flt(data.get("fixed_water_charge") or 0)
@@ -309,3 +349,145 @@ def submit_or_cancel_tenant_bill(bill_name, action="submit"):
 
 	frappe.db.commit()
 	return {"ok": True, "name": doc.name, "docstatus": doc.docstatus, "sales_invoice": doc.sales_invoice or ""}
+
+
+@frappe.whitelist()
+def get_tneb_share_for_lease(lease_name):
+	"""Compute the latest TNEB bill share for a Lease Agreement, supporting shared meters across multiple portions."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	_resolve_portal_company()
+	if not lease_name or not frappe.db.exists("Lease Agreement", lease_name):
+		frappe.throw(_("Lease Agreement not found."), frappe.DoesNotExistError)
+	lease = frappe.get_doc("Lease Agreement", lease_name)
+	if not has_cross_company_property_access():
+		portal_co, _ = _resolve_portal_company()
+		if lease.owner_company != portal_co:
+			frappe.throw(_("Lease Agreement belongs to another company."), frappe.PermissionError)
+
+	service_no = (lease.eb_service_no or "").strip()
+	if not service_no:
+		service_no = (
+			frappe.db.get_value(
+				"Property EB Service",
+				{"parent": lease.property, "is_active": 1},
+				"service_no",
+				order_by="idx asc",
+			)
+			or ""
+		).strip()
+	if not service_no:
+		return {"ok": True, "has_reading": False, "reason": "No active TNEB service number linked."}
+
+	reading = frappe.get_all(
+		"TNEB Meter Reading",
+		filters={"service_no": service_no},
+		fields=[
+			"name", "service_no", "assessment_date", "due_date", "kwh_reading",
+			"units_consumed", "amount_to_be_paid", "total_charges", "payment_status",
+		],
+		order_by="assessment_date desc",
+		limit_page_length=1,
+		ignore_permissions=True,
+	)
+	if not reading:
+		return {"ok": True, "has_reading": False, "service_no": service_no, "reason": "No TNEB readings synced for this meter yet."}
+
+	r = reading[0]
+	main_amount = round(flt(r.amount_to_be_paid or r.total_charges or 0), 2)
+	main_units = round(flt(r.units_consumed or 0), 2)
+	mode = (lease.eb_split_mode or "Individual").strip()
+
+	# Find active peer leases sharing this same meter on the property
+	peers = frappe.get_all(
+		"Lease Agreement",
+		filters={"property": lease.property, "status": "Active"},
+		fields=["name", "portion_label", "eb_service_no", "eb_split_mode", "eb_share_pct"],
+		ignore_permissions=True,
+	)
+	sharing_peers = [
+		p for p in peers
+		if (p.eb_service_no or "").strip() == service_no or (not (p.eb_service_no or "").strip() and len(peers) > 1 and p.name == lease.name)
+	]
+	if lease.name not in {p.name for p in sharing_peers}:
+		sharing_peers.append(lease)
+
+	warning = ""
+	share_units = main_units
+	share_amount = main_amount
+	if mode == "Equal Split" and len(sharing_peers) > 1:
+		share_units = round(main_units / len(sharing_peers), 2)
+		share_amount = round(main_amount / len(sharing_peers), 2)
+	elif mode == "Percentage":
+		pct = flt(lease.eb_share_pct or 0)
+		total_pct = round(sum(flt(p.eb_share_pct or 0) for p in sharing_peers if p.eb_split_mode == "Percentage"), 2)
+		if pct <= 0:
+			warning = "EB Share % is 0; set a percentage on the lease."
+		elif abs(total_pct - 100.0) > 0.5:
+			warning = f"Percentage shares on meter {service_no} sum to {total_pct}% (expected 100%)."
+		share_units = round(main_units * pct / 100.0, 2)
+		share_amount = round(main_amount * pct / 100.0, 2)
+	elif mode == "Sub-meter":
+		# Sub-meter uses tenant's own prev/curr kWh reading; keep main meter info visible for owner reconciliation
+		share_amount = 0.0
+		share_units = 0.0
+
+	return {
+		"ok": True,
+		"has_reading": True,
+		"service_no": service_no,
+		"assessment_date": str(r.assessment_date or ""),
+		"due_date": str(r.due_date or ""),
+		"payment_status": r.payment_status or "",
+		"main_kwh": round(flt(r.kwh_reading or 0), 2),
+		"main_units": main_units,
+		"main_amount": main_amount,
+		"split_mode": mode,
+		"shared_count": len(sharing_peers),
+		"share_pct": flt(lease.eb_share_pct or 0),
+		"share_units": share_units,
+		"share_amount": share_amount,
+		"warning": warning,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None):
+	"""Record an ERPNext Payment Entry settling a submitted Tenant Monthly Bill's Sales Invoice."""
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	_resolve_portal_company()
+	if not has_cross_company_property_access():
+		frappe.throw(_("Only Property Manager or System Manager can mark rent bills paid."), frappe.PermissionError)
+
+	clean_name = (bill_name or "").strip()
+	if not clean_name or not frappe.db.exists("Tenant Monthly Bill", clean_name):
+		frappe.throw(_("Tenant Monthly Bill not found."), frappe.DoesNotExistError)
+
+	bill = frappe.get_doc("Tenant Monthly Bill", clean_name)
+	if bill.docstatus != 1 or not bill.sales_invoice:
+		frappe.throw(_("Only submitted bills with a linked Sales Invoice can be marked paid."))
+
+	prev_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		si_status = frappe.db.get_value("Sales Invoice", bill.sales_invoice, ["status", "outstanding_amount"], as_dict=True)
+		if not si_status or flt(si_status.outstanding_amount) <= 0:
+			return {"ok": True, "already_paid": True, "sales_invoice": bill.sales_invoice}
+		pe = get_payment_entry("Sales Invoice", bill.sales_invoice)
+		pe.posting_date = (posting_date or str(today())).strip()
+		pe.reference_no = (reference_no or f"RENT-{bill.billing_month}-{bill.name}").strip()[:140]
+		pe.reference_date = pe.posting_date
+		pe.flags.ignore_permissions = True
+		pe.insert()
+		pe.submit()
+		frappe.db.commit()
+		return {
+			"ok": True,
+			"payment_entry": pe.name,
+			"sales_invoice": bill.sales_invoice,
+			"paid_amount": flt(pe.paid_amount),
+		}
+	finally:
+		frappe.set_user(prev_user)

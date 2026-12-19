@@ -4227,6 +4227,8 @@ from family_erp.api.pending_inbox import (  # noqa: F401
 	bulk_skip_pending_rows,
 	find_transfer_pair_candidates,
 	link_and_import_transfer_pair,
+	rerun_rules_on_pending,
+	find_transfer_je_matches,
 )
 
 from family_erp.api.leases import (  # noqa: F401
@@ -4235,6 +4237,15 @@ from family_erp.api.leases import (  # noqa: F401
 	save_lease_agreement,
 	create_tenant_monthly_bill,
 	submit_or_cancel_tenant_bill,
+	get_tneb_share_for_lease,
+	mark_tenant_bill_paid,
+)
+
+from family_erp.api.insights import (  # noqa: F401
+	get_upcoming_due,
+	get_net_worth_and_savings_trend,
+	suggest_budget_limits,
+	get_command_palette_index,
 )
 
 from family_erp.api.savings import (  # noqa: F401

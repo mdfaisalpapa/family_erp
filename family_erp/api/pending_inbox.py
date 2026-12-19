@@ -479,3 +479,145 @@ def link_and_import_transfer_pair(out_row_name, in_row_name):
 
 	frappe.db.commit()
 	return {"ok": True, "journal_entry": je.name, "amount": amt, "from_account": src_acc, "to_account": dst_acc}
+
+
+@frappe.whitelist(methods=["POST"])
+def rerun_rules_on_pending():
+	"""Re-evaluate active automation rules against all Pending staged rows for the locked company."""
+	from family_erp.tasks.email_statements import _resolve_family_mapping_for_account
+	from family_erp.utils.rules_engine import evaluate_rules
+
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	log_names = frappe.db.sql(
+		"""SELECT DISTINCT r.parent
+		   FROM `tabStatement Staged Row` r
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+		   WHERE l.company = %s AND r.stage_status = 'Pending'""",
+		(company,),
+		pluck=True,
+	)
+
+	scanned = 0
+	updated = 0
+	skipped = 0
+	for log_name in log_names:
+		log_doc = frappe.get_doc("Email Statement Log", log_name)
+		changed = False
+		for row in log_doc.staged_rows:
+			if row.stage_status != "Pending":
+				continue
+			scanned += 1
+			target_acc = (row.target_account or log_doc.target_account or "").strip()
+			eff_type = (row.orig_tx_type or row.tx_type or "Expense").strip()
+			payload = {
+				"company": company,
+				"transaction_type": row.tx_type or "Expense",
+				"description": row.narration or "",
+				"amount": flt(row.amount or 0),
+				"source_account": target_acc if eff_type != "Income" else "",
+				"destination_account": target_acc if eff_type == "Income" else "",
+				"notes": "",
+				"tags": [],
+			}
+			res = evaluate_rules(payload, company=company)
+			matched = res.get("matched_rules") or []
+			if not matched:
+				continue
+			rule_titles = ", ".join(m.get("title") or m.get("rule_name") or "" for m in matched if (m.get("title") or m.get("rule_name")))
+			if res.get("skipped"):
+				row.stage_status = "Skipped"
+				row.notes = f"Rule: {rule_titles} (skipped)"[:250]
+				changed = True
+				skipped += 1
+				updated += 1
+				continue
+			after = res.get("payload") or {}
+			new_type = after.get("transaction_type") or row.tx_type
+			if eff_type == "Income":
+				new_counter = (after.get("source_account") or "").strip()
+			else:
+				new_counter = (after.get("destination_account") or "").strip()
+			if new_counter == target_acc:
+				new_counter = (after.get("source_account") or "").strip()
+			if new_counter and new_counter != target_acc:
+				if new_counter != (row.suggested_account or "").strip() or new_type != row.tx_type:
+					row.suggested_account = new_counter
+					row.tx_type = new_type
+					fam_map = _resolve_family_mapping_for_account(company, new_counter)
+					if fam_map:
+						row.tx_type = "Family"
+						row.family_company = fam_map.family_company
+						row.family_tx_type = "Settlement Received" if eff_type == "Income" else "Expense Paid on Behalf"
+					row.notes = f"Rule: {rule_titles}"[:250]
+					changed = True
+					updated += 1
+		if changed:
+			_sync_statement_log_counters(log_doc)
+			log_doc.flags.ignore_permissions = True
+			log_doc.save()
+
+	frappe.db.commit()
+	return {"ok": True, "scanned": scanned, "updated": updated, "skipped": skipped}
+
+
+@frappe.whitelist()
+def find_transfer_je_matches(days_window=3):
+	"""Find Pending staged rows that match an already-submitted opposite-leg Journal Entry on another account."""
+	from frappe.utils import add_days
+
+	company, can_write = _resolve_portal_company()
+	window = max(0, min(cint(days_window if days_window is not None else 3), 14))
+
+	rows = frappe.db.sql(
+		"""SELECT r.name, r.parent AS log_name, r.tx_date, r.tx_type, r.orig_tx_type,
+		          r.amount, r.narration, r.reference_no, r.target_account
+		   FROM `tabStatement Staged Row` r
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+		   WHERE l.company = %s AND r.stage_status = 'Pending' AND r.amount > 0
+		     AND COALESCE(r.target_account, '') != ''
+		   ORDER BY r.tx_date DESC LIMIT 200""",
+		(company,),
+		as_dict=True,
+	)
+
+	matches = []
+	for r in rows:
+		amt = round(flt(r.amount or 0), 2)
+		d_from = add_days(r.tx_date, -window)
+		d_to = add_days(r.tx_date, window)
+		eff = (r.orig_tx_type or r.tx_type or "Expense").strip()
+		# Pending outflow matches an existing JE that CREDITED another account; inflow matches DEBIT
+		opp_col = "credit_in_account_currency" if eff == "Expense" else "debit_in_account_currency"
+		hits = frappe.db.sql(
+			f"""SELECT je.name, je.posting_date, je.user_remark, jea.account
+			    FROM `tabJournal Entry` je
+			    INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			    WHERE je.company = %s AND je.docstatus = 1
+			      AND je.posting_date BETWEEN %s AND %s
+			      AND jea.account != %s
+			      AND ABS(jea.{opp_col} - %s) < 0.01
+			    LIMIT 1""",
+			(company, d_from, d_to, r.target_account, amt),
+			as_dict=True,
+		)
+		if hits:
+			h = hits[0]
+			matches.append(
+				{
+					"row_name": r.name,
+					"log_name": r.log_name,
+					"tx_date": str(r.tx_date or ""),
+					"tx_type": eff,
+					"amount": amt,
+					"target_account": r.target_account,
+					"narration": (r.narration or "")[:80],
+					"je_name": h.name,
+					"je_date": str(h.posting_date or ""),
+					"je_account": h.account,
+					"je_remark": (h.user_remark or "")[:80],
+				}
+			)
+	return {"ok": True, "can_write": can_write, "matches": matches}

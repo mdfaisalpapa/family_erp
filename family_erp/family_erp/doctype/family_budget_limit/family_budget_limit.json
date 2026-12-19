@@ -10,6 +10,8 @@
   "expense_account",
   "period_type",
   "limit_amount",
+  "alert_pct",
+  "rollover_enabled",
   "is_active"
  ],
  "fields": [
@@ -51,6 +53,18 @@
    "in_list_view": 1,
    "label": "Limit Amount",
    "reqd": 1
+  },
+  {
+   "default": "80",
+   "fieldname": "alert_pct",
+   "fieldtype": "Float",
+   "label": "Alert Threshold %"
+  },
+  {
+   "default": "0",
+   "fieldname": "rollover_enabled",
+   "fieldtype": "Check",
+   "label": "Rollover Unused"
   },
   {
    "default": "1",
