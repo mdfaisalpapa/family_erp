@@ -1,0 +1,189 @@
+# Copyright (c) 2026, Mohammed Faisal and contributors
+# For license information, please see license.txt
+
+import json
+
+import frappe
+from frappe import _
+from frappe.utils import flt
+
+from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+
+
+@frappe.whitelist()
+def download_tneb_userscript():
+	"""Serve the TNEB Tampermonkey userscript configured for the current site."""
+	import os
+	from urllib.parse import urlparse
+
+	script_path = frappe.get_app_path("family_erp", "scripts", "tneb_sync.user.js")
+	if not os.path.exists(script_path):
+		frappe.throw(_("TNEB userscript file not found."), frappe.DoesNotExistError)
+
+	with open(script_path, "r", encoding="utf-8") as f:
+		content = f.read()
+
+	site_url = frappe.utils.get_url().rstrip("/")
+	site_host = urlparse(site_url).hostname or "family.local"
+	content = (
+		content.replace("http://family.local:8000", site_url)
+		.replace("// @connect      family.local", f"// @connect      {site_host}")
+		.replace("// @namespace    http://family.local/", f"// @namespace    {site_url}/")
+	)
+
+	frappe.local.response.filename = "tneb_sync.user.js"
+	frappe.local.response.filecontent = content.encode("utf-8")
+	frappe.local.response.type = "download"
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_tneb_readings(readings):
+	"""Save scraped TNEB bimonthly meter readings into TNEB Meter Reading."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	if not has_cross_company_property_access():
+		frappe.throw(
+			_("Only Property Manager or System Manager can ingest TNEB readings."),
+			frappe.PermissionError,
+		)
+
+	if isinstance(readings, str):
+		readings = json.loads(readings)
+	if not isinstance(readings, list) or not readings:
+		frappe.throw(_("readings must be a non-empty list"))
+
+	eb_services = frappe.get_all(
+		"Property EB Service",
+		filters={"is_active": 1, "parenttype": "Property"},
+		fields=["service_no", "meter_label", "parent"],
+		ignore_permissions=True,
+	)
+	prop_names = list({r.parent for r in eb_services if r.parent})
+	prop_map = {}
+	if prop_names:
+		for p in frappe.get_list(
+			"Property",
+			filters={"name": ["in", prop_names]},
+			fields=["name", "owner_company"],
+			limit_page_length=0,
+		):
+			prop_map[p.name] = p.owner_company
+
+	service_map = {}
+	for row in eb_services:
+		sn = str(row.service_no or "").strip()
+		comp = prop_map.get(row.parent)
+		if sn and comp:
+			service_map[sn] = {
+				"property": row.parent,
+				"owner_company": comp,
+				"meter_label": row.meter_label or "",
+			}
+
+	added = 0
+	skipped = 0
+	unmatched = []
+
+	for item in readings:
+		service_no = str(item.get("service_no") or "").strip()
+		assessment_date = str(item.get("assessment_date") or item.get("bill_date") or "").strip()
+		if not service_no or not assessment_date:
+			skipped += 1
+			continue
+
+		info = service_map.get(service_no)
+		if not info:
+			unmatched.append(service_no)
+
+		reading_key = f"{service_no}-{assessment_date}"
+		if frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key}):
+			skipped += 1
+			continue
+
+		amount_to_be_paid = flt(item.get("amount_to_be_paid") or item.get("amount") or 0)
+		amount_paid = flt(item.get("amount_paid") or 0)
+		payment_status = "Paid" if (amount_paid > 0 and amount_paid >= amount_to_be_paid) else "Unpaid"
+
+		doc = frappe.get_doc(
+			{
+				"doctype": "TNEB Meter Reading",
+				"reading_key": reading_key,
+				"property": info["property"] if info else None,
+				"owner_company": info["owner_company"] if info else None,
+				"service_no": service_no,
+				"meter_label": info["meter_label"] if info else "",
+				"consumer_name": str(item.get("consumer_name") or "").strip(),
+				"meter_no": str(item.get("meter_no") or "").strip(),
+				"assessment_date": assessment_date,
+				"reading_status": str(item.get("reading_status") or "").strip(),
+				"kwh_reading": flt(item.get("kwh_reading") or 0),
+				"kvah_reading": flt(item.get("kvah_reading") or 0),
+				"recorded_demand": flt(item.get("recorded_demand") or 0),
+				"units_consumed": flt(item.get("units_consumed") or 0),
+				"cc_charges": flt(item.get("cc_charges") or 0),
+				"total_charges": flt(item.get("total_charges") or 0),
+				"amount_to_be_paid": amount_to_be_paid,
+				"due_date": str(item.get("due_date") or "").strip() or None,
+				"amount_paid": amount_paid,
+				"receipt_no": str(item.get("receipt_no") or "").strip(),
+				"payment_date": str(item.get("payment_date") or "").strip() or None,
+				"payment_status": payment_status,
+			}
+		)
+		doc.insert()
+		added += 1
+
+	if added:
+		frappe.db.commit()
+
+	return {
+		"ok": True,
+		"added": added,
+		"skipped": skipped,
+		"unmatched_services": list(dict.fromkeys(unmatched)),
+	}
+
+
+@frappe.whitelist()
+def get_tneb_readings(limit=500, month=None, company=None):
+	"""Return TNEB Meter Readings scoped by role and Frappe User Permissions."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	portal_company, _can_write = _resolve_portal_company()
+	filters = {}
+	if has_cross_company_property_access():
+		if company:
+			filters["owner_company"] = str(company).strip()
+	elif portal_company:
+		filters["owner_company"] = portal_company
+
+	if month:
+		month = str(month).strip()
+		if len(month) == 7 and "-" in month:
+			start_date = f"{month}-01"
+			end_date = frappe.utils.get_last_day(start_date)
+			filters["due_date"] = ["between", [start_date, str(end_date)]]
+
+	rows = frappe.get_list(
+		"TNEB Meter Reading",
+		filters=filters,
+		fields=[
+			"name",
+			"property",
+			"owner_company",
+			"service_no",
+			"meter_label",
+			"consumer_name",
+			"assessment_date",
+			"kwh_reading",
+			"units_consumed",
+			"amount_to_be_paid",
+			"due_date",
+			"amount_paid",
+			"payment_status",
+			"receipt_no",
+		],
+		order_by="assessment_date desc, service_no asc",
+		limit_page_length=int(limit or 500),
+	)
+	return {"ok": True, "company": portal_company, "readings": rows}

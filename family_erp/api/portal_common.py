@@ -82,3 +82,31 @@ def is_liquid_account(row):
 	acc_name = row.get("account_name") or ""
 	parent_acc = row.get("parent_account") or ""
 	return acc_type in ("Bank", "Cash") or "Credit Card" in acc_name or "Credit Card" in parent_acc
+
+
+def parse_json_dict(raw):
+	if raw is None:
+		return {}
+	if isinstance(raw, str):
+		return frappe.parse_json(raw) or {}
+	if isinstance(raw, dict):
+		return raw
+	return {}
+
+
+def validate_account_belongs_to(account, expected_company, label):
+	if not account:
+		frappe.throw(_("{0} is required.").format(label))
+	row = frappe.db.get_value(
+		"Account",
+		account,
+		["name", "company", "is_group", "root_type"],
+		as_dict=True,
+	)
+	if not row:
+		frappe.throw(_("{0} '{1}' does not exist.").format(label, account))
+	if row.is_group:
+		frappe.throw(_("{0} '{1}' cannot be a group account.").format(label, account))
+	if row.company != expected_company:
+		frappe.throw(_("{0} '{1}' does not belong to {2}.").format(label, account, expected_company), frappe.PermissionError)
+	return row
