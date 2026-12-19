@@ -149,8 +149,12 @@ body {
 .stmt-rows-table-wrap thead th {
   position: sticky;
   top: 0;
-  background: var(--card-bg);
+  background: inherit;
   z-index: 2;
+}
+.table-container thead,
+.stmt-rows-table-wrap thead {
+  background: var(--card-bg);
 }
 
 /* Dark Mode Theme */

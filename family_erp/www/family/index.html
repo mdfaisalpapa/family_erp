@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="/family/icon.svg">
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=4">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=5">
 </head>
 <body>
   <div class="container">
@@ -881,6 +881,26 @@
           </label>
         </div>
         <div id="tneb-anomalies-banner" style="display:none;margin-bottom:0.7rem;padding:0.5rem 0.75rem;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:8px;font-size:0.79rem;"></div>
+        <div id="tneb-property-chart-card" style="display:none;margin-bottom:0.85rem;padding:0.75rem 0.9rem;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-soft);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <strong id="tneb-chart-title" style="font-size:0.88rem;">Usage Trend</strong>
+              <span class="pie-period-badge" id="tneb-chart-subtitle"></span>
+            </div>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+              <div class="pill-group" id="tneb-chart-metric-pills">
+                <button type="button" class="pill-btn active" data-metric="units" onclick="setTnebChartMetric('units', this)">Units</button>
+                <button type="button" class="pill-btn" data-metric="amount" onclick="setTnebChartMetric('amount', this)">Amount (&#8377;)</button>
+              </div>
+              <div class="pill-group" id="tneb-chart-type-pills">
+                <button type="button" class="pill-btn active" data-ctype="line" onclick="setTnebChartType('line', this)">Line</button>
+                <button type="button" class="pill-btn" data-ctype="bar" onclick="setTnebChartType('bar', this)">Bar</button>
+              </div>
+            </div>
+          </div>
+          <div id="tneb-chart-legend" style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.5rem;"></div>
+          <div id="tneb-chart-svg-wrap" style="overflow-x:auto;"></div>
+        </div>
         <div id="tneb-readings-container" class="table-container" style="overflow-x:auto;">Loading TNEB readings...</div>
       </div>
     </div>
@@ -9356,6 +9376,7 @@ function _hasRuleForLog(log) {
       });
       if (!rows.length) {
         el.innerHTML = '<p style="color:var(--text-muted);">No TNEB readings found.</p>';
+        if (typeof renderTnebPropertyChart === 'function') renderTnebPropertyChart('', [], [], () => '', () => '');
         return;
       }
 
@@ -9559,6 +9580,9 @@ function _hasRuleForLog(log) {
       }
       html += `</tr></table></div>`;
       el.innerHTML = html;
+      if (typeof renderTnebPropertyChart === 'function') {
+        renderTnebPropertyChart(prop, rows, allPeriods, fmtPeriod, periodKey);
+      }
     }
 
     async function loadTnebReadings() {
@@ -9583,6 +9607,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=10"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=11"></script>
 </body>
 </html>

@@ -1579,4 +1579,184 @@
     document.addEventListener('DOMContentLoaded', () => _selBodyObs.observe(document.body, { childList: true, subtree: true }));
   }
 
+  // ---------- 11. TNEB Property Usage / Amount Movement Chart ----------
+  const TNEB_CHART_PALETTE = [
+    '#1e3a8a', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#475569',
+  ];
+  const _tnebChartState = {
+    metric: 'units',
+    type: 'line',
+    hidden: new Set(),
+    lastArgs: null,
+  };
+
+  window.setTnebChartMetric = function (metric, btn) {
+    _tnebChartState.metric = metric === 'amount' ? 'amount' : 'units';
+    document.querySelectorAll('#tneb-chart-metric-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (_tnebChartState.lastArgs) renderTnebPropertyChart(..._tnebChartState.lastArgs);
+  };
+
+  window.setTnebChartType = function (ctype, btn) {
+    _tnebChartState.type = ctype === 'bar' ? 'bar' : 'line';
+    document.querySelectorAll('#tneb-chart-type-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (_tnebChartState.lastArgs) renderTnebPropertyChart(..._tnebChartState.lastArgs);
+  };
+
+  window.toggleTnebChartSeries = function (svc) {
+    if (_tnebChartState.hidden.has(svc)) _tnebChartState.hidden.delete(svc);
+    else _tnebChartState.hidden.add(svc);
+    if (_tnebChartState.lastArgs) renderTnebPropertyChart(..._tnebChartState.lastArgs);
+  };
+
+  window.renderTnebPropertyChart = function (propFilter, rows, allPeriods, fmtPeriod, periodKey) {
+    const card = document.getElementById('tneb-property-chart-card');
+    if (!card) return;
+    if (!propFilter || !rows || !rows.length || !allPeriods || !allPeriods.length) {
+      card.style.display = 'none';
+      _tnebChartState.lastArgs = null;
+      return;
+    }
+
+    _tnebChartState.lastArgs = [propFilter, rows, allPeriods, fmtPeriod, periodKey];
+    card.style.display = 'block';
+
+    const titleEl = document.getElementById('tneb-chart-title');
+    const subEl = document.getElementById('tneb-chart-subtitle');
+    const legendEl = document.getElementById('tneb-chart-legend');
+    const wrapEl = document.getElementById('tneb-chart-svg-wrap');
+    if (!wrapEl) return;
+
+    const periods = allPeriods.slice(-12);
+    const bySvc = {};
+    const labelMap = {};
+    for (const r of rows) {
+      const sn = r.service_no || 'Unknown';
+      if (!bySvc[sn]) bySvc[sn] = {};
+      if (r.meter_label && !labelMap[sn]) labelMap[sn] = r.meter_label;
+      bySvc[sn][periodKey(r)] = r;
+    }
+
+    const svcList = Object.keys(bySvc).sort();
+    const metric = _tnebChartState.metric;
+    const valOf = (rec) => {
+      if (!rec) return 0;
+      return metric === 'amount' ? Number(rec.amount_to_be_paid || 0) : Number(rec.units_consumed || 0);
+    };
+    const fmtVal = (v) => metric === 'amount' ? ('₹' + Math.round(v).toLocaleString('en-IN')) : (`${Number(v.toFixed(1))}u`);
+
+    if (titleEl) titleEl.textContent = `${propFilter} — ${metric === 'amount' ? 'Bill Amount' : 'Units Consumed'} Trend`;
+    if (subEl) subEl.textContent = `${svcList.length} consumer no${svcList.length === 1 ? '' : 's'} · ${periods.length} period${periods.length === 1 ? '' : 's'}`;
+
+    const colorOf = (sn, idx) => TNEB_CHART_PALETTE[idx % TNEB_CHART_PALETTE.length];
+    if (legendEl) {
+      legendEl.innerHTML = svcList.map((sn, i) => {
+        const c = colorOf(sn, i);
+        const hidden = _tnebChartState.hidden.has(sn);
+        const lbl = labelMap[sn] ? ` (${labelMap[sn]})` : '';
+        return `<button type="button" onclick="toggleTnebChartSeries('${esc(sn)}')" title="Click to show/hide" style="display:inline-flex;align-items:center;gap:0.32rem;padding:0.16rem 0.5rem;border-radius:999px;border:1px solid var(--border-color);background:var(--card-bg);font-size:0.72rem;cursor:pointer;opacity:${hidden ? '0.4' : '1'};text-decoration:${hidden ? 'line-through' : 'none'};color:var(--text-main);">
+          <span style="width:9px;height:9px;border-radius:50%;background:${c};display:inline-block;"></span>
+          <span>${esc(sn + lbl)}</span>
+        </button>`;
+      }).join('');
+    }
+
+    const visibleSvcs = svcList.filter((sn) => !_tnebChartState.hidden.has(sn));
+    if (!visibleSvcs.length) {
+      wrapEl.innerHTML = '<div style="font-size:0.8rem;color:var(--text-muted);padding:1rem;text-align:center;">All consumer numbers hidden — click a legend chip above to show.</div>';
+      return;
+    }
+
+    // Compute Y range
+    let maxVal = 0;
+    for (const sn of visibleSvcs) {
+      for (const pk of periods) {
+        const v = valOf(bySvc[sn][pk]);
+        if (v > maxVal) maxVal = v;
+      }
+    }
+    maxVal = Math.max(maxVal, 10);
+
+    const W = Math.max(660, periods.length * 76);
+    const H = 240;
+    const padL = 56, padR = 20, padT = 16, padB = 42;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const yOf = (v) => padT + plotH - (v / maxVal) * plotH;
+
+    // Gridlines (4 steps)
+    let gridSvg = '';
+    for (let g = 0; g <= 4; g++) {
+      const gv = (maxVal * g) / 4;
+      const gy = yOf(gv);
+      gridSvg += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="var(--border-color)" stroke-dasharray="${g === 0 ? '' : '3,3'}" stroke-width="1"/>`;
+      gridSvg += `<text x="${padL - 6}" y="${(gy + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text-muted)">${esc(metric === 'amount' ? '₹' + Math.round(gv).toLocaleString('en-IN') : Math.round(gv))}</text>`;
+    }
+
+    let dataSvg = '';
+    let xLabelsSvg = '';
+
+    if (_tnebChartState.type === 'bar') {
+      const slotW = plotW / periods.length;
+      const groupW = Math.min(slotW * 0.82, Math.max(24, visibleSvcs.length * 16));
+      const barW = Math.max(4, groupW / visibleSvcs.length - 2);
+      periods.forEach((pk, pi) => {
+        const cx = padL + slotW * pi + slotW / 2;
+        const startX = cx - groupW / 2;
+        visibleSvcs.forEach((sn, si) => {
+          const origIdx = svcList.indexOf(sn);
+          const color = colorOf(sn, origIdx);
+          const rec = bySvc[sn][pk];
+          const v = valOf(rec);
+          const bh = Math.max(0, (v / maxVal) * plotH);
+          const bx = startX + si * (barW + 2);
+          const by = padT + plotH - bh;
+          const units = rec ? Number(rec.units_consumed || 0) : 0;
+          const amt = rec ? Number(rec.amount_to_be_paid || 0) : 0;
+          const avg = units > 0 ? (amt / units).toFixed(2) : '0.00';
+          const tip = `${sn}${labelMap[sn] ? ' (' + labelMap[sn] + ')' : ''} · ${fmtPeriod(pk)} | ${units}u | ₹${amt.toLocaleString('en-IN')} | ₹${avg}/u`;
+          dataSvg += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${color}" opacity="0.9"><title>${esc(tip)}</title></rect>`;
+        });
+        xLabelsSvg += `<text x="${cx.toFixed(1)}" y="${H - 18}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(fmtPeriod(pk))}</text>`;
+      });
+    } else {
+      const xOf = (pi) => periods.length > 1 ? padL + (pi / (periods.length - 1)) * plotW : padL + plotW / 2;
+      periods.forEach((pk, pi) => {
+        xLabelsSvg += `<text x="${xOf(pi).toFixed(1)}" y="${H - 18}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(fmtPeriod(pk))}</text>`;
+      });
+      visibleSvcs.forEach((sn) => {
+        const origIdx = svcList.indexOf(sn);
+        const color = colorOf(sn, origIdx);
+        const pts = [];
+        let dots = '';
+        periods.forEach((pk, pi) => {
+          const rec = bySvc[sn][pk];
+          if (!rec) return;
+          const v = valOf(rec);
+          const cx = xOf(pi);
+          const cy = yOf(v);
+          pts.push(`${cx.toFixed(1)},${cy.toFixed(1)}`);
+          const units = Number(rec.units_consumed || 0);
+          const amt = Number(rec.amount_to_be_paid || 0);
+          const avg = units > 0 ? (amt / units).toFixed(2) : '0.00';
+          const tip = `${sn}${labelMap[sn] ? ' (' + labelMap[sn] + ')' : ''} · ${fmtPeriod(pk)} | ${units}u | ₹${amt.toLocaleString('en-IN')} | ₹${avg}/u`;
+          dots += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="3.8" fill="${color}" stroke="var(--card-bg)" stroke-width="1.3"><title>${esc(tip)}</title></circle>`;
+        });
+        if (pts.length > 1) {
+          dataSvg += `<polyline fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(' ')}"/>`;
+        }
+        dataSvg += dots;
+      });
+    }
+
+    // Small latest-period summary footnote
+    const lastPk = periods[periods.length - 1];
+    const lastTotal = visibleSvcs.reduce((acc, sn) => acc + valOf(bySvc[sn][lastPk]), 0);
+    const foot = `<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);margin-top:0.25rem;flex-wrap:wrap;gap:0.4rem;">
+      <span>Hover any point/bar for Units, Amount &amp; &#8377;/unit</span>
+      <span>Latest (${esc(fmtPeriod(lastPk))}) visible total: <strong style="color:var(--text-main);">${esc(fmtVal(lastTotal))}</strong></span>
+    </div>`;
+
+    wrapEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:270px;height:auto;display:block;">${gridSvg}${dataSvg}${xLabelsSvg}</svg>${foot}`;
+  };
+
 })();
