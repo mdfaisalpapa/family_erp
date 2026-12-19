@@ -1375,6 +1375,202 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     renderSavedTxViews();
+    enhanceAllSearchableSelects();
   });
+
+  // ---------- 10. Reusable Searchable Select Enhancer ----------
+  const SEARCHABLE_SELECT_SELECTOR = [
+    '#stmt-counter-account',
+    '#rec-from-account',
+    '#rec-to-account',
+    '#tpl-from-account',
+    '#tpl-to-account',
+    '#bud-account',
+    '#sg-account',
+    '#pref-default-from',
+    '#na-parent',
+    '#lease-property',
+    '#tbill-lease',
+    '#us-rule',
+    '#tneb-property-select',
+    'select[id^="la-target-"]',
+    'select[id^="la-counter-"]',
+  ].join(', ');
+
+  window.enhanceSelectToSearchable = function (sel) {
+    if (!sel || sel.tagName !== 'SELECT' || sel.dataset.searchableEnhanced === '1') return;
+    sel.dataset.searchableEnhanced = '1';
+
+    const wrap = document.createElement('div');
+    const isInline = sel.id === 'tneb-property-select';
+    wrap.className = 'stmt-acct-combo searchable-select-wrap' + (isInline ? ' is-inline' : '');
+
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.className = (sel.className || 'form-control') + ' searchable-select-input';
+    input.placeholder = 'Search...';
+    if (sel.style.cssText) {
+      input.style.cssText = sel.style.cssText.replace(/display\s*:\s*none\s*;?/gi, '');
+    }
+    input.style.width = isInline ? '185px' : '100%';
+
+    // Transfer required validation to visible input so hidden select never blocks submit
+    if (sel.required) {
+      sel.required = false;
+      input.required = true;
+    }
+
+    const chev = document.createElement('span');
+    chev.className = 'searchable-select-chevron';
+    chev.innerHTML = '&#9662;';
+
+    const menu = document.createElement('div');
+    menu.className = 'stmt-acct-combo-menu';
+
+    const nativeValDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    const getNativeVal = () => nativeValDesc.get.call(sel);
+    const setNativeVal = (v) => nativeValDesc.set.call(sel, v);
+
+    function syncLabelFromSelect() {
+      const idx = sel.selectedIndex;
+      const opt = idx >= 0 ? sel.options[idx] : null;
+      input.value = opt ? (opt.text || opt.value || '') : '';
+      if (input.required) {
+        input.setCustomValidity(getNativeVal() ? '' : 'Please select a valid option.');
+      }
+    }
+
+    function renderMenu(query) {
+      const q = String(query || '').trim().toLowerCase();
+      const opts = Array.from(sel.options || []).map((o) => ({
+        value: o.value,
+        label: o.text || o.value,
+        disabled: o.disabled,
+      })).filter((o) => !o.disabled);
+      const matches = q
+        ? opts.filter((o) => o.label.toLowerCase().includes(q) || o.value.toLowerCase().includes(q))
+        : opts;
+      if (!matches.length) {
+        menu.innerHTML = '<div class="stmt-acct-combo-item" style="color:var(--text-muted);font-style:italic;pointer-events:none;">No matches</div>';
+        return;
+      }
+      const curVal = getNativeVal();
+      menu.innerHTML = matches.slice(0, 80).map((o, i) => {
+        const cls = 'stmt-acct-combo-item' + ((i === 0 && q) || (!q && o.value === curVal) ? ' is-active' : '');
+        return `<div class="${cls}" data-val="${esc(o.value)}">${esc(o.label)}</div>`;
+      }).join('');
+      menu.querySelectorAll('.stmt-acct-combo-item[data-val]').forEach((item) => {
+        item.addEventListener('mousedown', (ev) => {
+          ev.preventDefault();
+          pickValue(item.dataset.val);
+        });
+      });
+    }
+
+    function pickValue(val) {
+      setNativeVal(val);
+      menu.style.display = 'none';
+      syncLabelFromSelect();
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+
+    // Patch instance .value setter so programmatic updates sync the visible input
+    try {
+      Object.defineProperty(sel, 'value', {
+        configurable: true,
+        get() { return getNativeVal(); },
+        set(v) {
+          setNativeVal(v);
+          syncLabelFromSelect();
+        },
+      });
+    } catch (_) {}
+
+    input.addEventListener('focus', () => {
+      document.querySelectorAll('.stmt-acct-combo-menu').forEach((m) => { if (m !== menu) m.style.display = 'none'; });
+      input.select();
+      renderMenu('');
+      menu.style.display = 'block';
+    });
+
+    input.addEventListener('input', () => {
+      renderMenu(input.value);
+      menu.style.display = 'block';
+    });
+
+    input.addEventListener('keydown', (ev) => {
+      const items = Array.from(menu.querySelectorAll('.stmt-acct-combo-item[data-val]'));
+      if (ev.key === 'Escape') {
+        if (menu.style.display === 'block') {
+          ev.stopPropagation();
+          menu.style.display = 'none';
+          syncLabelFromSelect();
+        }
+        return;
+      }
+      if (!items.length || menu.style.display !== 'block') return;
+      let activeIdx = items.findIndex((x) => x.classList.contains('is-active'));
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        activeIdx = (activeIdx + 1) % items.length;
+        items.forEach((x, i) => x.classList.toggle('is-active', i === activeIdx));
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        activeIdx = (activeIdx - 1 + items.length) % items.length;
+        items.forEach((x, i) => x.classList.toggle('is-active', i === activeIdx));
+        items[activeIdx].scrollIntoView({ block: 'nearest' });
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        const target = items[activeIdx >= 0 ? activeIdx : 0];
+        if (target) pickValue(target.dataset.val);
+      }
+    });
+
+    input.addEventListener('blur', () => {
+      setTimeout(() => {
+        menu.style.display = 'none';
+        syncLabelFromSelect();
+      }, 120);
+    });
+
+    sel.addEventListener('change', syncLabelFromSelect);
+
+    const obs = new MutationObserver(() => {
+      if (document.activeElement !== input) syncLabelFromSelect();
+    });
+    obs.observe(sel, { childList: true, subtree: true });
+
+    // Wrap select in place and hide native element
+    sel.parentNode.insertBefore(wrap, sel);
+    sel.style.display = 'none';
+    wrap.appendChild(sel);
+    wrap.appendChild(input);
+    wrap.appendChild(chev);
+    wrap.appendChild(menu);
+
+    syncLabelFromSelect();
+  };
+
+  window.enhanceAllSearchableSelects = function (root) {
+    (root || document).querySelectorAll(SEARCHABLE_SELECT_SELECTOR).forEach(enhanceSelectToSearchable);
+  };
+
+  // Auto-enhance dynamically inserted modals (e.g., na-parent, us-rule, la-target-*, la-counter-*)
+  const _selBodyObs = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches && node.matches(SEARCHABLE_SELECT_SELECTOR)) enhanceSelectToSearchable(node);
+        if (node.querySelectorAll) node.querySelectorAll(SEARCHABLE_SELECT_SELECTOR).forEach(enhanceSelectToSearchable);
+      }
+    }
+  });
+  if (document.body) {
+    _selBodyObs.observe(document.body, { childList: true, subtree: true });
+  } else {
+    document.addEventListener('DOMContentLoaded', () => _selBodyObs.observe(document.body, { childList: true, subtree: true }));
+  }
 
 })();

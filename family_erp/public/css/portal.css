@@ -2052,10 +2052,17 @@ html, body {
 .stmt-rows-mobile-cards { display: none; flex-direction: column; gap: 0.5rem; }
 .stmt-acct-combo { position: relative; width: 100%; }
 .stmt-acct-combo-menu {
-  position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 40;
-  max-height: 190px; overflow-y: auto; background: var(--bg-card, #fff);
+  position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 60;
+  max-height: 210px; overflow-y: auto; background: var(--bg-card, #fff);
   border: 1px solid var(--border-color); border-radius: 6px;
   box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14); display: none;
+}
+.searchable-select-wrap { position: relative; width: 100%; min-width: 150px; }
+.searchable-select-wrap.is-inline { display: inline-block; width: auto; min-width: 165px; }
+.searchable-select-input { width: 100%; box-sizing: border-box; padding-right: 1.5rem !important; }
+.searchable-select-chevron {
+  position: absolute; right: 0.45rem; top: 50%; transform: translateY(-50%);
+  pointer-events: none; font-size: 0.68rem; color: var(--text-muted);
 }
 .stmt-acct-combo-item {
   padding: 0.28rem 0.5rem; font-size: 0.73rem; cursor: pointer;
