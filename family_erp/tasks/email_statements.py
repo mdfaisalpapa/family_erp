@@ -459,6 +459,14 @@ def retry_error_rows(log_name):
             row.stage_status = "Pending"
             row.notes = ""
             dup = _staged_duplicate_reason(row.row_hash, exclude_log=log_name)
+            if not dup and row.reference_no:
+                dup = _ref_duplicate_reason(
+                    getattr(row, "target_account", None) or log_doc.target_account,
+                    row.reference_no,
+                    getattr(row, "orig_tx_type", None) or row.tx_type,
+                    row.amount,
+                    exclude_log=log_name,
+                )
             if dup:
                 row.stage_status = "Duplicate"
                 row.notes = dup
@@ -656,6 +664,65 @@ def _staged_duplicate_reason(row_hash, exclude_log=None):
     return ""
 
 
+def _ref_duplicate_reason(account, ref_no, tx_type, amount, exclude_log=None, occurrence=1):
+    """Check if another staged row or submitted Journal Entry already matches (account, ref_no, direction, amount)."""
+    clean_ref = (ref_no or "").strip()
+    amt = round(flt(amount or 0), 2)
+    if not clean_ref or not account or amt <= 0:
+        return ""
+
+    # 1. Check other Email Statement Logs' staged rows
+    params = [clean_ref, account, amt]
+    excl_sql = ""
+    if exclude_log:
+        excl_sql = "AND parent != %s"
+        params.append(exclude_log)
+    dir_sql = ""
+    if tx_type in ("Expense", "Income"):
+        dir_sql = "AND COALESCE(NULLIF(orig_tx_type, ''), tx_type) = %s"
+        params.append(tx_type)
+    staged_count = frappe.db.sql(
+        f"""SELECT COUNT(*) FROM `tabStatement Staged Row`
+            WHERE reference_no = %s
+              AND target_account = %s
+              AND stage_status IN ('Pending', 'Imported')
+              AND ABS(amount - %s) < 0.01
+              {excl_sql}
+              {dir_sql}""",
+        tuple(params),
+    )[0][0]
+    if staged_count >= (occurrence or 1):
+        return f"Duplicate reference ({clean_ref})"
+
+    # 2. Check submitted Journal Entries by cheque_no + account + direction + amount
+    if tx_type == "Transfer":
+        je_count = frappe.db.sql(
+            """SELECT COUNT(DISTINCT je.name)
+               FROM `tabJournal Entry` je
+               INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+               WHERE je.docstatus = 1
+                 AND je.cheque_no = %s
+                 AND jea.account = %s
+                 AND (ABS(jea.debit_in_account_currency - %s) < 0.01 OR ABS(jea.credit_in_account_currency - %s) < 0.01)""",
+            (clean_ref, account, amt, amt),
+        )[0][0]
+    else:
+        side_col = "debit_in_account_currency" if tx_type == "Income" else "credit_in_account_currency"
+        je_count = frappe.db.sql(
+            f"""SELECT COUNT(DISTINCT je.name)
+                FROM `tabJournal Entry` je
+                INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+                WHERE je.docstatus = 1
+                  AND je.cheque_no = %s
+                  AND jea.account = %s
+                  AND ABS(jea.{side_col} - %s) < 0.01""",
+            (clean_ref, account, amt),
+        )[0][0]
+    if je_count >= (occurrence or 1):
+        return f"Already in ledger (Ref: {clean_ref})"
+    return ""
+
+
 def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     staged_dup = _staged_duplicate_reason(row_hash, exclude_log=exclude_log)
     if staged_dup:
@@ -663,6 +730,16 @@ def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     tx_dt = item.get("tx_date")
     tx_tp = item.get("tx_type")
     amt = round(flt(item.get("amount") or 0), 2)
+    ref_dup = _ref_duplicate_reason(
+        account,
+        item.get("reference_no"),
+        tx_tp,
+        amt,
+        exclude_log=exclude_log,
+        occurrence=occurrence,
+    )
+    if ref_dup:
+        return ref_dup
     if account and tx_dt and amt > 0:
         if tx_tp == "Transfer":
             gl_count = frappe.db.sql(
@@ -1669,6 +1746,18 @@ def _resolve_family_mapping_for_account(company, account):
     return None
 
 
+def _set_je_reference(je_name, ref_no, post_date):
+    clean_ref = (ref_no or "").strip()[:140]
+    if not je_name or not clean_ref:
+        return
+    frappe.db.set_value(
+        "Journal Entry",
+        je_name,
+        {"cheque_no": clean_ref, "cheque_date": post_date},
+        update_modified=False,
+    )
+
+
 def _create_ledger_entry_for_row(log_doc, row):
     company = log_doc.company
     target_account = getattr(row, "target_account", None) or log_doc.target_account
@@ -1682,9 +1771,10 @@ def _create_ledger_entry_for_row(log_doc, row):
     tx_type = row.tx_type or "Expense"
     orig_tx_type = getattr(row, "orig_tx_type", None) or ""
     is_inflow_transfer = (tx_type == "Transfer" and orig_tx_type == "Income")
+    ref_no = (row.reference_no or "").strip()
     desc = (row.narration or "").strip()
-    if row.reference_no:
-        desc = f"{desc} [Ref: {row.reference_no.strip()}]" if desc else f"Ref: {row.reference_no.strip()}"
+    if ref_no:
+        desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
 
     counter_acc = row.suggested_account
     tags = []
@@ -1740,8 +1830,11 @@ def _create_ledger_entry_for_row(log_doc, row):
         ft.flags.ignore_permissions = True
         ft.insert()
         ft.submit()
-        if getattr(ft, "primary_journal_entry", None) and tags:
-            DocTags("Journal Entry").add(ft.primary_journal_entry, *tags)
+        if getattr(ft, "primary_journal_entry", None):
+            if ref_no:
+                _set_je_reference(ft.primary_journal_entry, ref_no, post_date)
+            if tags:
+                DocTags("Journal Entry").add(ft.primary_journal_entry, *tags)
         return "Family Transaction", ft.name
 
     if not counter_acc:
@@ -1768,6 +1861,9 @@ def _create_ledger_entry_for_row(log_doc, row):
             je.company = company
             je.posting_date = post_date
             je.user_remark = desc
+            if ref_no:
+                je.cheque_no = ref_no[:140]
+                je.cheque_date = post_date
             if tx_type == "Income" or is_inflow_transfer:
                 je.append("accounts", {"account": target_account, "debit_in_account_currency": amt})
                 for s in clean_splits:
@@ -1792,12 +1888,26 @@ def _create_ledger_entry_for_row(log_doc, row):
         qe.paid_from = target_account
         qe.expense_account = counter_acc
         qe.amount = amt
-        qe.description = (desc or counter_acc)[:140]
+        qe_desc = desc or counter_acc
+        if ref_no:
+            ref_suffix = f" [Ref: {ref_no}]"
+            if ref_suffix not in qe_desc:
+                qe_desc = f"{qe_desc}{ref_suffix}"
+            if len(qe_desc) > 140:
+                base_max = max(0, 140 - len(ref_suffix))
+                base_text = qe_desc.replace(ref_suffix, "").rstrip()[:base_max]
+                qe_desc = f"{base_text}{ref_suffix}"[:140]
+        else:
+            qe_desc = qe_desc[:140]
+        qe.description = qe_desc
         qe.flags.ignore_permissions = True
         qe.insert()
         qe.submit()
-        if getattr(qe, "journal_entry", None) and tags:
-            DocTags("Journal Entry").add(qe.journal_entry, *tags)
+        if getattr(qe, "journal_entry", None):
+            if ref_no:
+                _set_je_reference(qe.journal_entry, ref_no, post_date)
+            if tags:
+                DocTags("Journal Entry").add(qe.journal_entry, *tags)
         return "Quick Expense", qe.name
 
     je = frappe.new_doc("Journal Entry")
@@ -1805,6 +1915,9 @@ def _create_ledger_entry_for_row(log_doc, row):
     je.company = company
     je.posting_date = post_date
     je.user_remark = desc or f"{tx_type}: {target_account} -> {counter_acc}"
+    if ref_no:
+        je.cheque_no = ref_no[:140]
+        je.cheque_date = post_date
 
     if tx_type == "Expense":
         dr_acc, cr_acc = counter_acc, target_account
