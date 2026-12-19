@@ -3387,18 +3387,26 @@
   <div id="portal-toast" class="portal-toast"></div>
 
 
-  <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs) -->
+  <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs + More Sheet) -->
   <nav class="mobile-bottom-nav">
     <button type="button" class="mobile-nav-btn active" data-tab="dashboard" onclick="showTab('dashboard')">Home</button>
     <button type="button" class="mobile-nav-btn" data-tab="accounts" onclick="showTab('accounts')">Accounts</button>
     {% if can_write %}
     <button type="button" class="mobile-fab" onclick="openTxModal()" title="New Transaction">+</button>
     {% endif %}
-    <button type="button" class="mobile-nav-btn" data-tab="budget" onclick="showTab('budget')">Budget</button>
     <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
-    <button type="button" class="mobile-nav-btn" data-tab="fund-flow" onclick="showTab('fund-flow')">Flow</button>
-    <button type="button" class="mobile-nav-btn" data-tab="properties" onclick="showTab('properties')">Props</button>
+    <button type="button" class="mobile-nav-btn" id="mobile-more-btn" data-tab="more" onclick="toggleMobileMoreMenu()">More</button>
   </nav>
+  <div id="mobile-more-backdrop" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.35);z-index:940;" onclick="closeMobileMoreMenu()"></div>
+  <div id="mobile-more-sheet" style="display:none;position:fixed;left:0.65rem;right:0.65rem;bottom:4.7rem;background:var(--bg-card,#fff);border:1px solid var(--border-color);border-radius:14px;padding:0.65rem;box-shadow:0 12px 30px rgba(0,0,0,0.18);z-index:950;">
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.45rem;">
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="budget" onclick="mobileSelectMoreTab('budget')">Budget</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="fund-flow" onclick="mobileSelectMoreTab('fund-flow')">Fund Flow</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="properties" onclick="mobileSelectMoreTab('properties')">Properties ({{ properties_count }})</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="tneb" onclick="mobileSelectMoreTab('tneb')">TNEB</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="automation" onclick="mobileSelectMoreTab('automation')" style="grid-column:1 / -1;">Automation &amp; Statements</button>
+    </div>
+  </div>
 
   {% if can_write %}
   <!-- New Transaction Modal -->
@@ -5789,6 +5797,27 @@ function _hasRuleForLog(log) {
       } catch (_) {}
     }
 
+    function toggleMobileMoreMenu() {
+      const sheet = document.getElementById('mobile-more-sheet');
+      const backdrop = document.getElementById('mobile-more-backdrop');
+      if (!sheet || !backdrop) return;
+      const open = sheet.style.display !== 'block';
+      sheet.style.display = open ? 'block' : 'none';
+      backdrop.style.display = open ? 'block' : 'none';
+    }
+
+    function closeMobileMoreMenu() {
+      const sheet = document.getElementById('mobile-more-sheet');
+      const backdrop = document.getElementById('mobile-more-backdrop');
+      if (sheet) sheet.style.display = 'none';
+      if (backdrop) backdrop.style.display = 'none';
+    }
+
+    function mobileSelectMoreTab(tabId) {
+      closeMobileMoreMenu();
+      showTab(tabId);
+    }
+
     function showTab(tabId, btn) {
       if (tabId === 'tneb' && typeof loadTnebReadings === 'function') loadTnebReadings();
       if (tabId !== 'automation' && AUTOMATION_SUBTABS.has(tabId)) {
@@ -5818,7 +5847,17 @@ function _hasRuleForLog(log) {
       const targetBtn = (btn && btn.classList.contains('tab-btn')) ? btn : document.querySelector('.tab-btn[data-tab="' + primaryId + '"]');
       if (targetBtn) targetBtn.classList.add('active');
       const mobBtn = document.querySelector('.mobile-nav-btn[data-tab="' + primaryId + '"]');
-      if (mobBtn) mobBtn.classList.add('active');
+      if (mobBtn) {
+        mobBtn.classList.add('active');
+      } else if (['budget', 'fund-flow', 'properties', 'tneb', 'automation'].includes(primaryId)) {
+        const moreBtn = document.getElementById('mobile-more-btn');
+        if (moreBtn) moreBtn.classList.add('active');
+      }
+      document.querySelectorAll('.mobile-more-item').forEach(el => {
+        el.classList.toggle('btn-primary', el.dataset.tab === primaryId);
+        el.classList.toggle('btn-outline', el.dataset.tab !== primaryId);
+      });
+      if (typeof closeMobileMoreMenu === 'function') closeMobileMoreMenu();
       const panel = document.getElementById('tab-' + primaryId);
       if (panel) panel.classList.add('active');
 
