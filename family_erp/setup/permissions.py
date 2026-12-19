@@ -7,6 +7,13 @@ from frappe import _
 
 FAMILY_VIEWER_ROLE = "Family Viewer"
 FAMILY_PORTAL_USER_ROLE = "Family Portal User"
+PROPERTY_MANAGER_ROLE = "Property Manager"
+PROPERTY_SCOPED_DOCTYPES = (
+	"Property",
+	"Lease Agreement",
+	"Tenant Monthly Bill",
+	"TNEB Meter Reading",
+)
 RESTRICTED_DOCTYPES = [
 	"Company",
 	"Account",
@@ -17,7 +24,17 @@ RESTRICTED_DOCTYPES = [
 	"Property",
 	"Lease Agreement",
 	"Tenant Monthly Bill",
+	"TNEB Meter Reading",
 ]
+
+
+def has_cross_company_property_access(user=None):
+	"""Returns True if user may access Property, Lease, Billing, and TNEB records across companies."""
+	target_user = user or frappe.session.user
+	if not target_user or target_user == "Guest":
+		return False
+	roles = set(frappe.get_roles(target_user))
+	return PROPERTY_MANAGER_ROLE in roles or "System Manager" in roles
 
 
 def _configure_read_role(role_name, allow_desk=False):
@@ -88,6 +105,136 @@ def setup_family_viewer_role(allow_desk=False):
 def setup_family_portal_user_role(allow_desk=False):
 	"""Creates or updates Role 'Family Portal User' (portal read + API write, desk_access=0)."""
 	_configure_read_role(FAMILY_PORTAL_USER_ROLE, allow_desk=allow_desk)
+
+
+def setup_property_manager_role(allow_desk=True):
+	"""Creates or updates Role 'Property Manager' for cross-company Property/Rental/TNEB management."""
+	if not frappe.db.exists("Role", PROPERTY_MANAGER_ROLE):
+		role = frappe.new_doc("Role")
+		role.role_name = PROPERTY_MANAGER_ROLE
+		role.desk_access = 1 if allow_desk else 0
+		role.insert(ignore_permissions=True)
+		print(f"Created Role: {PROPERTY_MANAGER_ROLE}")
+	else:
+		role = frappe.get_doc("Role", PROPERTY_MANAGER_ROLE)
+		role.desk_access = 1 if allow_desk else 0
+		role.flags.ignore_permissions = True
+		role.save()
+
+	for dt in PROPERTY_SCOPED_DOCTYPES:
+		if not frappe.db.exists("DocType", dt):
+			continue
+		is_submittable = bool(frappe.get_meta(dt).is_submittable)
+		props = {
+			"read": 1,
+			"write": 1,
+			"create": 1,
+			"delete": 0,
+			"report": 1,
+			"print": 1,
+			"export": 1,
+			"email": 1,
+			"submit": 1 if is_submittable else 0,
+			"cancel": 1 if is_submittable else 0,
+			"amend": 1 if is_submittable else 0,
+		}
+		existing_perm = frappe.db.get_value(
+			"Custom DocPerm",
+			{"parent": dt, "role": PROPERTY_MANAGER_ROLE, "permlevel": 0},
+			"name",
+		)
+		has_any_custom_perm = bool(
+			frappe.db.exists("Custom DocPerm", {"parent": dt})
+		)
+		existing_std_perm = frappe.db.get_value(
+			"DocPerm",
+			{"parent": dt, "role": PROPERTY_MANAGER_ROLE, "permlevel": 0},
+			"name",
+		)
+		# Avoid shadowing DocType JSON perms with Custom DocPerm unless this DocType already uses them.
+		if not has_any_custom_perm:
+			if existing_std_perm:
+				continue
+			frappe.permissions.add_permission(dt, PROPERTY_MANAGER_ROLE, 0)
+		elif not existing_perm:
+			frappe.permissions.add_permission(dt, PROPERTY_MANAGER_ROLE, 0)
+		for ptype, val in props.items():
+			frappe.permissions.update_permission_property(
+				dt, PROPERTY_MANAGER_ROLE, 0, ptype, val, validate=False
+			)
+
+	frappe.db.commit()
+	print(
+		f"Configured permissions for '{PROPERTY_MANAGER_ROLE}' on {', '.join(PROPERTY_SCOPED_DOCTYPES)}"
+	)
+
+
+def grant_cross_company_property_access(user_email, companies=None, role=PROPERTY_MANAGER_ROLE):
+	"""
+	Grants a user cross-company access ONLY to Property/Rental/TNEB doctypes via:
+	1. Assigning the Property Manager role (preserving all existing roles).
+	2. Adding scoped User Permission rows (allow='Company', applicable_for=<doctype>)
+	   for each company where the user does not already hold a global Company permission.
+	Accounting doctypes (Journal Entry, GL Entry, Account, etc.) remain locked to the
+	user's global Company User Permission.
+	"""
+	if not frappe.db.exists("User", user_email):
+		frappe.throw(_("User {0} does not exist").format(user_email))
+
+	if role == PROPERTY_MANAGER_ROLE:
+		setup_property_manager_role(allow_desk=True)
+
+	user = frappe.get_doc("User", user_email)
+	existing_roles = {r.role for r in user.roles}
+	if role not in existing_roles:
+		user.append("roles", {"role": role})
+		user.flags.ignore_permissions = True
+		user.save()
+
+	target_companies = companies or frappe.get_all("Company", pluck="name", order_by="name asc")
+	global_companies = set(
+		frappe.get_all(
+			"User Permission",
+			filters={"user": user_email, "allow": "Company", "apply_to_all_doctypes": 1},
+			pluck="for_value",
+		)
+	)
+
+	created = 0
+	for company in target_companies:
+		if company in global_companies:
+			continue
+		if not frappe.db.exists("Company", company):
+			continue
+		for dt in PROPERTY_SCOPED_DOCTYPES:
+			exists = frappe.db.exists(
+				"User Permission",
+				{
+					"user": user_email,
+					"allow": "Company",
+					"for_value": company,
+					"applicable_for": dt,
+				},
+			)
+			if exists:
+				continue
+			up = frappe.new_doc("User Permission")
+			up.user = user_email
+			up.allow = "Company"
+			up.for_value = company
+			up.apply_to_all_doctypes = 0
+			up.applicable_for = dt
+			up.flags.ignore_permissions = True
+			up.insert()
+			created += 1
+
+	frappe.clear_cache(user=user_email)
+	frappe.db.commit()
+	print(
+		f"Granted '{role}' and {created} scoped User Permission(s) to {user_email} "
+		f"across {len(target_companies)} company/companies."
+	)
+	return {"user": user_email, "role": role, "created_permissions": created}
 
 
 def provision_family_user(email, first_name, company, password=None, allow_desk=False, role=None):

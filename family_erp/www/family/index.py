@@ -135,13 +135,17 @@ def get_context(context):
 	_populate_balance_sheet(context, company, as_on_date)
 	_populate_income_expenditure(context, company, from_date, to_date, explicit_to=bool(explicit_to))
 
-	# Fetch Properties for this company
-	properties = frappe.get_all(
+	# Fetch Properties allowed for this user (all companies for Property Manager / System Manager)
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
+	properties = frappe.get_list(
 		"Property",
-		filters={"owner_company": company},
+		filters=prop_filters,
 		fields=[
 			"name",
 			"property_name",
+			"owner_company",
 			"property_type",
 			"property_tax_assessment_no",
 			"water_tax_assessment_no",
@@ -151,6 +155,7 @@ def get_context(context):
 			"cost_center",
 		],
 		order_by="property_name asc",
+		limit_page_length=0,
 	)
 
 	total_active_meters = 0

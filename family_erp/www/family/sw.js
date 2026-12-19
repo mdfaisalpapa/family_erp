@@ -1,13 +1,14 @@
-const CACHE_NAME = 'family-portal-shell-v1';
-const SHELL_URLS = [
-  '/family',
+const CACHE_NAME = 'family-portal-static-v2';
+// Only cache public, non-sensitive static assets. Never cache SSR /family HTML or /api/ data.
+const STATIC_URLS = [
   '/family/manifest.json',
   '/family/icon.svg'
 ];
+const STATIC_PATH_SET = new Set(STATIC_URLS);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_URLS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_URLS)).catch(() => {})
   );
   self.skipWaiting();
 });
@@ -21,24 +22,30 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'CLEAR_CACHE') {
+    event.waitUntil(caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k)))));
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
-  if (!url.pathname.startsWith('/family')) return;
+  if (!STATIC_PATH_SET.has(url.pathname)) return;
 
   event.respondWith(
-    fetch(req)
-      .then((res) => {
+    caches.match(req).then((cached) => {
+      if (cached) return cached;
+      return fetch(req).then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
         }
         return res;
-      })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match('/family')))
+      });
+    })
   );
 });
