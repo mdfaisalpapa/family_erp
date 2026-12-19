@@ -57,3 +57,4 @@ jspm_packages/
 data/
 .bridge/
 .commit_msg.tmp
+progress.md
