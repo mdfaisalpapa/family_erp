@@ -23,10 +23,17 @@ def resolve_portal_company():
 
 	user_allowed_companies = frappe.get_all(
 		"User Permission",
-		filters={"user": user, "allow": "Company"},
+		filters={"user": user, "allow": "Company", "apply_to_all_doctypes": 1},
 		pluck="for_value",
 		order_by="is_default DESC, creation ASC",
 	)
+	if not user_allowed_companies:
+		user_allowed_companies = frappe.get_all(
+			"User Permission",
+			filters={"user": user, "allow": "Company"},
+			pluck="for_value",
+			order_by="is_default DESC, creation ASC",
+		)
 
 	if is_system_manager and not user_allowed_companies:
 		company = frappe.form_dict.get("company")

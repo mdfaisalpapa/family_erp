@@ -29,7 +29,7 @@ def get_home_page(user):
 
 	has_company_perm = frappe.db.get_value(
 		"User Permission",
-		{"user": user, "allow": "Company"},
+		{"user": user, "allow": "Company", "apply_to_all_doctypes": 1},
 		"name",
 	)
 	if has_company_perm:
@@ -50,12 +50,20 @@ def get_context(context):
 	settings = frappe.get_single("Family Accounting Settings")
 	all_mapped_companies = [m.family_company for m in settings.company_mappings if m.family_company]
 
-	# Check User Permissions for Company
+	# Check global User Permissions for Company (ignore scoped applicable_for rows used by Property Manager)
 	user_allowed_companies = frappe.get_all(
 		"User Permission",
-		filters={"user": user, "allow": "Company"},
+		filters={"user": user, "allow": "Company", "apply_to_all_doctypes": 1},
 		pluck="for_value",
+		order_by="is_default DESC, creation ASC",
 	)
+	if not user_allowed_companies:
+		user_allowed_companies = frappe.get_all(
+			"User Permission",
+			filters={"user": user, "allow": "Company"},
+			pluck="for_value",
+			order_by="is_default DESC, creation ASC",
+		)
 
 	company = None
 	is_admin_preview = False
@@ -178,6 +186,7 @@ def get_context(context):
 
 	context["properties"] = properties
 	context["properties_count"] = len(properties)
+	context["property_owners"] = sorted({p["owner_company"] for p in properties if p.get("owner_company")})
 	context["active_meters_count"] = total_active_meters
 	context["can_manage_properties"] = has_cross_company_property_access()
 

@@ -636,12 +636,21 @@
             <span class="pie-period-badge" id="lease-summary-badge">Loading...</span>
           </div>
           <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
-            <select id="lease-company-filter" class="form-control" style="max-width:200px;padding:0.26rem 0.5rem;font-size:0.78rem;height:auto;" onchange="loadLeasesAndBills()">
-              <option value="">All Companies</option>
+            {% if (property_owners or []) | length > 1 %}
+            <select id="lease-company-filter" class="form-control" style="width:auto;min-width:155px;padding:0.28rem 0.5rem;font-size:0.78rem;height:auto;" onchange="onPropertyOwnerFilterChange()">
+              <option value="">All Owners ({{ properties_count }})</option>
+              {% for owner in property_owners %}
+              <option value="{{ owner }}">{{ owner }}</option>
+              {% endfor %}
             </select>
-            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="loadLeasesAndBills()">Refresh</button>
-            <button type="button" id="lease-new-btn" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;display:none;" onclick="openLeaseModal()">+ New Lease</button>
-            <button type="button" id="bill-new-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.78rem;display:none;" onclick="openTenantBillModal()">+ Generate Bill</button>
+            {% else %}
+            <select id="lease-company-filter" class="form-control" style="display:none;width:auto;min-width:155px;padding:0.28rem 0.5rem;font-size:0.78rem;height:auto;" onchange="onPropertyOwnerFilterChange()">
+              <option value="">All Owners</option>
+            </select>
+            {% endif %}
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="loadLeasesAndBills()">Refresh</button>
+            <button type="button" id="lease-new-btn" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openLeaseModal()">+ New Lease</button>
+            <button type="button" id="bill-new-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openTenantBillModal()">+ Generate Bill</button>
           </div>
         </div>
         <div id="lease-summary-strip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:0.5rem;margin-bottom:0.8rem;"></div>
@@ -654,9 +663,9 @@
           <div id="tenant-bills-list" style="font-size:0.8rem;color:var(--text-muted);">Open Properties tab to load bills...</div>
         </div>
       </div>
-      <div class="properties-grid">
+      <div class="properties-grid" id="properties-grid">
         {% for prop in properties %}
-        <div class="property-card">
+        <div class="property-card" data-owner-company="{{ prop.owner_company }}">
           <div>
             <div class="property-card-header">
               <h3 class="property-title">{{ prop.property_name }}</h3>
@@ -7767,6 +7776,20 @@ function _hasRuleForLog(log) {
 
     let leaseCache = { properties: [], tenants: [], leases: [], bills: [], can_manage: false, companies: [] };
 
+    function onPropertyOwnerFilterChange() {
+      const compSel = document.getElementById('lease-company-filter');
+      const owner = compSel ? compSel.value : '';
+      let visible = 0;
+      document.querySelectorAll('#properties-grid .property-card').forEach(card => {
+        const match = !owner || card.dataset.ownerCompany === owner;
+        card.style.display = match ? '' : 'none';
+        if (match) visible += 1;
+      });
+      const propTabBtn = document.querySelector('.tab-btn[data-tab="properties"]');
+      if (propTabBtn) propTabBtn.textContent = `Properties (${visible})`;
+      loadLeasesAndBills();
+    }
+
     async function loadLeasesAndBills() {
       const badge = document.getElementById('lease-summary-badge');
       const compSel = document.getElementById('lease-company-filter');
@@ -7781,11 +7804,10 @@ function _hasRuleForLog(log) {
         if (newLeaseBtn) newLeaseBtn.style.display = canManage ? '' : 'none';
         if (newBillBtn) newBillBtn.style.display = canManage ? '' : 'none';
 
-        if (compSel) {
-          const prev = selectedCompany;
-          compSel.innerHTML = '<option value="">All Companies</option>' +
-            (data.companies || []).map(c => `<option value="${escHtml(c)}"${c === prev ? ' selected' : ''}>${escHtml(c)}</option>`).join('');
-          compSel.style.display = (data.companies || []).length > 1 ? '' : 'none';
+        if (!selectedCompany && compSel && (data.companies || []).length > 1) {
+          compSel.innerHTML = '<option value="">All Owners</option>' +
+            (data.companies || []).map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
+          compSel.style.display = '';
         }
         const s = data.summary || {};
         if (badge) badge.textContent = `${s.active_leases || 0} active · ${data.current_month || ''}`;
