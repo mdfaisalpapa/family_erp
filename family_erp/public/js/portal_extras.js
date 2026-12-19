@@ -380,21 +380,20 @@
   };
 
   window.filterTransactionsByTag = function (tagName) {
-    showTab('dashboard');
+    showTab('transactions');
     const search = document.getElementById('tx-search');
     if (search) {
       search.value = tagName;
       if (typeof debouncedLoadTransactions === 'function') debouncedLoadTransactions();
       else if (typeof loadTransactions === 'function') loadTransactions(false);
-      document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     toast(`Filtered transactions by "${tagName}"`, 'info');
   };
 
   window.filterHomeTxByType = function (txType) {
+    showTab('transactions');
     const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${txType}"]`);
     if (typeof setTxTypeFilter === 'function') setTxTypeFilter(txType, pill);
-    document.getElementById('home-transactions-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   window.applyTxDatePreset = function (preset) {
@@ -481,13 +480,11 @@
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === '/') {
-      const s = document.getElementById('tx-search');
-      if (s && s.offsetParent !== null) {
-        e.preventDefault();
-        s.focus();
-      }
+      e.preventDefault();
+      showTab('transactions');
+      setTimeout(() => { document.getElementById('tx-search')?.focus(); }, 60);
     } else if (e.key.toLowerCase() === 'n') {
-      if (typeof openTxModal === 'function' && document.querySelector('#tab-dashboard.active')) {
+      if (typeof openTxModal === 'function' && (document.querySelector('#tab-dashboard.active') || document.querySelector('#tab-transactions.active'))) {
         e.preventDefault();
         openTxModal();
       }
@@ -864,6 +861,7 @@
     const baseItems = [
       { label: 'New Transaction', sub: 'Action', run: () => { if (typeof openTxModal === 'function') openTxModal(); } },
       { label: 'Home Dashboard', sub: 'Tab', run: () => showTab('dashboard') },
+      { label: 'Transactions', sub: 'Tab', run: () => showTab('transactions') },
       { label: 'Accounts', sub: 'Tab', run: () => showTab('accounts') },
       { label: 'Budgets & Savings Goals', sub: 'Tab', run: () => showTab('budget') },
       { label: 'Reports (Balance Sheet & I&E)', sub: 'Tab', run: () => showTab('reports') },
