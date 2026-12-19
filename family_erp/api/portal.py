@@ -3788,6 +3788,296 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
 
 
+def _sync_statement_log_counters(log_doc):
+	"""Recalculates rows_imported, rows_skipped, and log status from staged_rows."""
+	rows = list(log_doc.staged_rows or [])
+	total_imported = sum(1 for r in rows if r.stage_status == "Imported")
+	total_skipped = sum(1 for r in rows if r.stage_status in ("Duplicate", "Skipped"))
+	has_pending = any((r.stage_status or "Pending") == "Pending" for r in rows)
+	has_error = any(r.stage_status == "Error" for r in rows)
+
+	log_doc.rows_imported = total_imported
+	log_doc.rows_skipped = total_skipped
+	if total_imported and (has_pending or has_error):
+		log_doc.status = "Partial"
+	elif total_imported:
+		log_doc.status = "Imported"
+	elif has_error:
+		log_doc.status = "Failed"
+	elif rows:
+		log_doc.status = "Parsed"
+	else:
+		log_doc.status = "Fetched"
+
+
+@frappe.whitelist()
+def get_pending_staged_rows(limit=300, status_filter="all", target_account=None, search=None):
+	"""Return Pending/Error staged rows across all Email Statement Logs for the locked company."""
+	company, can_write = _resolve_portal_company()
+	lim = max(1, min(int(limit or 300), 500))
+
+	summary_row = frappe.db.sql(
+		"""SELECT
+				COUNT(*) AS total,
+				SUM(CASE WHEN r.stage_status = 'Error' THEN 1 ELSE 0 END) AS error_count,
+				SUM(CASE WHEN r.stage_status = 'Pending' AND COALESCE(r.suggested_account, '') != '' THEN 1 ELSE 0 END) AS ready_count,
+				SUM(CASE WHEN r.stage_status = 'Pending' AND COALESCE(r.suggested_account, '') = '' THEN 1 ELSE 0 END) AS unmatched_count,
+				COUNT(DISTINCT r.parent) AS log_count
+			FROM `tabStatement Staged Row` r
+			INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+			WHERE l.company = %s
+			  AND r.stage_status IN ('Pending', 'Error')""",
+		(company,),
+		as_dict=True,
+	)[0]
+
+	target_accounts = frappe.db.sql(
+		"""SELECT r.target_account AS account, COUNT(*) AS count
+			FROM `tabStatement Staged Row` r
+			INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+			WHERE l.company = %s
+			  AND r.stage_status IN ('Pending', 'Error')
+			  AND COALESCE(r.target_account, '') != ''
+			GROUP BY r.target_account
+			ORDER BY count DESC, r.target_account ASC""",
+		(company,),
+		as_dict=True,
+	)
+
+	where_parts = ["l.company = %s", "r.stage_status IN ('Pending', 'Error')"]
+	params = [company]
+
+	sf = (status_filter or "all").strip().lower()
+	if sf == "ready":
+		where_parts.append("r.stage_status = 'Pending' AND COALESCE(r.suggested_account, '') != ''")
+	elif sf == "unmatched":
+		where_parts.append("r.stage_status = 'Pending' AND COALESCE(r.suggested_account, '') = ''")
+	elif sf == "error":
+		where_parts.append("r.stage_status = 'Error'")
+
+	if target_account and str(target_account).strip():
+		where_parts.append("r.target_account = %s")
+		params.append(str(target_account).strip())
+
+	if search and str(search).strip():
+		like = f"%{str(search).strip()}%"
+		where_parts.append(
+			"(r.narration LIKE %s OR COALESCE(r.reference_no, '') LIKE %s OR COALESCE(l.subject, '') LIKE %s OR COALESCE(r.suggested_account, '') LIKE %s)"
+		)
+		params.extend([like, like, like, like])
+
+	params.append(lim)
+	rows = frappe.db.sql(
+		f"""SELECT
+				r.name,
+				r.parent AS log_name,
+				l.subject AS log_subject,
+				l.received_on AS log_received_on,
+				r.line_no,
+				r.tx_date,
+				r.tx_type,
+				r.orig_tx_type,
+				r.amount,
+				r.narration,
+				r.reference_no,
+				r.target_account,
+				r.suggested_account,
+				r.stage_status,
+				r.notes,
+				r.family_company,
+				r.family_tx_type,
+				r.splits_json
+			FROM `tabStatement Staged Row` r
+			INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+			WHERE {' AND '.join(where_parts)}
+			ORDER BY r.tx_date DESC, r.parent DESC, r.line_no ASC
+			LIMIT %s""",
+		tuple(params),
+		as_dict=True,
+	)
+
+	for r in rows:
+		r["tx_date"] = str(r["tx_date"]) if r.get("tx_date") else ""
+		r["log_received_on"] = str(r["log_received_on"]) if r.get("log_received_on") else ""
+		r["amount"] = flt(r.get("amount") or 0)
+
+	return {
+		"ok": True,
+		"company": company,
+		"can_write": can_write,
+		"summary": {
+			"total": cint(summary_row.get("total") or 0),
+			"ready": cint(summary_row.get("ready_count") or 0),
+			"unmatched": cint(summary_row.get("unmatched_count") or 0),
+			"error": cint(summary_row.get("error_count") or 0),
+			"log_count": cint(summary_row.get("log_count") or 0),
+		},
+		"target_accounts": target_accounts,
+		"rows": rows,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def bulk_import_pending_rows(row_names):
+	"""Import selected Pending/Error staged rows across multiple Email Statement Logs."""
+	from family_erp.tasks.email_statements import _create_ledger_entry_for_row, _strip_html
+
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	if isinstance(row_names, str):
+		row_names = json.loads(row_names)
+	if not isinstance(row_names, list) or not row_names:
+		frappe.throw(_("Select at least one staged row to import."))
+
+	clean_names = list(dict.fromkeys(str(n).strip() for n in row_names if str(n).strip()))
+	if not clean_names:
+		frappe.throw(_("Select at least one staged row to import."))
+
+	row_meta = frappe.get_all(
+		"Statement Staged Row",
+		filters={"name": ["in", clean_names], "parenttype": "Email Statement Log"},
+		fields=["name", "parent"],
+		limit_page_length=len(clean_names),
+	)
+	if not row_meta:
+		return {"ok": True, "imported": 0, "skipped": 0, "unmatched": 0, "errors": 0, "error_messages": []}
+
+	by_log = {}
+	for rm in row_meta:
+		by_log.setdefault(rm.parent, set()).add(rm.name)
+
+	imported = 0
+	skipped = 0
+	unmatched = 0
+	errors = 0
+	error_messages = []
+
+	for log_name, target_row_names in by_log.items():
+		log_doc = frappe.get_doc("Email Statement Log", log_name)
+		if log_doc.company != company:
+			frappe.throw(_("Statement Log '{0}' belongs to another company.").format(log_name), frappe.PermissionError)
+
+		touched = False
+		for idx, row in enumerate(log_doc.staged_rows, start=1):
+			if row.name not in target_row_names or row.stage_status not in ("Pending", "Error"):
+				continue
+			touched = True
+			sp_name = f"bulk_imp_{frappe.scrub(log_name)[:18]}_{idx}"
+			try:
+				frappe.db.savepoint(sp_name)
+				ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
+				if ref_doctype == "Skipped":
+					row.stage_status = "Skipped"
+					row.notes = ref_name or "Skipped by rule"
+					row.db_set({"stage_status": row.stage_status, "notes": row.notes}, update_modified=False)
+					skipped += 1
+					continue
+				if ref_doctype == "Unmatched":
+					row.notes = ref_name or "No counter account resolved"
+					row.db_set({"notes": row.notes}, update_modified=False)
+					unmatched += 1
+					continue
+				row.stage_status = "Imported"
+				row.imported_reference = f"{ref_doctype}: {ref_name}"
+				row.notes = ""
+				row.db_set(
+					{
+						"stage_status": row.stage_status,
+						"imported_reference": row.imported_reference,
+						"notes": row.notes,
+					},
+					update_modified=False,
+				)
+				imported += 1
+			except Exception as exc:
+				frappe.db.rollback(save_point=sp_name)
+				row.stage_status = "Error"
+				row.notes = str(exc)[:500]
+				row.db_set({"stage_status": row.stage_status, "notes": row.notes}, update_modified=False)
+				errors += 1
+				clean_err = " ".join(_strip_html(str(exc)).split())[:200]
+				if clean_err and clean_err not in error_messages and len(error_messages) < 5:
+					error_messages.append(clean_err)
+				frappe.log_error(
+					title=f"Bulk statement row import failed: {log_name} row {idx}",
+					message=f"{exc}\n{frappe.get_traceback()}",
+				)
+
+		if touched:
+			_sync_statement_log_counters(log_doc)
+			log_doc.flags.ignore_permissions = True
+			log_doc.save()
+
+	frappe.db.commit()
+	return {
+		"ok": True,
+		"imported": imported,
+		"skipped": skipped,
+		"unmatched": unmatched,
+		"errors": errors,
+		"error_messages": error_messages,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def bulk_skip_pending_rows(row_names, skip=1):
+	"""Skip or unskip selected staged rows across multiple Email Statement Logs."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	if isinstance(row_names, str):
+		row_names = json.loads(row_names)
+	if not isinstance(row_names, list) or not row_names:
+		frappe.throw(_("Select at least one staged row."))
+
+	clean_names = list(dict.fromkeys(str(n).strip() for n in row_names if str(n).strip()))
+	mark_skip = bool(cint(skip))
+	row_meta = frappe.get_all(
+		"Statement Staged Row",
+		filters={"name": ["in", clean_names], "parenttype": "Email Statement Log"},
+		fields=["name", "parent"],
+		limit_page_length=len(clean_names),
+	)
+	by_log = {}
+	for rm in row_meta:
+		by_log.setdefault(rm.parent, set()).add(rm.name)
+
+	updated = 0
+	for log_name, target_row_names in by_log.items():
+		log_doc = frappe.get_doc("Email Statement Log", log_name)
+		if log_doc.company != company:
+			frappe.throw(_("Statement Log '{0}' belongs to another company.").format(log_name), frappe.PermissionError)
+
+		changed = False
+		for row in log_doc.staged_rows:
+			if row.name not in target_row_names:
+				continue
+			if row.stage_status in ("Imported", "Duplicate"):
+				continue
+			if mark_skip and row.stage_status != "Skipped":
+				row.stage_status = "Skipped"
+				row.notes = "Skipped from Pending Inbox"
+				changed = True
+				updated += 1
+			elif not mark_skip and row.stage_status == "Skipped":
+				row.stage_status = "Pending"
+				if (row.notes or "").strip() == "Skipped from Pending Inbox":
+					row.notes = ""
+				changed = True
+				updated += 1
+
+		if changed:
+			_sync_statement_log_counters(log_doc)
+			log_doc.flags.ignore_permissions = True
+			log_doc.save()
+
+	frappe.db.commit()
+	return {"ok": True, "updated": updated}
+
+
 @frappe.whitelist()
 def get_amazon_last_tx_date(account_holder=None):
 	"""Return the latest posting_date for the matching Amazon Pay account in the locked company."""

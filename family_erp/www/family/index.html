@@ -3059,7 +3059,7 @@
         <h3 id="automation-tab-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Automation</h3>
       </div>
       <div class="settings-modal-tabs" role="tablist">
-        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="statements" onclick="switchAutomationTab('statements')">Statements</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="statements" onclick="switchAutomationTab('statements')">Statements <span id="stmt-pending-tab-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.68rem;font-weight:700;border-radius:999px;padding:0.05rem 0.42rem;margin-left:0.25rem;">0</span></button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="automation" onclick="switchAutomationTab('automation')">Automation Rules</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="recurring" onclick="switchAutomationTab('recurring')">Recurring Rules</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="templates" onclick="switchAutomationTab('templates')">Templates</button>
@@ -3115,6 +3115,38 @@
             </form>
             {% endif %}
             <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load rules...</div>
+          </div>
+          <div class="panel-card" id="stmt-pending-inbox-card" style="margin-bottom: 1rem;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <h3 class="panel-title">Pending Statements Inbox</h3>
+                <span class="pie-period-badge" id="pending-inbox-summary">Loading...</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="loadPendingInbox()">Refresh</button>
+              </div>
+            </div>
+            <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;margin-bottom:0.65rem;">
+              <select id="pending-status-filter" class="form-control" style="max-width:170px;padding:0.26rem 0.5rem;font-size:0.78rem;height:auto;" onchange="loadPendingInbox()">
+                <option value="all">All Pending &amp; Error</option>
+                <option value="ready">Ready to Import</option>
+                <option value="unmatched">Unmatched Only</option>
+                <option value="error">Errors Only</option>
+              </select>
+              <select id="pending-target-filter" class="form-control" style="max-width:250px;padding:0.26rem 0.5rem;font-size:0.78rem;height:auto;" onchange="loadPendingInbox()">
+                <option value="">All Target Accounts</option>
+              </select>
+              <input type="search" id="pending-search-input" class="form-control" placeholder="Search narration, ref, subject..." style="min-width:200px;max-width:280px;padding:0.26rem 0.55rem;font-size:0.78rem;height:auto;" oninput="debouncedLoadPendingInbox()">
+              {% if can_write %}
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-left:auto;">
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.58rem;font-size:0.76rem;" onclick="selectReadyPendingRows()">Select Ready</button>
+                <button type="button" id="pending-skip-btn" class="btn btn-outline" style="padding:0.28rem 0.58rem;font-size:0.76rem;color:#b45309;border-color:#fcd34d;" onclick="bulkSkipSelectedPendingRows()" disabled>Skip Selected (0)</button>
+                <button type="button" id="pending-import-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="bulkImportSelectedPendingRows()" disabled>Import Selected (0)</button>
+              </div>
+              {% endif %}
+            </div>
+            <datalist id="pending-acct-datalist"></datalist>
+            <div id="pending-inbox-list" style="font-size:0.8rem;color:var(--text-muted);">Open Statements tab to load pending rows...</div>
           </div>
           <div class="panel-card">
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
@@ -4239,6 +4271,235 @@
       } catch (e) {
         showToast(e.message || 'Failed to load statement logs', 'error');
       }
+      await loadPendingInbox();
+    }
+
+    let pendingRowsCache = [];
+    let pendingSelectedSet = new Set();
+    let _pendingSearchTimer = null;
+
+    function debouncedLoadPendingInbox() {
+      clearTimeout(_pendingSearchTimer);
+      _pendingSearchTimer = setTimeout(() => loadPendingInbox(), 220);
+    }
+
+    function _populatePendingAcctDatalist() {
+      const dl = document.getElementById('pending-acct-datalist');
+      if (!dl) return;
+      const accts = window.stmtRuleAccountsCache || [];
+      dl.innerHTML = accts.map(a => `<option value="${escHtml(a.name)}"></option>`).join('');
+    }
+
+    function _updatePendingSelectionUI() {
+      const count = pendingSelectedSet.size;
+      const impBtn = document.getElementById('pending-import-btn');
+      const skipBtn = document.getElementById('pending-skip-btn');
+      if (impBtn) {
+        impBtn.disabled = count === 0;
+        impBtn.textContent = `Import Selected (${count})`;
+      }
+      if (skipBtn) {
+        skipBtn.disabled = count === 0;
+        skipBtn.textContent = `Skip Selected (${count})`;
+      }
+      const allChk = document.getElementById('pending-select-all');
+      if (allChk) {
+        allChk.checked = pendingRowsCache.length > 0 && pendingRowsCache.every(r => pendingSelectedSet.has(r.name));
+      }
+    }
+
+    async function loadPendingInbox() {
+      const listEl = document.getElementById('pending-inbox-list');
+      const sumEl = document.getElementById('pending-inbox-summary');
+      const tabBadge = document.getElementById('stmt-pending-tab-badge');
+      if (!listEl) return;
+      _populatePendingAcctDatalist();
+      const statusFilter = document.getElementById('pending-status-filter')?.value || 'all';
+      const targetFilter = document.getElementById('pending-target-filter')?.value || '';
+      const search = (document.getElementById('pending-search-input')?.value || '').trim();
+      try {
+        const data = await _stmtGet('get_pending_staged_rows', {
+          limit: 300,
+          status_filter: statusFilter,
+          target_account: targetFilter,
+          search,
+        });
+        pendingRowsCache = data.rows || [];
+        const validNames = new Set(pendingRowsCache.map(r => r.name));
+        pendingSelectedSet = new Set(Array.from(pendingSelectedSet).filter(n => validNames.has(n)));
+        const s = data.summary || { total: 0, ready: 0, unmatched: 0, error: 0, log_count: 0 };
+        if (sumEl) {
+          sumEl.textContent = `${s.total} pending · ${s.ready} ready · ${s.unmatched} unmatched${s.error ? ` · ${s.error} errors` : ''} (${s.log_count} logs)`;
+        }
+        if (tabBadge) {
+          tabBadge.textContent = String(s.total);
+          tabBadge.style.display = s.total > 0 ? 'inline-block' : 'none';
+        }
+        const tSel = document.getElementById('pending-target-filter');
+        if (tSel) {
+          const prev = targetFilter;
+          const opts = (data.target_accounts || []).map(t => `<option value="${escHtml(t.account)}"${t.account === prev ? ' selected' : ''}>${escHtml(t.account)} (${t.count})</option>`).join('');
+          tSel.innerHTML = `<option value="">All Target Accounts</option>${opts}`;
+        }
+        renderPendingInbox();
+      } catch (e) {
+        if (sumEl) sumEl.textContent = 'Error';
+        listEl.innerHTML = `<div style="color:#dc2626;">${escHtml(e.message || 'Failed to load pending inbox.')}</div>`;
+      }
+    }
+
+    function togglePendingRowSelect(rowName, checked) {
+      if (checked) pendingSelectedSet.add(rowName);
+      else pendingSelectedSet.delete(rowName);
+      _updatePendingSelectionUI();
+    }
+
+    function togglePendingSelectAll(checked) {
+      if (checked) pendingRowsCache.forEach(r => pendingSelectedSet.add(r.name));
+      else pendingSelectedSet.clear();
+      document.querySelectorAll('.pending-row-chk').forEach(cb => { cb.checked = checked; });
+      _updatePendingSelectionUI();
+    }
+
+    function selectReadyPendingRows() {
+      pendingSelectedSet.clear();
+      pendingRowsCache.forEach(r => {
+        if (r.stage_status === 'Pending' && (r.suggested_account || '').trim()) {
+          pendingSelectedSet.add(r.name);
+        }
+      });
+      document.querySelectorAll('.pending-row-chk').forEach(cb => {
+        cb.checked = pendingSelectedSet.has(cb.dataset.rowName);
+      });
+      _updatePendingSelectionUI();
+      if (!pendingSelectedSet.size) showToast('No ready rows in the current filter.', 'info');
+    }
+
+    async function savePendingRowInline(rowName, field, value) {
+      const row = pendingRowsCache.find(r => r.name === rowName);
+      if (!row) return;
+      const payload = { log_name: row.log_name, row_name: row.name };
+      if (field === 'tx_type') payload.tx_type = value;
+      else if (field === 'suggested_account') payload.suggested_account = value;
+      else if (field === 'narration') payload.narration = value;
+      try {
+        await _stmtPost('update_staged_row_fields', payload);
+        showToast('Saved staged row', 'success');
+        await loadPendingInbox();
+      } catch (e) {
+        showToast(e.message || 'Failed to update row', 'error');
+      }
+    }
+
+    async function bulkImportSelectedPendingRows(namesOverride) {
+      const names = Array.isArray(namesOverride) ? namesOverride : Array.from(pendingSelectedSet);
+      if (!names.length) return;
+      try {
+        const res = await _stmtPost('bulk_import_pending_rows', { row_names: JSON.stringify(names) });
+        const parts = [`Imported ${res.imported || 0}`];
+        if (res.skipped) parts.push(`skipped ${res.skipped}`);
+        if (res.unmatched) parts.push(`unmatched ${res.unmatched}`);
+        if (res.errors) parts.push(`errors ${res.errors}`);
+        const msg = parts.join(', ') + ((res.error_messages && res.error_messages[0]) ? `: ${res.error_messages[0]}` : '');
+        showToast(msg, res.errors ? 'error' : 'success');
+        pendingSelectedSet.clear();
+        await loadStatementData();
+      } catch (e) {
+        showToast(e.message || 'Bulk import failed', 'error');
+      }
+    }
+
+    async function bulkSkipSelectedPendingRows(namesOverride) {
+      const names = Array.isArray(namesOverride) ? namesOverride : Array.from(pendingSelectedSet);
+      if (!names.length) return;
+      try {
+        const res = await _stmtPost('bulk_skip_pending_rows', { row_names: JSON.stringify(names), skip: 1 });
+        showToast(`Skipped ${res.updated || 0} row(s)`, 'success');
+        pendingSelectedSet.clear();
+        await loadStatementData();
+      } catch (e) {
+        showToast(e.message || 'Bulk skip failed', 'error');
+      }
+    }
+
+    function renderPendingInbox() {
+      const el = document.getElementById('pending-inbox-list');
+      if (!el) return;
+      if (!pendingRowsCache.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);padding:0.5rem 0;">All caught up — no pending statement rows matching current filters.</div>';
+        _updatePendingSelectionUI();
+        return;
+      }
+      const canWrite = {% if can_write %}true{% else %}false{% endif %};
+      const tableRows = pendingRowsCache.map(r => {
+        const isErr = r.stage_status === 'Error';
+        const isUnmatched = r.stage_status === 'Pending' && !(r.suggested_account || '').trim();
+        const bg = isErr ? 'background:#fef2f2;color:#991b1b;' : (isUnmatched ? 'background:#fefce8;color:#854d0e;' : '');
+        const checked = pendingSelectedSet.has(r.name) ? ' checked' : '';
+        const notesHtml = r.notes
+          ? (String(r.notes).startsWith('Rule: ')
+              ? `<div style="font-size:0.68rem;"><a href="#" onclick="event.preventDefault();openRuleEditorByTitle('${escHtml(String(r.notes).slice(6).split(',')[0].trim())}')" style="color:var(--primary);text-decoration:underline;">${escHtml(r.notes)}</a></div>`
+              : `<div style="font-size:0.68rem;max-width:210px;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>`)
+          : '';
+        const typeCell = canWrite
+          ? `<select class="form-control" style="padding:0.14rem 0.28rem;font-size:0.72rem;height:auto;min-width:82px;" onchange="savePendingRowInline('${escHtml(r.name)}','tx_type',this.value)"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>`
+          : escHtml(r.tx_type);
+        const narrCell = canWrite
+          ? `<input type="text" class="form-control" value="${escHtml(r.narration || '')}" style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:170px;" onchange="savePendingRowInline('${escHtml(r.name)}','narration',this.value)">`
+          : escHtml(r.narration || '');
+        const counterCell = canWrite
+          ? `<input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Pick counter account..." style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:175px;" onchange="savePendingRowInline('${escHtml(r.name)}','suggested_account',this.value)">`
+          : (isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account));
+        const actionCell = canWrite
+          ? `<div style="display:flex;gap:0.25rem;white-space:nowrap;">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="bulkImportSelectedPendingRows(['${escHtml(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escHtml(r.name)}'])">Skip</button></div>`
+          : '';
+        return `<tr style="${bg}border-bottom:1px solid var(--border-color);">
+          ${canWrite ? `<td style="padding:0.32rem 0.35rem;"><input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escHtml(r.name)}', this.checked)"></td>` : ''}
+          <td style="white-space:nowrap;padding:0.32rem 0.35rem;">${escHtml(fmtStmtDate(r.tx_date))}<div style="font-size:0.65rem;color:var(--text-muted);" title="${escHtml(r.log_name)}">${escHtml((r.log_subject || r.log_name).slice(0, 26))}</div></td>
+          <td style="padding:0.32rem 0.35rem;">${typeCell}</td>
+          <td align="right" style="white-space:nowrap;font-variant-numeric:tabular-nums;padding:0.32rem 0.35rem;font-weight:600;">${r.amount.toFixed(2)}</td>
+          <td style="padding:0.32rem 0.35rem;">${narrCell}${notesHtml}</td>
+          <td style="padding:0.32rem 0.35rem;font-size:0.71rem;color:var(--text-muted);">${escHtml(r.target_account || '')}</td>
+          <td style="padding:0.32rem 0.35rem;">${counterCell}</td>
+          ${canWrite ? `<td style="padding:0.32rem 0.35rem;">${actionCell}</td>` : ''}
+        </tr>`;
+      }).join('');
+
+      const mobileCards = pendingRowsCache.map(r => {
+        const isErr = r.stage_status === 'Error';
+        const isUnmatched = r.stage_status === 'Pending' && !(r.suggested_account || '').trim();
+        const cardBg = isErr ? 'background:#fef2f2;border-color:#fecaca;' : (isUnmatched ? 'background:#fefce8;border-color:#fde68a;' : 'background:var(--bg-card,#fff);border-color:var(--border-color);');
+        const checked = pendingSelectedSet.has(r.name) ? ' checked' : '';
+        return `<div style="border:1px solid;${cardBg}border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.28rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+            <label style="display:inline-flex;align-items:center;gap:0.35rem;color:var(--text-muted);font-weight:600;">
+              ${canWrite ? `<input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escHtml(r.name)}', this.checked)">` : ''}
+              ${escHtml(fmtStmtDate(r.tx_date))} · ${escHtml(r.tx_type)}
+            </label>
+            <strong style="font-variant-numeric:tabular-nums;">${r.amount.toFixed(2)}</strong>
+          </div>
+          <div style="font-weight:600;overflow-wrap:anywhere;">${escHtml(r.narration || '')}</div>
+          <div style="font-size:0.71rem;color:var(--text-muted);overflow-wrap:anywhere;">${escHtml(r.target_account || '-')} &rarr; ${isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : escHtml(r.suggested_account)}</div>
+          ${canWrite ? `<div style="display:flex;gap:0.35rem;align-items:center;"><input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Counter account..." style="padding:0.18rem 0.35rem;font-size:0.73rem;height:auto;flex:1;" onchange="savePendingRowInline('${escHtml(r.name)}','suggested_account',this.value)">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="bulkImportSelectedPendingRows(['${escHtml(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escHtml(r.name)}'])">Skip</button></div>` : ''}
+        </div>`;
+      }).join('');
+
+      el.innerHTML = `<div class="stmt-rows-table-wrap" style="max-height:460px;overflow:auto;"><table style="width:100%;font-size:0.75rem;border-collapse:collapse;">
+        <thead style="position:sticky;top:0;background:var(--bg-card,#fff);z-index:1;">
+          <tr style="border-bottom:2px solid var(--border-color);">
+            ${canWrite ? '<th style="padding:0.35rem;"><input type="checkbox" id="pending-select-all" onchange="togglePendingSelectAll(this.checked)"></th>' : ''}
+            <th align="left" style="padding:0.35rem;">Date / Log</th>
+            <th align="left" style="padding:0.35rem;">Type</th>
+            <th align="right" style="padding:0.35rem;">Amount</th>
+            <th align="left" style="padding:0.35rem;">Narration</th>
+            <th align="left" style="padding:0.35rem;">Target</th>
+            <th align="left" style="padding:0.35rem;">Counter Account</th>
+            ${canWrite ? '<th align="left" style="padding:0.35rem;">Action</th>' : ''}
+          </tr>
+        </thead>
+        <tbody>${tableRows}</tbody>
+      </table></div><div class="stmt-rows-mobile-cards">${mobileCards}</div>`;
+      _updatePendingSelectionUI();
     }
 
     async function loadMoreStatementLogs() {
