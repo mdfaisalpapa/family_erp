@@ -104,7 +104,11 @@ def export_tneb_csv(owner_company=None):
 	filters = {}
 	if has_cross_company_property_access():
 		if owner_company:
-			filters["owner_company"] = owner_company
+			c_list = [c.strip() for c in str(owner_company).split(",") if c.strip()]
+			if len(c_list) == 1:
+				filters["owner_company"] = c_list[0]
+			elif c_list:
+				filters["owner_company"] = ["in", c_list]
 	elif portal_company:
 		filters["owner_company"] = portal_company
 
@@ -141,7 +145,11 @@ def export_rent_bills_csv(owner_company=None):
 	filters = {}
 	if has_cross_company_property_access():
 		if owner_company:
-			filters["owner_company"] = owner_company
+			c_list = [c.strip() for c in str(owner_company).split(",") if c.strip()]
+			if len(c_list) == 1:
+				filters["owner_company"] = c_list[0]
+			elif c_list:
+				filters["owner_company"] = ["in", c_list]
 	elif portal_company:
 		filters["owner_company"] = portal_company
 

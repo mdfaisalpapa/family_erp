@@ -1373,6 +1373,12 @@
     renderSavedTxViews();
   };
 
+  document.addEventListener('click', (e) => {
+    document.querySelectorAll('details.owner-multi-dropdown[open]').forEach((d) => {
+      if (!d.contains(e.target)) d.removeAttribute('open');
+    });
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     renderSavedTxViews();
     enhanceAllSearchableSelects();

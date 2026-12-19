@@ -683,23 +683,24 @@
           </div>
           <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
             {% if (property_owners or []) | length > 1 %}
-            <select id="lease-company-filter" class="form-control" style="width:auto;min-width:155px;padding:0.28rem 0.5rem;font-size:0.78rem;height:auto;" onchange="onPropertyOwnerFilterChange()">
-              <option value="">All Owners ({{ properties_count }})</option>
-              {% for owner in property_owners %}
-              <option value="{{ owner }}">{{ owner }}</option>
-              {% endfor %}
-            </select>
-            {% else %}
-            <select id="lease-company-filter" class="form-control" style="display:none;width:auto;min-width:155px;padding:0.28rem 0.5rem;font-size:0.78rem;height:auto;" onchange="onPropertyOwnerFilterChange()">
-              <option value="">All Owners</option>
-            </select>
+            <details id="prop-owner-dropdown" class="owner-multi-dropdown" style="position:relative;">
+              <summary id="prop-owner-summary" style="cursor:pointer;padding:0.28rem 0.62rem;border:1px solid var(--border-color);border-radius:7px;background:var(--card-bg);list-style:none;font-size:0.78rem;white-space:nowrap;">All Owners &#9662;</summary>
+              <div id="prop-owner-list" style="position:absolute;top:calc(100% + 4px);left:0;z-index:50;min-width:210px;background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:0.45rem 0.65rem;box-shadow:0 6px 18px rgba(0,0,0,0.14);max-height:240px;overflow-y:auto;">
+                {% for owner in property_owners %}
+                <label style="display:flex;align-items:center;gap:0.45rem;padding:0.22rem 0;cursor:pointer;font-size:0.82rem;white-space:nowrap;">
+                  <input type="checkbox" value="{{ owner }}" onchange="onPropertyOwnerFilterChange()">
+                  <span>{{ owner }}</span>
+                </label>
+                {% endfor %}
+              </div>
+            </details>
             {% endif %}
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="loadLeasesAndBills()">Refresh</button>
             {% if can_manage_properties %}
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="openNewPropertyModal()">+ New Property</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="bulkGenerateRentBillsUI()">Bulk Bills</button>
             {% endif %}
-            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="downloadPortalCsv('export_rent_bills_csv',{owner_company:(document.getElementById('lease-company-filter')||{}).value||''})">Export CSV</button>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="downloadPortalCsv('export_rent_bills_csv',{owner_company:getSelectedPropertyOwners().join(',')})">Export CSV</button>
             <button type="button" id="lease-new-btn" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openLeaseModal()">+ New Lease</button>
             <button type="button" id="bill-new-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openTenantBillModal()">+ Generate Bill</button>
           </div>
@@ -830,7 +831,7 @@
           <h3 class="panel-title">TNEB Meter Readings</h3>
           <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="loadTnebReadings()">Refresh</button>
-            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="downloadPortalCsv('export_tneb_csv',{})">Export CSV</button>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="downloadPortalCsv('export_tneb_csv',{owner_company:(typeof getSelectedTnebOwners==='function'?getSelectedTnebOwners().join(','):'')})">Export CSV</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="document.querySelectorAll('#tneb-owner-list input[type=checkbox]').forEach(c=>c.checked=false);document.getElementById('tneb-property-select').value='';document.getElementById('tneb-month-select').value='';document.getElementById('tneb-year-select').value='';document.getElementById('tneb-from-date').value='';document.getElementById('tneb-to-date').value='';onTnebOwnerChange();loadTnebReadings()">Reset</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="const d=document.getElementById('tneb-setup-drawer');if(d)d.style.display=d.style.display==='none'?'block':'none';">Sync Setup &#9662;</button>
           </div>
@@ -848,7 +849,7 @@
           </ol>
         </div>
         <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.75rem;">
-          <details id="tneb-owner-dropdown" style="position:relative;">
+          <details id="tneb-owner-dropdown" class="owner-multi-dropdown" style="position:relative;">
             <summary id="tneb-owner-summary" style="cursor:pointer;padding:0.3rem 0.65rem;border:1px solid var(--border-color);border-radius:7px;background:var(--card-bg);list-style:none;font-size:0.8rem;">All Owners &#9662;</summary>
             <div id="tneb-owner-list" style="position:absolute;top:100%;left:0;z-index:50;min-width:200px;background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;padding:0.45rem 0.65rem;box-shadow:0 4px 12px rgba(0,0,0,0.12);max-height:220px;overflow-y:auto;"></div>
           </details>
@@ -7976,12 +7977,24 @@ function _hasRuleForLog(log) {
 
     let leaseCache = { properties: [], tenants: [], leases: [], bills: [], can_manage: false, companies: [] };
 
+    function getSelectedPropertyOwners() {
+      return Array.from(document.querySelectorAll('#prop-owner-list input[type=checkbox]:checked')).map(c => c.value);
+    }
+
+    function updatePropertyOwnerSummary() {
+      const sum = document.getElementById('prop-owner-summary');
+      if (!sum) return;
+      const sel = getSelectedPropertyOwners();
+      sum.textContent = sel.length ? `Owners (${sel.length}) ▾` : 'All Owners ▾';
+    }
+
     function onPropertyOwnerFilterChange() {
-      const compSel = document.getElementById('lease-company-filter');
-      const owner = compSel ? compSel.value : '';
+      updatePropertyOwnerSummary();
+      const owners = getSelectedPropertyOwners();
+      const ownerSet = new Set(owners);
       let visible = 0;
       document.querySelectorAll('#properties-grid .property-card').forEach(card => {
-        const match = !owner || card.dataset.ownerCompany === owner;
+        const match = !ownerSet.size || ownerSet.has(card.dataset.ownerCompany);
         card.style.display = match ? '' : 'none';
         if (match) visible += 1;
       });
@@ -7992,9 +8005,9 @@ function _hasRuleForLog(log) {
 
     async function loadLeasesAndBills() {
       const badge = document.getElementById('lease-summary-badge');
-      const compSel = document.getElementById('lease-company-filter');
       if (!document.getElementById('leases-list')) return;
-      const selectedCompany = compSel ? compSel.value : '';
+      const selectedOwners = getSelectedPropertyOwners();
+      const selectedCompany = selectedOwners.join(',');
       try {
         const data = await _stmtGet('get_leases_and_bills', { company: selectedCompany });
         leaseCache = data;
@@ -8003,12 +8016,7 @@ function _hasRuleForLog(log) {
         const newBillBtn = document.getElementById('bill-new-btn');
         if (newLeaseBtn) newLeaseBtn.style.display = canManage ? '' : 'none';
         if (newBillBtn) newBillBtn.style.display = canManage ? '' : 'none';
-
-        if (!selectedCompany && compSel && (data.companies || []).length > 1) {
-          compSel.innerHTML = '<option value="">All Owners</option>' +
-            (data.companies || []).map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
-          compSel.style.display = '';
-        }
+        updatePropertyOwnerSummary();
         const s = data.summary || {};
         if (badge) badge.textContent = `${s.active_leases || 0} active · ${data.current_month || ''}`;
         const strip = document.getElementById('lease-summary-strip');
@@ -9575,6 +9583,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=9"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=10"></script>
 </body>
 </html>

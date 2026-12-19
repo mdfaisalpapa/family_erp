@@ -58,10 +58,14 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		lease_filters["owner_company"] = portal_company
 		bill_filters["owner_company"] = portal_company
 	elif company and str(company).strip():
-		c_val = str(company).strip()
-		prop_filters["owner_company"] = c_val
-		lease_filters["owner_company"] = c_val
-		bill_filters["owner_company"] = c_val
+		c_list = [c.strip() for c in str(company).split(",") if c.strip()]
+		if len(c_list) == 1:
+			c_flt = c_list[0]
+		else:
+			c_flt = ["in", c_list]
+		prop_filters["owner_company"] = c_flt
+		lease_filters["owner_company"] = c_flt
+		bill_filters["owner_company"] = c_flt
 
 	if property_name and str(property_name).strip():
 		p_val = str(property_name).strip()
