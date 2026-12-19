@@ -475,7 +475,12 @@
       return;
     }
     if (e.key === 'Escape') {
-      closeCommandPalette();
+      const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
+      if (openModals.length) {
+        openModals[openModals.length - 1].classList.remove('open');
+      } else {
+        closeCommandPalette();
+      }
       return;
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -804,20 +809,64 @@
 
   window.applySuggestedBudget = async function (account, name, limitAmt) {
     try {
-      await _stmtPost('save_budget_limit', {
-        budget_data: JSON.stringify({
-          budget_name: name,
-          expense_account: account,
-          period_type: 'Monthly',
-          limit_amount: limitAmt,
-          is_active: 1,
-        }),
+      await _stmtPost('save_budget', {
+        budget_name: name,
+        expense_account: account,
+        period_type: 'Monthly',
+        limit_amount: limitAmt,
+        alert_pct: 80,
+        rollover_enabled: 0,
+        is_active: 1,
+        company: (typeof PORTAL_COMPANY !== 'undefined' ? PORTAL_COMPANY : ''),
       });
       toast(`Budget created for ${name}: ${inr(limitAmt)}/mo`, 'success');
       if (typeof loadBudgets === 'function') loadBudgets();
-      document.getElementById('budget-suggestions-panel').style.display = 'none';
+      if (typeof loadDashboard === 'function') loadDashboard();
+      const panel = document.getElementById('budget-suggestions-panel');
+      if (panel) panel.style.display = 'none';
     } catch (e) {
       toast(e.message || 'Failed to create budget', 'error');
+    }
+  };
+
+  window.clearAllTxFiltersUI = function () {
+    const f = document.getElementById('tx-from-date');
+    const t = document.getElementById('tx-to-date');
+    const s = document.getElementById('tx-search');
+    if (f) f.value = '';
+    if (t) t.value = '';
+    if (s) s.value = '';
+    if (typeof clearTxTagsFilter === 'function') clearTxTagsFilter();
+    const allPill = document.querySelector('#tx-type-pills .pill-btn[data-type=""]');
+    if (typeof setTxTypeFilter === 'function') setTxTypeFilter('', allPill);
+    else if (typeof loadTransactions === 'function') loadTransactions(false);
+  };
+
+  window.toggleSavingsQuickAdjust = function (goalId, sign) {
+    const box = document.getElementById('sg-quick-' + goalId);
+    if (!box) return;
+    if (box.style.display === 'flex' && Number(box.dataset.sign) === sign) {
+      box.style.display = 'none';
+      return;
+    }
+    box.dataset.sign = String(sign);
+    box.style.display = 'flex';
+    const prefix = sign > 0 ? '+' : '−';
+    const presets = [500, 1000, 5000];
+    box.innerHTML = presets.map((amt) =>
+      `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.71rem;" onclick="applySavingsQuickAdjust('${esc(goalId)}', ${sign * amt})">${prefix}₹${amt.toLocaleString('en-IN')}</button>`
+    ).join('') +
+      `<input type="number" min="1" step="1" id="sg-custom-${esc(goalId)}" class="form-control" placeholder="Custom ₹" style="width:88px;padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;">` +
+      `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.71rem;" onclick="const v=Number(document.getElementById('sg-custom-${esc(goalId)}').value||0);if(v>0)applySavingsQuickAdjust('${esc(goalId)}',${sign}*v);">Go</button>`;
+  };
+
+  window.applySavingsQuickAdjust = async function (goalId, delta) {
+    try {
+      await _stmtPost('adjust_savings_goal', { name: goalId, delta });
+      toast(delta > 0 ? `Added ${inr(delta)}` : `Withdrew ${inr(Math.abs(delta))}`, 'success');
+      if (typeof loadSavingsGoals === 'function') await loadSavingsGoals();
+    } catch (err) {
+      toast(err.message || 'Failed to adjust goal', 'error');
     }
   };
 

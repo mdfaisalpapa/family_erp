@@ -1739,7 +1739,7 @@ def _compute_budgets(company, month=None):
 	budgets = frappe.get_all(
 		"Family Budget Limit",
 		filters={"company": company, "is_active": 1},
-		fields=["name", "budget_name", "expense_account", "period_type", "limit_amount", "is_active"],
+		fields=["name", "budget_name", "expense_account", "period_type", "limit_amount", "alert_pct", "rollover_enabled", "is_active"],
 		order_by="budget_name asc",
 	)
 	if not budgets:
@@ -1779,16 +1779,30 @@ def _compute_budgets(company, month=None):
 
 	monthly_spent = _spent_map(m_start, m_end) if acc_names else {}
 	yearly_spent = _spent_map(fy_start, fy_end) if acc_names else {}
+	has_rollover = any(cint(b.rollover_enabled) and b.period_type == "Monthly" for b in budgets)
+	if has_rollover and acc_names:
+		prev_end = add_days(getdate(m_start), -1)
+		prev_start = get_first_day(prev_end)
+		prev_monthly_spent = _spent_map(str(prev_start), str(prev_end))
+	else:
+		prev_monthly_spent = {}
 
 	out = []
 	for b in budgets:
 		limit_amt = flt(b.limit_amount, 2)
+		alert_pct = flt(b.alert_pct) if flt(b.alert_pct) > 0 else 80.0
+		rollover_enabled = bool(cint(b.rollover_enabled))
+		rollover_carry = 0.0
+		if rollover_enabled and b.period_type == "Monthly":
+			prev_sp = prev_monthly_spent.get(b.expense_account, 0.0)
+			rollover_carry = round(max(0.0, limit_amt - prev_sp), 2)
+		effective_limit = round(limit_amt + rollover_carry, 2)
 		spent = yearly_spent.get(b.expense_account, 0.0) if b.period_type == "Yearly" else monthly_spent.get(b.expense_account, 0.0)
-		remaining = flt(limit_amt - spent, 2)
-		pct = round((spent / limit_amt) * 100, 1) if limit_amt > 0 else 0.0
-		if spent > limit_amt:
+		remaining = flt(effective_limit - spent, 2)
+		pct = round((spent / effective_limit) * 100, 1) if effective_limit > 0 else 0.0
+		if spent > effective_limit:
 			status = "over"
-		elif pct >= 80.0:
+		elif pct >= alert_pct:
 			status = "warning"
 		else:
 			status = "ok"
@@ -1800,6 +1814,10 @@ def _compute_budgets(company, month=None):
 			"expense_account_name": acc_labels.get(b.expense_account, b.expense_account),
 			"period_type": b.period_type,
 			"limit_amount": limit_amt,
+			"effective_limit": effective_limit,
+			"rollover_carry": rollover_carry,
+			"alert_pct": alert_pct,
+			"rollover_enabled": 1 if rollover_enabled else 0,
 			"spent": spent,
 			"remaining": remaining,
 			"percent_used": pct,
@@ -1956,7 +1974,7 @@ def get_budgets(month=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly", is_active=1, name=None):
+def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly", is_active=1, name=None, alert_pct=80, rollover_enabled=0):
 	"""Creates or updates a Family Budget Limit strictly scoped to the user's locked Company."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -1992,6 +2010,8 @@ def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly
 	doc.expense_account = expense_account
 	doc.period_type = period_type
 	doc.limit_amount = limit_val
+	doc.alert_pct = max(1.0, min(flt(alert_pct if alert_pct not in (None, "") else 80.0), 100.0))
+	doc.rollover_enabled = 1 if cint(rollover_enabled) else 0
 	doc.is_active = 1 if cint(is_active) else 0
 	doc.flags.ignore_permissions = True
 	doc.save()
@@ -2004,6 +2024,8 @@ def save_budget(budget_name, expense_account, limit_amount, period_type="Monthly
 		"expense_account": doc.expense_account,
 		"period_type": doc.period_type,
 		"limit_amount": flt(doc.limit_amount, 2),
+		"alert_pct": flt(doc.alert_pct, 1),
+		"rollover_enabled": cint(doc.rollover_enabled),
 		"is_active": cint(doc.is_active),
 	}
 

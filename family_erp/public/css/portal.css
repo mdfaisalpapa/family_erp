@@ -12,6 +12,12 @@
   --warning-text: #b45309;
   --danger-bg: #fff1f2;
   --danger-text: #e11d48;
+  /* Compatibility aliases for inline styles across portal templates */
+  --border: var(--border-color);
+  --border-subtle: #f1f5f9;
+  --bg-card: var(--card-bg);
+  --bg-body: var(--bg-page);
+  --bg-soft: #f8fafc;
 }
 
 body {
@@ -123,6 +129,28 @@ body {
 }
 .btn-danger-outline:hover {
   background: var(--danger-bg);
+}
+.btn-sm {
+  padding: 0.28rem 0.62rem;
+  font-size: 0.78rem;
+  border-radius: 7px;
+  border: 1px solid var(--border-color);
+  background: var(--card-bg);
+  color: var(--text-main);
+  cursor: pointer;
+}
+.btn-sm:hover { background: var(--bg-soft); }
+.btn-sm.btn-primary {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.table-container thead th,
+.stmt-rows-table-wrap thead th {
+  position: sticky;
+  top: 0;
+  background: var(--card-bg);
+  z-index: 2;
 }
 
 .company-select {
