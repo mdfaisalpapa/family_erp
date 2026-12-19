@@ -159,9 +159,90 @@ def poll_and_import_statements(company=None):
     return processed
 
 
+def _mark_contra_staged_rows(staged_rows):
+    """Pair same-reference, same-amount Expense + Income rows as contra/cancelled and mark both Skipped."""
+    buckets = {}
+    for row in staged_rows or []:
+        if row.stage_status in ("Imported", "Duplicate"):
+            continue
+        ref_no = (row.reference_no or "").strip()
+        if not ref_no:
+            continue
+        t_type = row.orig_tx_type or row.tx_type
+        if t_type not in ("Expense", "Income"):
+            continue
+        key = (ref_no, round(abs(flt(row.amount)), 2))
+        buckets.setdefault(key, {"Expense": [], "Income": []})[t_type].append(row)
+
+    for (ref_no, _amt), sides in buckets.items():
+        for exp_row, inc_row in zip(sides["Expense"], sides["Income"]):
+            note = f"Contra / cancelled order (Ref: {ref_no})"
+            exp_row.stage_status = "Skipped"
+            exp_row.notes = note
+            inc_row.stage_status = "Skipped"
+            inc_row.notes = note
+
+
+def _reparse_existing_staged_rows(log_doc):
+    """Re-evaluate automation rules on already-staged rows (e.g. API/Tampermonkey logs)."""
+    for row in log_doc.staged_rows or []:
+        if row.stage_status in ("Imported", "Duplicate"):
+            continue
+        row_target = row.target_account or log_doc.target_account
+        tx_type = row.orig_tx_type or row.tx_type
+        suggested = row.suggested_account or ""
+        desc = (row.narration or "").strip()
+        ref_no = (row.reference_no or "").strip()
+        if ref_no:
+            desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
+        payload = {
+            "transaction_type": tx_type,
+            "description": desc,
+            "amount": flt(row.amount),
+            "source_account": row_target if tx_type in ("Expense", "Transfer") else suggested,
+            "destination_account": suggested if tx_type == "Expense" else (row_target if tx_type == "Income" else suggested),
+            "notes": desc,
+            "tags": [],
+        }
+        rule_res = evaluate_rules(payload, company=log_doc.company)
+        mut = rule_res.get("payload") or payload
+        if rule_res.get("skipped"):
+            row.stage_status = "Skipped"
+            matched_titles = ", ".join(
+                r.get("title") or r.get("rule_name") or ""
+                for r in (rule_res.get("matched_rules") or [])
+            )
+            row.notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+        else:
+            row.stage_status = "Pending"
+            tx_type = mut.get("transaction_type") or tx_type
+            if tx_type == "Income":
+                suggested = mut.get("source_account") or suggested
+            elif tx_type == "Transfer":
+                src = mut.get("source_account") or ""
+                dst = mut.get("destination_account") or ""
+                suggested = (src if dst == row_target else dst) or suggested
+            else:
+                suggested = mut.get("destination_account") or suggested
+            row.tx_type = tx_type
+            row.suggested_account = suggested
+            matched_titles = ", ".join(
+                r.get("title") or r.get("rule_name") or ""
+                for r in (rule_res.get("matched_rules") or [])
+            )
+            row.notes = f"Rule: {matched_titles}" if matched_titles else ""
+    _mark_contra_staged_rows(log_doc.staged_rows)
+    log_doc.rows_parsed = len(log_doc.staged_rows)
+    log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
+    log_doc.status = "Parsed"
+    log_doc.save(ignore_permissions=True)
+
+
 def parse_statement_log(log_name):
     log_doc = frappe.get_doc("Email Statement Log", log_name)
     if not log_doc.statement_rule or not log_doc.attachment_file:
+        if log_doc.staged_rows:
+            _reparse_existing_staged_rows(log_doc)
         return
     rule = frappe.get_doc("Statement Email Rule", log_doc.statement_rule)
     try:
@@ -215,6 +296,9 @@ def parse_statement_log(log_name):
                         suggested = (src if dst == row_target else dst) or suggested
                     else:
                         suggested = mut.get("destination_account") or suggested
+                    matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                    if matched_titles:
+                        notes = f"Rule: {matched_titles}"
             fam_company = ""
             fam_tx_type = ""
             fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
@@ -274,6 +358,7 @@ def parse_statement_log(log_name):
                 "row_hash": rh,
                 "notes": notes
             })
+        _mark_contra_staged_rows(log_doc.staged_rows)
         log_doc.rows_parsed = len(log_doc.staged_rows)
         log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
         log_doc.status = "Parsed"

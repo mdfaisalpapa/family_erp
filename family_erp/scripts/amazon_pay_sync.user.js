@@ -1,14 +1,18 @@
 // ==UserScript==
 // @name         Amazon Pay to Family ERP Sync
 // @namespace    http://family.local/
-// @version      1.0.0
+// @version      1.1.0
 // @description  Scrape Amazon Pay transactions and stage them in family.local (family_erp)
 // @author       Family ERP
 // @match        https://www.amazon.in/pay/history*
 // @match        https://www.amazon.in/cpe/yourpayments/transactions*
+// @match        https://www.amazon.in/your-orders/orders*
+// @match        https://www.amazon.in/gp/css/order-history*
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        unsafeWindow
+// @run-at       document-start
 // @connect      family.local
 // ==/UserScript==
 
@@ -42,65 +46,345 @@
     return `${yyyy}-${mm}-${dd}`;
   }
 
-  function scrapeTransactions() {
-    const rows = [];
-    // Amazon Pay transaction cards/rows vary slightly between /pay/history and /cpe/yourpayments/transactions
-    const selectors = [
-      "[data-testid='transaction-row']",
-      ".transaction-row",
-      ".a-box-group .a-box",
-    ];
-    let elements = [];
-    for (const sel of selectors) {
-      elements = Array.from(document.querySelectorAll(sel));
-      if (elements.length > 0) break;
-    }
-
-    for (const el of elements) {
-      const text = (el.innerText || "").trim();
-      if (!text) continue;
-
-      // Extract amount (e.g. ₹499.00 or -₹499.00 or +₹100.00)
-      const amtMatch = text.match(/([+-]?)\s*₹\s*([\d,]+(?:\.\d{1,2})?)/);
-      if (!amtMatch) continue;
-
-      const sign = amtMatch[1];
-      const amount = parseFloat(amtMatch[2].replace(/,/g, ""));
-      if (!amount || amount <= 0) continue;
-
-      const isCredit =
-        sign === "+" || /refund|cashback|received|added/i.test(text);
-      const tx_type = isCredit ? "Income" : "Expense";
-
-      // Extract date (e.g. 18 Dec 2026 or Dec 18, 2026)
-      const dateMatch = text.match(
-        /(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})/
-      );
-      const tx_date = dateMatch ? parseDate(dateMatch[1]) : "";
-      if (!tx_date) continue;
-
-      // Extract reference/order ID if present
-      const refMatch = text.match(
-        /(?:Transaction\s*ID|Order\s*ID|Ref(?:erence)?\s*No\.?)[:\s#]*([A-Za-z0-9-]+)/i
-      );
-      const reference_no = refMatch ? refMatch[1] : "";
-
-      // Build concise narration from first non-empty line
-      const lines = text
-        .split("\n")
-        .map((l) => l.trim())
-        .filter(Boolean);
-      const narration = (lines[0] || "Amazon Pay Transaction").slice(0, 140);
-
-      rows.push({
-        tx_date,
-        amount,
-        tx_type,
-        narration,
-        reference_no,
+  function scrapeAndCacheOrders() {
+    const ordersMap = GM_getValue("amazon_orders_cache", {});
+    let cards = Array.from(
+      document.querySelectorAll(".order-card, .js-order-card, [data-order-id]")
+    );
+    if (cards.length === 0) {
+      const candidates = Array.from(document.querySelectorAll("div, section")).filter((el) => {
+        const t = (el.innerText || "").trim();
+        return t.length > 30 && t.length < 2000 && /\b\d{3}-\d{7}-\d{7}\b/.test(t);
       });
+      cards = candidates.filter(
+        (el) => !candidates.some((other) => other !== el && el.contains(other))
+      );
     }
+    let added = 0;
+    let oldestOrderDate = "";
+    for (const card of cards) {
+      const text = (card.innerText || "").trim();
+      const idMatch =
+        card.getAttribute("data-order-id") ||
+        (text.match(/\b(\d{3}-\d{7}-\d{7})\b/) || [])[1];
+      if (!idMatch) continue;
+
+      const dm = text.match(/(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})/);
+      if (dm) {
+        const od = parseDate(dm[1]);
+        if (od && (!oldestOrderDate || od < oldestOrderDate)) oldestOrderDate = od;
+      }
+
+      const itemLinks = Array.from(
+        card.querySelectorAll("a[href*='/dp/'], a[href*='/gp/product/'], .yohtmlc-product-title")
+      )
+        .map((a) => (a.innerText || "").trim())
+        .filter(Boolean);
+      const items = [...new Set(itemLinks)].join("; ").slice(0, 120);
+      const shipEl = card.querySelector(".yohtmlc-recipient, [data-a-popover*='ship'], [data-a-popover]");
+      const shipMatch = text.match(/Ship\s*to\s*[:\n]\s*([^\n]+)/i);
+      const popoverAttr = (shipEl && shipEl.getAttribute("data-a-popover")) || "";
+      const pinMatch = (popoverAttr + " " + card.innerHTML + " " + text).match(/\b([1-9]\d{5})\b/);
+      const baseShip = ((shipEl && shipEl.innerText) || (shipMatch && shipMatch[1]) || "").trim();
+      const ship_to = pinMatch ? `SHIP TO:${pinMatch[1]}` : baseShip.replace(/^SHIP\s*TO\s*/i, "").trim().slice(0, 60);
+
+      ordersMap[idMatch] = {
+        items: items || "Amazon Order",
+        ship_to,
+        updated_at: new Date().toISOString().slice(0, 10),
+      };
+      added++;
+    }
+    GM_setValue("amazon_orders_cache", ordersMap);
+    return { added, total: Object.keys(ordersMap).length, oldestOrderDate };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Transaction capture (fetch/XHR hooks + <payui-transaction-history-wrapper>)
+  // ---------------------------------------------------------------------------
+  const _capturedTxMap = new Map();
+
+  function captureFromPayload(data) {
+    if (!data || typeof data !== "object") return;
+    const str = JSON.stringify(data);
+    if (!str || !str.includes("amount")) return;
+    const traverse = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      const d = obj.transactionDetails || obj;
+      if (d.amount && d.date) {
+        const key = `${d.date}_${d.amount}_${d.authenticator || ""}_${obj.transactionDetailPageURL || ""}`;
+        _capturedTxMap.set(key, obj.transactionDetails ? obj : { transactionDetails: d });
+        return;
+      }
+      Object.values(obj).forEach(traverse);
+    };
+    traverse(data);
+  }
+
+  // Hook fetch & XHR in page context
+  try {
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    const origFetch = pageWin.fetch;
+    pageWin.fetch = async function (...args) {
+      const res = await origFetch.apply(this, args);
+      try {
+        res.clone().json().then(captureFromPayload).catch(() => {});
+      } catch (e) {}
+      return res;
+    };
+    const origOpen = pageWin.XMLHttpRequest.prototype.open;
+    pageWin.XMLHttpRequest.prototype.open = function (...args) {
+      this.addEventListener("load", function () {
+        try {
+          captureFromPayload(JSON.parse(this.responseText));
+        } catch (e) {}
+      });
+      return origOpen.apply(this, args);
+    };
+  } catch (e) {}
+
+  function seedFromWrapper() {
+    const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
+    const w = pageWin.document.querySelector("payui-transaction-history-wrapper");
+    if (!w) return;
+    let raw = null;
+    try {
+      raw = w.transactions;
+    } catch (e) {}
+    if (!raw) raw = w.getAttribute("transactions");
+    if (!raw) return;
+    try {
+      captureFromPayload(typeof raw === "string" ? JSON.parse(raw) : raw);
+    } catch (e) {}
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    seedFromWrapper();
+    new MutationObserver(seedFromWrapper).observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["transactions"],
+    });
+  });
+
+  function oldestCapturedDate() {
+    let o = "";
+    for (const it of _capturedTxMap.values()) {
+      const d = it.transactionDetails || {};
+      const t = parseDate(d.authenticatorThree || "") || (d.date ? String(d.date).slice(0, 10) : "");
+      if (t && (!o || t < o)) o = t;
+    }
+    const w = document.querySelector("payui-transaction-history-wrapper");
+    const lv = w && w.shadowRoot && w.shadowRoot.querySelector("payui-transaction-history-list-view");
+    if (lv && lv.shadowRoot) {
+      const matches = (lv.shadowRoot.innerHTML || "").match(/\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}\b/g) || [];
+      for (const m of matches) {
+        const t = parseDate(m);
+        if (t && (!o || t < o)) o = t;
+      }
+    }
+    return o;
+  }
+
+  function scrollEverything(nudge) {
+    let moved = false;
+
+    if (nudge) {
+      window.scrollBy(0, -Math.round(window.innerHeight * 0.6));
+      setTimeout(() => window.scrollBy(0, Math.round(window.innerHeight * 0.6)), 400);
+    }
+
+    const prevY = window.scrollY;
+    window.scrollBy(0, Math.round(window.innerHeight * 0.85) || 600);
+    if (window.scrollY === prevY) {
+      document.documentElement.scrollTop += Math.round(window.innerHeight * 0.85) || 600;
+    }
+    if (window.scrollY !== prevY) moved = true;
+
+    try {
+      ["keydown", "keyup"].forEach((type) =>
+        (document.activeElement || document.body).dispatchEvent(
+          new KeyboardEvent(type, { key: "PageDown", code: "PageDown", keyCode: 34, which: 34, bubbles: true })
+        )
+      );
+    } catch (e) {}
+
+    const walk = (root) => {
+      root.querySelectorAll("*").forEach((el) => {
+        try {
+          if (
+            el.scrollHeight > el.clientHeight + 20 &&
+            /(auto|scroll)/.test(getComputedStyle(el).overflowY)
+          ) {
+            const prev = el.scrollTop;
+            el.scrollTop += Math.round(el.clientHeight * 0.85) || 300;
+            if (el.scrollTop !== prev) moved = true;
+          }
+          if (
+            /^(button|a)$/i.test(el.tagName) &&
+            /load more|show more|view more/i.test(el.innerText || "")
+          ) {
+            el.click();
+          }
+        } catch (e) {}
+        if (el.shadowRoot) walk(el.shadowRoot);
+      });
+    };
+    walk(document);
+
+    return moved;
+  }
+
+  function scrapeTransactions() {
+    const ordersMap = GM_getValue("amazon_orders_cache", {});
+    const rows = [];
+
+    seedFromWrapper();
+    const wrapper = document.querySelector("payui-transaction-history-wrapper");
+
+    const parseCapturedMap = () => {
+      const out = [];
+      for (const item of _capturedTxMap.values()) {
+        const d = item.transactionDetails || {};
+        if (d.status && d.status !== "SUCCESS") continue;
+        const amount = parseFloat(String(d.amount || "0").replace(/,/g, ""));
+        if (!amount || amount <= 0) continue;
+
+        const modeRaw = String(d.authenticatorTwo || "");
+        if (/\b(credit|debit|upi|net\s*banking)\b/i.test(modeRaw)) continue;
+        const payment_mode = /voucher/i.test(modeRaw + " " + (d.authenticator || ""))
+          ? "Voucher"
+          : "Amazon Pay";
+
+        const tx_date =
+          parseDate(d.authenticatorThree || "") ||
+          (d.date ? String(d.date).slice(0, 10) : "");
+        if (!tx_date) continue;
+
+        const tx_type = d.type === "CREDIT" ? "Income" : "Expense";
+
+        let reference_no = "";
+        const url = item.transactionDetailPageURL || "";
+        const oidMatch = url.match(/orderId=([^&]+)/i);
+        if (oidMatch) {
+          reference_no = decodeURIComponent(oidMatch[1]).split(",")[0].trim();
+        }
+
+        let narration = [modeRaw, d.authenticator].filter(Boolean).join(" - ") || "Amazon Pay Transaction";
+        if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
+          narration = `${modeRaw || "Amazon Pay"} - ${ordersMap[reference_no].items} (${reference_no})`;
+        }
+
+        out.push({
+          tx_date,
+          amount,
+          tx_type,
+          payment_mode,
+          narration: narration.slice(0, 140),
+          reference_no,
+        });
+      }
+      return out;
+    };
+
+    if (_capturedTxMap.size > 0) {
+      const capturedRows = parseCapturedMap();
+      if (capturedRows.length > 0) return capturedRows;
+    }
+
+    const lv = wrapper && wrapper.shadowRoot && wrapper.shadowRoot.querySelector("payui-transaction-history-list-view");
+    if (lv && lv.shadowRoot) {
+      const hasAmtAndDate = (txt) =>
+        /₹\s*[\d,]+(?:\.\d{1,2})?/.test(txt) &&
+        /(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})/.test(txt);
+      const lvCandidates = Array.from(lv.shadowRoot.querySelectorAll("*")).filter((el) => {
+        const t = (el.innerText || "").trim();
+        return t.length > 10 && t.length < 500 && hasAmtAndDate(t);
+      });
+      const lvCards = lvCandidates.filter(
+        (el) => !lvCandidates.some((other) => other !== el && el.contains(other))
+      );
+      if (lvCards.length > 0) {
+        for (const el of lvCards) {
+          const text = (el.innerText || "").trim();
+          if (!text || /\bfailed\b/i.test(text)) continue;
+          const amtMatch = text.match(/([+-]?)\s*₹\s*([\d,]+(?:\.\d{1,2})?)/);
+          if (!amtMatch) continue;
+          const amount = parseFloat(amtMatch[2].replace(/,/g, ""));
+          if (!amount || amount <= 0) continue;
+          if (/\b(credit\s*card|debit\s*card|upi|net\s*banking)\b/i.test(text)) continue;
+          const payment_mode = /voucher|gift\s*card/i.test(text) ? "Voucher" : "Amazon Pay";
+          const isCredit = amtMatch[1] === "+" || /refund|cashback|received|added/i.test(text);
+          const tx_type = isCredit ? "Income" : "Expense";
+          const dateMatch = text.match(
+            /(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})/
+          );
+          const tx_date = dateMatch ? parseDate(dateMatch[1]) : "";
+          if (!tx_date) continue;
+          const lines = text
+            .split("\n")
+            .map((l) => l.trim())
+            .filter(
+              (l) =>
+                l &&
+                !/^[+-]?\s*₹\s*[\d,]+/.test(l) &&
+                !/^\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}/.test(l) &&
+                l !== ">"
+            );
+          let reference_no = "";
+          const linkEl = el.tagName === "A" ? el : (el.querySelector && el.querySelector("a[href*='orderId='], a[href*='orderID=']"));
+          if (linkEl && linkEl.href) {
+            const om = linkEl.href.match(/orderId=([^&]+)/i);
+            if (om) reference_no = decodeURIComponent(om[1]).split(",")[0].trim();
+          }
+          let narration = (lines.slice(0, 2).join(" - ") || "Amazon Pay Transaction");
+          if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
+            narration = `${lines[0] || "Amazon Pay"} - ${ordersMap[reference_no].items} (${reference_no})`;
+          }
+          rows.push({ tx_date, amount, tx_type, payment_mode, narration: narration.slice(0, 140), reference_no });
+        }
+        if (rows.length > 0) return rows;
+      }
+    }
+
     return rows;
+  }
+
+  function detectAccountHolder() {
+    let customerId = "";
+    const wrapper = document.querySelector("payui-transaction-history-wrapper");
+    if (wrapper && wrapper.getAttribute("input_context")) {
+      try {
+        const ctx = JSON.parse(wrapper.getAttribute("input_context"));
+        customerId = ctx.customerId || "";
+      } catch (e) {}
+    }
+
+    if (customerId) {
+      const saved = GM_getValue("amazon_holder_" + customerId, "");
+      if (saved) return saved;
+    }
+
+    const navEl = document.querySelector("#nav-link-accountList-nav-line-1");
+    const navText = (navEl ? navEl.innerText : "").replace(/^Hello,?\s*/i, "").trim();
+    const deliverEl = document.querySelector("#glow-ingress-line1");
+    const deliverText = (deliverEl ? deliverEl.innerText : "").replace(/^Deliver\s+to\s+/i, "").trim();
+    const hint = (navText && !/sign\s*in/i.test(navText) && navText.length > 2)
+      ? navText.replace(/\.+$/, "").trim()
+      : deliverText;
+
+    if (customerId) {
+      const entered = prompt(
+        `Enter Family ERP account holder name for this Amazon account (${customerId}) — e.g. Faisal, Saba, A. Raasheeda Fathima, Saba Ammi:`,
+        hint || ""
+      );
+      if (entered && entered.trim()) {
+        GM_setValue("amazon_holder_" + customerId, entered.trim());
+        return entered.trim();
+      }
+    }
+    return hint || "";
   }
 
   function pushToFamilyErp(transactions, btn) {
@@ -110,54 +394,101 @@
       return;
     }
 
+    const account_holder = detectAccountHolder();
     btn.disabled = true;
-    btn.textContent = `Syncing ${transactions.length}...`;
+    btn.textContent = `Checking last date${account_holder ? ` (${account_holder})` : ""}...`;
+
+    function scrollUntilDate(lastDate, cb) {
+      seedFromWrapper();
+      let lastSize = -1;
+      let stale = 0;
+      let ticks = 0;
+      const MAX_TICKS = 60;
+      const MAX_STALE = 8;
+      const timer = setInterval(() => {
+        ticks++;
+        seedFromWrapper();
+        const size = _capturedTxMap.size;
+        const oldest = oldestCapturedDate();
+        btn.textContent = `Loading history (${size} tx, oldest ${oldest || "..."})...`;
+
+        if (lastDate && oldest && oldest < lastDate) {
+          clearInterval(timer);
+          cb(scrapeTransactions());
+          return;
+        }
+
+        const moved = scrollEverything(stale >= 2);
+
+        if (size !== lastSize) {
+          stale = 0;
+          lastSize = size;
+        } else if (!moved) {
+          stale++;
+        }
+
+        if (stale >= MAX_STALE || ticks >= MAX_TICKS) {
+          clearInterval(timer);
+          cb(scrapeTransactions());
+        }
+      }, 1000);
+    }
+
+    const finishPaySync = (txsToSend, fromDate) => {
+      if (!txsToSend.length) {
+        btn.disabled = false;
+        btn.textContent = fromDate ? `Up to date (since ${fromDate})` : "No new transactions";
+        return;
+      }
+      GM_setValue("amazon_pending_pay_txs", txsToSend);
+      GM_setValue("amazon_auto_order_sync", {
+        active: true,
+        lastDate: fromDate || "",
+        account_holder: account_holder || "",
+      });
+      btn.textContent = `Cached ${txsToSend.length} pay tx. Opening Orders...`;
+      window.location.href = "https://www.amazon.in/your-orders/orders";
+    };
 
     GM_xmlhttpRequest({
-      method: "POST",
+      method: "GET",
       anonymous: true,
-      url: `${baseUrl}/api/method/family_erp.api.portal.ingest_amazon_pay_transactions`,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `token ${apiToken}`,
-      },
-      data: JSON.stringify({ transactions }),
+      url: `${baseUrl}/api/method/family_erp.api.portal.get_amazon_last_tx_date?account_holder=${encodeURIComponent(account_holder || "")}`,
+      headers: { Authorization: `token ${apiToken}` },
       onload: function (res) {
-        btn.disabled = false;
+        let lastDate = "";
         try {
           const data = JSON.parse(res.responseText);
-          const msg = data.message || {};
-          if (res.status >= 200 && res.status < 300 && msg.ok) {
-            btn.textContent = `Synced: ${msg.added} new, ${msg.skipped} skipped`;
-          } else {
-            console.error("Family ERP error:", res.responseText);
-            btn.textContent = "Sync Failed (check console)";
-          }
-        } catch (e) {
-          console.error("Parse error:", e, res.responseText);
-          btn.textContent = "Sync Failed (check console)";
-        }
+          lastDate = (data.message && data.message.last_date) || "";
+        } catch (e) {}
+        scrollUntilDate(lastDate, (allTxs) => {
+          const filtered = lastDate
+            ? allTxs.filter((t) => t.tx_date >= lastDate)
+            : allTxs;
+          finishPaySync(filtered, lastDate);
+        });
       },
-      onerror: function (err) {
-        btn.disabled = false;
-        console.error("Network error:", err);
-        btn.textContent = "Sync Error (check console)";
+      onerror: function () {
+        finishPaySync(transactions, "");
       },
     });
   }
 
   function injectButton() {
     if (document.getElementById("family-erp-sync-btn")) return;
+    const isOrdersPage =
+      window.location.pathname.includes("/your-orders") ||
+      window.location.pathname.includes("/order-history");
     const btn = document.createElement("button");
     btn.id = "family-erp-sync-btn";
-    btn.textContent = "Sync to Family ERP";
+    btn.textContent = isOrdersPage ? "Cache Orders for Pay Sync" : "Sync to Family ERP";
     Object.assign(btn.style, {
       position: "fixed",
       bottom: "20px",
       right: "20px",
       zIndex: "99999",
       padding: "10px 16px",
-      backgroundColor: "#2563eb",
+      backgroundColor: isOrdersPage ? "#059669" : "#2563eb",
       color: "#ffffff",
       border: "none",
       borderRadius: "8px",
@@ -168,6 +499,11 @@
     });
 
     btn.addEventListener("click", () => {
+      if (isOrdersPage) {
+        const res = scrapeAndCacheOrders();
+        btn.textContent = `Cached ${res.added} orders (${res.total} total)`;
+        return;
+      }
       const txs = scrapeTransactions();
       if (!txs.length) {
         alert(
@@ -179,6 +515,83 @@
     });
 
     document.body.appendChild(btn);
+
+    if (isOrdersPage) {
+      const autoState = GM_getValue("amazon_auto_order_sync", null);
+      if (autoState && autoState.active) {
+        btn.disabled = true;
+        const res = scrapeAndCacheOrders();
+        const lastDate = autoState.lastDate || "";
+        const nextLink = document.querySelector(".a-pagination .a-last:not(.a-disabled) a");
+        if (nextLink && (!lastDate || !res.oldestOrderDate || res.oldestOrderDate >= lastDate)) {
+          btn.textContent = `Cached ${res.total} orders (oldest ${res.oldestOrderDate || "..."}). Next page...`;
+          setTimeout(() => nextLink.click(), 1200);
+        } else {
+          GM_setValue("amazon_auto_order_sync", null);
+          const pendingTxs = GM_getValue("amazon_pending_pay_txs", []);
+          const ordersMap = GM_getValue("amazon_orders_cache", {});
+          const linked = pendingTxs.map((tx) => {
+            if (tx.reference_no && ordersMap[tx.reference_no]) {
+              const o = ordersMap[tx.reference_no];
+              const shipPart = o.ship_to ? `[${o.ship_to}] ` : "";
+              return {
+                ...tx,
+                narration: `${tx.payment_mode || "Amazon Pay"} - ${shipPart}${o.items || "Order"} (${tx.reference_no})`.slice(0, 140),
+              };
+            }
+            return tx;
+          });
+          GM_setValue("amazon_pending_pay_txs", []);
+          const { baseUrl, apiToken } = getConfig();
+          btn.textContent = `Syncing ${linked.length} linked tx...`;
+          GM_xmlhttpRequest({
+            method: "POST",
+            anonymous: true,
+            url: `${baseUrl}/api/method/family_erp.api.portal.ingest_amazon_pay_transactions`,
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `token ${apiToken}`,
+            },
+            data: JSON.stringify({
+              transactions: linked,
+              account_holder: autoState.account_holder || "",
+            }),
+            onload: function (r) {
+              btn.disabled = false;
+              try {
+                const d = JSON.parse(r.responseText);
+                const m = d.message || {};
+                btn.textContent = m.ok ? `Synced: ${m.added} new, ${m.skipped} skipped` : "Sync Failed";
+                if (m.ok && m.skipped_details && m.skipped_details.length) {
+                  let box = document.getElementById("family-erp-skipped-box");
+                  if (box) box.remove();
+                  box = document.createElement("div");
+                  box.id = "family-erp-skipped-box";
+                  Object.assign(box.style, {
+                    position: "fixed", bottom: "66px", right: "20px", zIndex: "99999",
+                    maxWidth: "420px", maxHeight: "260px", overflowY: "auto",
+                    background: "#fff", color: "#111", border: "1px solid #cbd5e1",
+                    borderRadius: "8px", padding: "10px 12px", fontSize: "12px",
+                    boxShadow: "0 4px 16px rgba(0,0,0,0.2)",
+                  });
+                  const rowsHtml = m.skipped_details
+                    .map((s) => `<li style="margin-bottom:4px;"><b>${s.tx_date}</b> ₹${s.amount} — ${s.narration} <span style="color:#b45309;">(${s.reason})</span></li>`)
+                    .join("");
+                  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:700;"><span>Skipped (${m.skipped_details.length})</span><button type="button" style="border:none;background:none;cursor:pointer;font-size:15px;" onclick="this.closest('#family-erp-skipped-box').remove()">×</button></div><ul style="margin:0;padding-left:16px;">${rowsHtml}</ul>`;
+                  document.body.appendChild(box);
+                }
+              } catch (e) {
+                btn.textContent = "Sync Failed";
+              }
+            },
+            onerror: function () {
+              btn.disabled = false;
+              btn.textContent = "Sync Error";
+            },
+          });
+        }
+      }
+    }
   }
 
   window.addEventListener("load", injectButton);

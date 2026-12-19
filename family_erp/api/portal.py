@@ -3789,9 +3789,54 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 
 
 @frappe.whitelist(methods=["POST"])
-def ingest_amazon_pay_transactions(transactions, target_account=None):
+def delete_statement_log(log_name):
+	"""Delete an unimported Email Statement Log from the portal."""
+	doc = frappe.get_doc("Email Statement Log", log_name)
+	if doc.status == "Imported":
+		frappe.throw(_("Cannot delete an already imported statement log."))
+	doc.flags.ignore_permissions = True
+	doc.delete()
+	frappe.db.commit()
+	return {"ok": True}
+
+
+@frappe.whitelist()
+def get_amazon_last_tx_date(account_holder=None):
+	"""Return the latest posting_date for the matching Amazon Pay account."""
+	company = (
+		frappe.defaults.get_user_default("Company")
+		or frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	)
+	holder = str(account_holder or "").strip()
+	acct = (
+		holder
+		and frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
+			"name",
+		)
+	) or frappe.db.get_value(
+		"Account",
+		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+		"name",
+	)
+	if not acct:
+		return {"last_date": None, "account": None}
+
+	last_date = frappe.db.get_value(
+		"GL Entry",
+		{"account": acct, "is_cancelled": 0},
+		"posting_date",
+		order_by="posting_date desc",
+	)
+	return {"last_date": str(last_date) if last_date else None, "account": acct}
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None):
 	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
 	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
+	from family_erp.utils.rules_engine import evaluate_rules
 
 	if isinstance(transactions, str):
 		transactions = json.loads(transactions)
@@ -3805,15 +3850,44 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 	if not company:
 		frappe.throw(_("Could not determine primary company"))
 
-	if not target_account:
-		target_account = frappe.db.get_value(
+	holder = str(account_holder or "").strip()
+	pay_account = target_account or (
+		holder
+		and frappe.db.get_value(
 			"Account",
-			{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
 			"name",
 		)
+	) or frappe.db.get_value(
+		"Account",
+		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+		"name",
+	)
+	voucher_account = (
+		(
+			holder
+			and frappe.db.get_value(
+				"Account",
+				{"company": company, "account_name": ["like", f"%Amazon Voucher%{holder}%"], "is_group": 0},
+				"name",
+			)
+		)
+		or frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Amazon Voucher%"], "is_group": 0},
+			"name",
+		)
+		or frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Gift%"], "is_group": 0},
+			"name",
+		)
+		or pay_account
+	)
 
-	staged_rows = []
+	streams = {"Amazon Pay": [], "Voucher": []}
 	skipped = 0
+	skipped_details = []
 	seen_hashes = {}
 
 	for idx, tx in enumerate(transactions, start=1):
@@ -3822,11 +3896,15 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 		narration = str(tx.get("narration") or "").strip()
 		if not tx_date or amount <= 0 or not narration:
 			skipped += 1
+			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration, "reason": "Missing date/amount/narration"})
 			continue
 
 		tx_type = str(tx.get("tx_type") or "Expense").strip()
 		if tx_type not in ("Expense", "Income", "Transfer"):
 			tx_type = "Expense"
+
+		mode = "Voucher" if str(tx.get("payment_mode") or "").strip().lower() == "voucher" else "Amazon Pay"
+		row_target_account = voucher_account if mode == "Voucher" else pay_account
 
 		item = {
 			"tx_date": tx_date,
@@ -3835,58 +3913,132 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 			"narration": narration,
 			"reference_no": str(tx.get("reference_no") or "").strip(),
 		}
-		account_key = target_account or "Amazon Pay"
+		account_key = row_target_account or mode
 		base_hash = _compute_row_hash(account_key, item, occurrence=1)
 		occ = seen_hashes.get(base_hash, 0) + 1
 		seen_hashes[base_hash] = occ
 		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
 
-		if _duplicate_reason(account_key, item, row_hash, occurrence=occ):
+		dup_reason = _duplicate_reason(account_key, item, row_hash, occurrence=occ)
+		if dup_reason:
 			skipped += 1
+			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration[:60], "reason": str(dup_reason)})
 			continue
 
-		staged_rows.append(
+		matched_rule = None
+		try:
+			matched_rule = evaluate_rules(
+				{
+					"description": narration,
+					"tx_type": tx_type,
+					"amount": amount,
+					"source_account": row_target_account,
+				},
+				company=company,
+			)
+		except Exception:
+			matched_rule = None
+
+		matched_payload = (matched_rule or {}).get("payload") or {}
+		counter_acct = (
+			matched_payload.get("counter_account")
+			or matched_payload.get("destination_account")
+			or matched_payload.get("to_account")
+			or ""
+		)
+		if counter_acct == row_target_account:
+			counter_acct = matched_payload.get("source_account") or ""
+		stage_status = "Pending"
+
+		streams[mode].append(
 			{
-				"line_no": len(staged_rows) + 1,
+				"line_no": len(streams[mode]) + 1,
 				"tx_date": tx_date,
 				"tx_type": tx_type,
 				"orig_tx_type": tx_type,
 				"amount": amount,
 				"narration": narration,
 				"reference_no": item["reference_no"],
-				"target_account": target_account,
-				"stage_status": "Pending",
+				"target_account": row_target_account,
+				"suggested_account": counter_acct,
+				"stage_status": stage_status,
 				"row_hash": row_hash,
 			}
 		)
 
-	if not staged_rows:
+	# Clear any previous unimported Amazon Tampermonkey logs before staging fresh ones
+	old_logs = frappe.get_all(
+		"Email Statement Log",
+		filters={"from_address": "tampermonkey@amazon.in", "status": ["!=", "Imported"]},
+		pluck="name",
+	)
+	for old_name in old_logs:
+		frappe.delete_doc("Email Statement Log", old_name, ignore_permissions=True)
+
+	total_added = sum(len(v) for v in streams.values())
+	if not total_added:
+		frappe.db.commit()
 		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
 
-	log_doc = frappe.get_doc(
-		{
-			"doctype": "Email Statement Log",
-			"message_id": f"amazon-pay-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
-			"received_on": frappe.utils.now_datetime(),
-			"status": "Parsed",
-			"from_address": "tampermonkey@amazon.in",
-			"subject": f"Amazon Pay Sync ({len(staged_rows)} transactions)",
-			"company": company,
-			"target_account": target_account,
-			"rows_parsed": len(staged_rows),
-			"staged_rows": staged_rows,
-		}
-	)
-	log_doc.flags.ignore_permissions = True
-	log_doc.insert()
+	log_names = []
+	for mode, rows in streams.items():
+		if not rows:
+			continue
+		acct = voucher_account if mode == "Voucher" else pay_account
+		log_doc = frappe.get_doc(
+			{
+				"doctype": "Email Statement Log",
+				"message_id": f"amazon-{mode.lower().replace(' ', '-')}-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
+				"received_on": frappe.utils.now_datetime(),
+				"status": "Parsed",
+				"from_address": "tampermonkey@amazon.in",
+				"subject": f"Amazon {mode} Sync ({len(rows)} transactions)",
+				"company": company,
+				"target_account": acct,
+				"rows_parsed": len(rows),
+				"staged_rows": rows,
+			}
+		)
+		log_doc.flags.ignore_permissions = True
+		log_doc.insert()
+		log_names.append(log_doc.name)
+
 	frappe.db.commit()
 
 	return {
 		"ok": True,
-		"log_name": log_doc.name,
-		"added": len(staged_rows),
+		"log_name": log_names[0] if log_names else None,
+		"log_names": log_names,
+		"added": total_added,
 		"skipped": skipped,
+		"skipped_details": skipped_details,
 	}
+
+
+@frappe.whitelist()
+def download_tneb_userscript():
+	"""Serve the TNEB Tampermonkey userscript configured for the current site."""
+	import os
+	from urllib.parse import urlparse
+
+	script_path = frappe.get_app_path("family_erp", "scripts", "tneb_sync.user.js")
+	if not os.path.exists(script_path):
+		frappe.throw(_("TNEB userscript file not found."), frappe.DoesNotExistError)
+
+	with open(script_path, "r", encoding="utf-8") as f:
+		content = f.read()
+
+	site_url = frappe.utils.get_url().rstrip("/")
+	site_host = urlparse(site_url).hostname or "family.local"
+	content = (
+		content.replace("http://family.local:8000", site_url)
+		.replace("// @connect      family.local", f"// @connect      {site_host}")
+		.replace("// @namespace    http://family.local/", f"// @namespace    {site_url}/")
+	)
+
+	frappe.local.response.filename = "tneb_sync.user.js"
+	frappe.local.response.filecontent = content.encode("utf-8")
+	frappe.local.response.type = "download"
 
 
 @frappe.whitelist(methods=["POST"])
@@ -4306,9 +4458,54 @@ def update_staged_row_fields(
 
 
 @frappe.whitelist(methods=["POST"])
-def ingest_amazon_pay_transactions(transactions, target_account=None):
+def delete_statement_log(log_name):
+	"""Delete an unimported Email Statement Log from the portal."""
+	doc = frappe.get_doc("Email Statement Log", log_name)
+	if doc.status == "Imported":
+		frappe.throw(_("Cannot delete an already imported statement log."))
+	doc.flags.ignore_permissions = True
+	doc.delete()
+	frappe.db.commit()
+	return {"ok": True}
+
+
+@frappe.whitelist()
+def get_amazon_last_tx_date(account_holder=None):
+	"""Return the latest posting_date for the matching Amazon Pay account."""
+	company = (
+		frappe.defaults.get_user_default("Company")
+		or frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	)
+	holder = str(account_holder or "").strip()
+	acct = (
+		holder
+		and frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
+			"name",
+		)
+	) or frappe.db.get_value(
+		"Account",
+		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+		"name",
+	)
+	if not acct:
+		return {"last_date": None, "account": None}
+
+	last_date = frappe.db.get_value(
+		"GL Entry",
+		{"account": acct, "is_cancelled": 0},
+		"posting_date",
+		order_by="posting_date desc",
+	)
+	return {"last_date": str(last_date) if last_date else None, "account": acct}
+
+
+@frappe.whitelist(methods=["POST"])
+def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None):
 	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
 	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
+	from family_erp.utils.rules_engine import evaluate_rules
 
 	if isinstance(transactions, str):
 		transactions = json.loads(transactions)
@@ -4322,15 +4519,44 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 	if not company:
 		frappe.throw(_("Could not determine primary company"))
 
-	if not target_account:
-		target_account = frappe.db.get_value(
+	holder = str(account_holder or "").strip()
+	pay_account = target_account or (
+		holder
+		and frappe.db.get_value(
 			"Account",
-			{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
 			"name",
 		)
+	) or frappe.db.get_value(
+		"Account",
+		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
+		"name",
+	)
+	voucher_account = (
+		(
+			holder
+			and frappe.db.get_value(
+				"Account",
+				{"company": company, "account_name": ["like", f"%Amazon Voucher%{holder}%"], "is_group": 0},
+				"name",
+			)
+		)
+		or frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Amazon Voucher%"], "is_group": 0},
+			"name",
+		)
+		or frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": ["like", "%Gift%"], "is_group": 0},
+			"name",
+		)
+		or pay_account
+	)
 
-	staged_rows = []
+	streams = {"Amazon Pay": [], "Voucher": []}
 	skipped = 0
+	skipped_details = []
 	seen_hashes = {}
 
 	for idx, tx in enumerate(transactions, start=1):
@@ -4339,11 +4565,15 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 		narration = str(tx.get("narration") or "").strip()
 		if not tx_date or amount <= 0 or not narration:
 			skipped += 1
+			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration, "reason": "Missing date/amount/narration"})
 			continue
 
 		tx_type = str(tx.get("tx_type") or "Expense").strip()
 		if tx_type not in ("Expense", "Income", "Transfer"):
 			tx_type = "Expense"
+
+		mode = "Voucher" if str(tx.get("payment_mode") or "").strip().lower() == "voucher" else "Amazon Pay"
+		row_target_account = voucher_account if mode == "Voucher" else pay_account
 
 		item = {
 			"tx_date": tx_date,
@@ -4352,58 +4582,132 @@ def ingest_amazon_pay_transactions(transactions, target_account=None):
 			"narration": narration,
 			"reference_no": str(tx.get("reference_no") or "").strip(),
 		}
-		account_key = target_account or "Amazon Pay"
+		account_key = row_target_account or mode
 		base_hash = _compute_row_hash(account_key, item, occurrence=1)
 		occ = seen_hashes.get(base_hash, 0) + 1
 		seen_hashes[base_hash] = occ
 		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
 
-		if _duplicate_reason(account_key, item, row_hash, occurrence=occ):
+		dup_reason = _duplicate_reason(account_key, item, row_hash, occurrence=occ)
+		if dup_reason:
 			skipped += 1
+			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration[:60], "reason": str(dup_reason)})
 			continue
 
-		staged_rows.append(
+		matched_rule = None
+		try:
+			matched_rule = evaluate_rules(
+				{
+					"description": narration,
+					"tx_type": tx_type,
+					"amount": amount,
+					"source_account": row_target_account,
+				},
+				company=company,
+			)
+		except Exception:
+			matched_rule = None
+
+		matched_payload = (matched_rule or {}).get("payload") or {}
+		counter_acct = (
+			matched_payload.get("counter_account")
+			or matched_payload.get("destination_account")
+			or matched_payload.get("to_account")
+			or ""
+		)
+		if counter_acct == row_target_account:
+			counter_acct = matched_payload.get("source_account") or ""
+		stage_status = "Pending"
+
+		streams[mode].append(
 			{
-				"line_no": len(staged_rows) + 1,
+				"line_no": len(streams[mode]) + 1,
 				"tx_date": tx_date,
 				"tx_type": tx_type,
 				"orig_tx_type": tx_type,
 				"amount": amount,
 				"narration": narration,
 				"reference_no": item["reference_no"],
-				"target_account": target_account,
-				"stage_status": "Pending",
+				"target_account": row_target_account,
+				"suggested_account": counter_acct,
+				"stage_status": stage_status,
 				"row_hash": row_hash,
 			}
 		)
 
-	if not staged_rows:
+	# Clear any previous unimported Amazon Tampermonkey logs before staging fresh ones
+	old_logs = frappe.get_all(
+		"Email Statement Log",
+		filters={"from_address": "tampermonkey@amazon.in", "status": ["!=", "Imported"]},
+		pluck="name",
+	)
+	for old_name in old_logs:
+		frappe.delete_doc("Email Statement Log", old_name, ignore_permissions=True)
+
+	total_added = sum(len(v) for v in streams.values())
+	if not total_added:
+		frappe.db.commit()
 		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
 
-	log_doc = frappe.get_doc(
-		{
-			"doctype": "Email Statement Log",
-			"message_id": f"amazon-pay-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
-			"received_on": frappe.utils.now_datetime(),
-			"status": "Parsed",
-			"from_address": "tampermonkey@amazon.in",
-			"subject": f"Amazon Pay Sync ({len(staged_rows)} transactions)",
-			"company": company,
-			"target_account": target_account,
-			"rows_parsed": len(staged_rows),
-			"staged_rows": staged_rows,
-		}
-	)
-	log_doc.flags.ignore_permissions = True
-	log_doc.insert()
+	log_names = []
+	for mode, rows in streams.items():
+		if not rows:
+			continue
+		acct = voucher_account if mode == "Voucher" else pay_account
+		log_doc = frappe.get_doc(
+			{
+				"doctype": "Email Statement Log",
+				"message_id": f"amazon-{mode.lower().replace(' ', '-')}-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}-{frappe.generate_hash(length=6)}",
+				"received_on": frappe.utils.now_datetime(),
+				"status": "Parsed",
+				"from_address": "tampermonkey@amazon.in",
+				"subject": f"Amazon {mode} Sync ({len(rows)} transactions)",
+				"company": company,
+				"target_account": acct,
+				"rows_parsed": len(rows),
+				"staged_rows": rows,
+			}
+		)
+		log_doc.flags.ignore_permissions = True
+		log_doc.insert()
+		log_names.append(log_doc.name)
+
 	frappe.db.commit()
 
 	return {
 		"ok": True,
-		"log_name": log_doc.name,
-		"added": len(staged_rows),
+		"log_name": log_names[0] if log_names else None,
+		"log_names": log_names,
+		"added": total_added,
 		"skipped": skipped,
+		"skipped_details": skipped_details,
 	}
+
+
+@frappe.whitelist()
+def download_tneb_userscript():
+	"""Serve the TNEB Tampermonkey userscript configured for the current site."""
+	import os
+	from urllib.parse import urlparse
+
+	script_path = frappe.get_app_path("family_erp", "scripts", "tneb_sync.user.js")
+	if not os.path.exists(script_path):
+		frappe.throw(_("TNEB userscript file not found."), frappe.DoesNotExistError)
+
+	with open(script_path, "r", encoding="utf-8") as f:
+		content = f.read()
+
+	site_url = frappe.utils.get_url().rstrip("/")
+	site_host = urlparse(site_url).hostname or "family.local"
+	content = (
+		content.replace("http://family.local:8000", site_url)
+		.replace("// @connect      family.local", f"// @connect      {site_host}")
+		.replace("// @namespace    http://family.local/", f"// @namespace    {site_url}/")
+	)
+
+	frappe.local.response.filename = "tneb_sync.user.js"
+	frappe.local.response.filecontent = content.encode("utf-8")
+	frappe.local.response.type = "download"
 
 
 @frappe.whitelist(methods=["POST"])

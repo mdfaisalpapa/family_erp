@@ -137,6 +137,16 @@
     return readings;
   }
 
+  function markDetconwsDone(shouldClose) {
+    if (window.location.pathname.includes("detconws.php")) {
+      const done = GM_getValue("tneb_completed_tabs", 0);
+      GM_setValue("tneb_completed_tabs", done + 1);
+      if (shouldClose) {
+        setTimeout(() => window.close(), 600);
+      }
+    }
+  }
+
   function pushToFamilyErp(readings, btn) {
     const { baseUrl, apiToken } = getConfig();
     if (!apiToken) {
@@ -164,22 +174,23 @@
           if (res.status >= 200 && res.status < 300 && msg.ok) {
             const unmatched = (msg.unmatched_services || []).length;
             btn.textContent = `Synced: ${msg.added} new, ${msg.skipped} skipped${unmatched ? ` (${unmatched} unmatched)` : ""}`;
-            if (window.location.pathname.includes("detconws.php")) {
-              setTimeout(() => window.close(), 800);
-            }
+            markDetconwsDone(true);
           } else {
             console.error("Family ERP error:", res.responseText);
             btn.textContent = "Sync Failed (check console)";
+            markDetconwsDone(false);
           }
         } catch (e) {
           console.error("Parse error:", e, res.responseText);
           btn.textContent = "Sync Failed (check console)";
+          markDetconwsDone(false);
         }
       },
       onerror: function (err) {
         btn.disabled = false;
         console.error("Network error:", err);
         btn.textContent = "Sync Error (check console)";
+        markDetconwsDone(false);
       },
     });
   }
@@ -195,29 +206,38 @@
       return;
     }
 
+    const total = viewBtns.length;
+    GM_setValue("tneb_completed_tabs", 0);
     btn.disabled = true;
-    btn.textContent = `Opening ${viewBtns.length} meters...`;
+    btn.textContent = `Opening ${total} meters...`;
+
     viewBtns.forEach((vb, idx) => {
       setTimeout(() => {
         vb.click();
-        if (idx === viewBtns.length - 1) {
-          setTimeout(() => {
-            const nextBtn = document.querySelector(
-              ".ui-paginator-next:not(.ui-state-disabled)"
-            );
-            if (nextBtn) {
-              btn.textContent = "Moving to next page...";
-              nextBtn.click();
-              setTimeout(() => runBillStatusPage(btn), 2000);
-            } else {
-              GM_setValue("tneb_batch_running", false);
-              btn.disabled = false;
-              btn.textContent = "All pages synced!";
-            }
-          }, 1500);
-        }
       }, idx * 1200);
     });
+
+    const startedAt = Date.now();
+    const maxWaitMs = Math.max(30000, total * 15000);
+    const waitInterval = setInterval(() => {
+      const done = GM_getValue("tneb_completed_tabs", 0);
+      btn.textContent = `Waiting for meters (${Math.min(done, total)}/${total})...`;
+      if (done >= total || Date.now() - startedAt > maxWaitMs) {
+        clearInterval(waitInterval);
+        const nextBtn = document.querySelector(
+          ".ui-paginator-next:not(.ui-state-disabled)"
+        );
+        if (nextBtn) {
+          btn.textContent = "Moving to next page...";
+          nextBtn.click();
+          setTimeout(() => runBillStatusPage(btn), 2000);
+        } else {
+          GM_setValue("tneb_batch_running", false);
+          btn.disabled = false;
+          btn.textContent = "All pages synced!";
+        }
+      }
+    }, 800);
   }
 
   function injectButton() {
