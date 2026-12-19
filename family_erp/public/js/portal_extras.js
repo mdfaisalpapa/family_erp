@@ -1451,6 +1451,13 @@
       input.required = true;
     }
 
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'searchable-select-clear';
+    clearBtn.title = 'Clear';
+    clearBtn.setAttribute('aria-label', 'Clear');
+    clearBtn.innerHTML = '&times;';
+
     const chev = document.createElement('span');
     chev.className = 'searchable-select-chevron';
     chev.innerHTML = '&#9662;';
@@ -1462,6 +1469,18 @@
     const getNativeVal = () => nativeValDesc.get.call(sel);
     const setNativeVal = (v) => nativeValDesc.set.call(sel, v);
 
+    function hasEmptyOption() {
+      return Array.from(sel.options || []).some((o) => o.value === '' && !o.disabled);
+    }
+
+    function updateClearBtn() {
+      const hasVal = getNativeVal() !== '';
+      const hasText = input.value.length > 0;
+      const show = (document.activeElement === input) ? hasText : hasVal;
+      clearBtn.style.display = show ? 'inline-flex' : 'none';
+      wrap.classList.toggle('has-clear', show);
+    }
+
     function syncLabelFromSelect() {
       const idx = sel.selectedIndex;
       const opt = idx >= 0 ? sel.options[idx] : null;
@@ -1469,6 +1488,7 @@
       if (input.required) {
         input.setCustomValidity(getNativeVal() ? '' : 'Please select a valid option.');
       }
+      updateClearBtn();
     }
 
     function renderMenu(query) {
@@ -1517,16 +1537,54 @@
       });
     } catch (_) {}
 
+    clearBtn.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const focused = (document.activeElement === input);
+      const curIdx = sel.selectedIndex;
+      const curLabel = curIdx >= 0 && sel.options[curIdx] ? (sel.options[curIdx].text || sel.options[curIdx].value || '') : '';
+      const typingQuery = focused && input.value !== curLabel;
+
+      if (typingQuery) {
+        input.value = '';
+        renderMenu('');
+        menu.style.display = 'block';
+        updateClearBtn();
+        return;
+      }
+
+      if (hasEmptyOption() && getNativeVal() !== '') {
+        setNativeVal('');
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+        if (focused) {
+          input.value = '';
+          renderMenu('');
+          menu.style.display = 'block';
+        } else {
+          menu.style.display = 'none';
+          syncLabelFromSelect();
+        }
+      } else {
+        input.value = '';
+        input.focus();
+        renderMenu('');
+        menu.style.display = 'block';
+      }
+      updateClearBtn();
+    });
+
     input.addEventListener('focus', () => {
       document.querySelectorAll('.stmt-acct-combo-menu').forEach((m) => { if (m !== menu) m.style.display = 'none'; });
       input.select();
       renderMenu('');
       menu.style.display = 'block';
+      updateClearBtn();
     });
 
     input.addEventListener('input', () => {
       renderMenu(input.value);
       menu.style.display = 'block';
+      updateClearBtn();
     });
 
     input.addEventListener('keydown', (ev) => {
@@ -1577,6 +1635,7 @@
     sel.style.display = 'none';
     wrap.appendChild(sel);
     wrap.appendChild(input);
+    wrap.appendChild(clearBtn);
     wrap.appendChild(chev);
     wrap.appendChild(menu);
 
