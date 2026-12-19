@@ -3796,9 +3796,13 @@
             <span>Re-parse this statement log after saving</span>
           </label>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
-          <button type="button" class="btn btn-outline" onclick="closeRuleEditorModal()">Cancel</button>
-          <button type="submit" id="rule-editor-save-btn" class="btn btn-primary">Save Rule</button>
+        <div id="rule-editor-preview-panel" style="display:none;margin-top:0.75rem;padding:0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);font-size:0.77rem;"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);flex-wrap:wrap;">
+          <button type="button" id="rule-editor-test-btn" class="btn btn-outline" onclick="previewRuleEditorMatches()">Test Rule</button>
+          <div style="display:flex;gap:0.5rem;">
+            <button type="button" class="btn btn-outline" onclick="closeRuleEditorModal()">Cancel</button>
+            <button type="submit" id="rule-editor-save-btn" class="btn btn-primary">Save Rule</button>
+          </div>
         </div>
       </form>
     </div>
@@ -10228,6 +10232,8 @@ function _hasRuleForLog(log) {
         ).join('');
       }
 
+      const prevPanel = document.getElementById('rule-editor-preview-panel');
+      if (prevPanel) { prevPanel.style.display = 'none'; prevPanel.innerHTML = ''; }
       const banner = document.getElementById('rule-editor-conflict-banner');
       if (banner) { banner.style.display = 'none'; banner.innerHTML = ''; }
       const reparseWrap = document.getElementById('rule-editor-reparse-wrap');
@@ -10486,6 +10492,43 @@ function _hasRuleForLog(log) {
           // ignore live check errors
         }
       }, 300);
+    }
+
+    async function previewRuleEditorMatches() {
+      const panel = document.getElementById('rule-editor-preview-panel');
+      const btn = document.getElementById('rule-editor-test-btn');
+      if (!panel) return;
+      const payload = _collectRuleEditorPayload();
+      if (!payload.triggers.length) {
+        showToast('Add at least one trigger with a value to test.', 'error');
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = 'Testing...'; }
+      panel.style.display = 'block';
+      panel.innerHTML = '<span style="color:var(--text-muted);">Scanning recent pending rows and journal entries...</span>';
+      try {
+        const data = await _stmtPost('preview_automation_rule', { rule_data: JSON.stringify(payload), limit: 150 });
+        const total = (data.matched_staged || 0) + (data.matched_jes || 0);
+        const hdr = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.4rem;flex-wrap:wrap;"><strong>${total} match${total === 1 ? '' : 'es'}</strong><span style="color:var(--text-muted);font-size:0.72rem;">Staged: ${data.matched_staged}/${data.scanned_staged} · JEs: ${data.matched_jes}/${data.scanned_jes}</span></div>`;
+        if (!data.matches || !data.matches.length) {
+          panel.innerHTML = hdr + '<div style="color:var(--text-muted);">No matching transactions found in the recent window.</div>';
+          return;
+        }
+        const rowsHtml = data.matches.map(m => {
+          const outcome = m.skipped
+            ? '<span style="color:#b45309;font-weight:600;">Skip</span>'
+            : [m.after_account ? escHtml(m.after_account) : '', (m.tags || []).length ? `Tags: ${escHtml(m.tags.join(', '))}` : '', m.after_type && m.after_type !== m.tx_type ? escHtml(m.after_type) : ''].filter(Boolean).join(' · ') || 'Match';
+          return `<div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.25rem 0;border-top:1px solid var(--border-color);font-size:0.73rem;">
+            <div style="min-width:0;overflow-wrap:anywhere;"><span style="color:var(--text-muted);">${escHtml(m.date)} · ${escHtml(m.source)}</span> — ${escHtml(m.description)}</div>
+            <div style="text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums;"><strong>${Number(m.amount || 0).toFixed(2)}</strong><div style="font-size:0.68rem;color:var(--primary);">${outcome}</div></div>
+          </div>`;
+        }).join('');
+        panel.innerHTML = hdr + `<div style="max-height:190px;overflow:auto;">${rowsHtml}</div>`;
+      } catch (e) {
+        panel.innerHTML = `<span style="color:#dc2626;">${escHtml(e.message || 'Preview failed.')}</span>`;
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Test Rule'; }
+      }
     }
 
     async function submitRuleEditor(e, allowConflicts) {

@@ -4078,6 +4078,163 @@ def bulk_skip_pending_rows(row_names, skip=1):
 	return {"ok": True, "updated": updated}
 
 
+@frappe.whitelist(methods=["POST"])
+def preview_automation_rule(rule_data, limit=150):
+	"""Dry-run an unsaved or edited automation rule against recent pending staged rows and Journal Entries."""
+	from family_erp.utils.rules_engine import evaluate_rules
+
+	company, _can_write = _resolve_portal_company()
+	data = _parse_json_dict(rule_data)
+	triggers = [t for t in (data.get("triggers") or []) if (t.get("trigger_value") or "").strip()]
+	if not triggers:
+		frappe.throw(_("Add at least one trigger with a value to preview matches."))
+
+	synthetic_rule = {
+		"name": data.get("rule_name") or "__PREVIEW__",
+		"title": (data.get("title") or "Draft Rule").strip(),
+		"rule_group": data.get("rule_group") or "",
+		"match_all": 1 if cint(data.get("match_all", 1)) else 0,
+		"stop_processing": 0,
+		"triggers": [
+			{
+				"trigger_type": (t.get("trigger_type") or "description_contains").strip(),
+				"trigger_value": str(t.get("trigger_value") or "").strip(),
+				"invert": 1 if cint(t.get("invert")) else 0,
+			}
+			for t in triggers
+		],
+		"actions": [
+			{
+				"action_type": (a.get("action_type") or "").strip(),
+				"action_value": "" if a.get("action_value") is None else str(a.get("action_value") or "").strip(),
+			}
+			for a in (data.get("actions") or [])
+			if (a.get("action_type") or "").strip()
+		],
+	}
+
+	lim = max(10, min(cint(limit or 150), 300))
+	matches = []
+	matched_staged = 0
+	matched_jes = 0
+
+	# 1. Scan recent Pending/Error staged statement rows
+	staged_rows = frappe.db.sql(
+		"""SELECT r.tx_date, r.tx_type, r.orig_tx_type, r.amount, r.narration,
+		          r.target_account, r.suggested_account, r.stage_status
+		   FROM `tabStatement Staged Row` r
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+		   WHERE l.company = %s AND r.stage_status IN ('Pending', 'Error')
+		   ORDER BY r.tx_date DESC, r.creation DESC
+		   LIMIT %s""",
+		(company, lim),
+		as_dict=True,
+	)
+	for r in staged_rows:
+		eff_type = (r.get("orig_tx_type") or r.get("tx_type") or "Expense").strip()
+		src_acc = r.get("target_account") if eff_type != "Income" else (r.get("suggested_account") or "")
+		dst_acc = (r.get("suggested_account") or "") if eff_type != "Income" else r.get("target_account")
+		payload = {
+			"company": company,
+			"transaction_type": r.get("tx_type") or "Expense",
+			"description": r.get("narration") or "",
+			"amount": flt(r.get("amount") or 0),
+			"source_account": src_acc or "",
+			"destination_account": dst_acc or "",
+			"notes": "",
+			"tags": [],
+		}
+		res = evaluate_rules(payload, company=company, rules=[synthetic_rule])
+		if res.get("matched_rules"):
+			matched_staged += 1
+			if len(matches) < 30:
+				after = res.get("payload") or {}
+				matches.append(
+					{
+						"source": "Staged Row",
+						"date": str(r.get("tx_date") or ""),
+						"amount": flt(r.get("amount") or 0),
+						"tx_type": r.get("tx_type") or "",
+						"after_type": after.get("transaction_type") or "",
+						"description": (r.get("narration") or "")[:90],
+						"after_account": (
+							after.get("destination_account")
+							if (after.get("transaction_type") or "") != "Income"
+							else after.get("source_account")
+						)
+						or "",
+						"tags": after.get("tags") or [],
+						"skipped": bool(res.get("skipped")),
+					}
+				)
+
+	# 2. Scan recent submitted Journal Entries
+	je_rows = frappe.get_all(
+		"Journal Entry",
+		filters={"company": company, "docstatus": 1},
+		fields=["name", "posting_date", "user_remark", "total_debit"],
+		order_by="posting_date desc, creation desc",
+		limit_page_length=lim,
+	)
+	if je_rows:
+		je_names = [j.name for j in je_rows]
+		je_accts_map = {}
+		for row in frappe.get_all(
+			"Journal Entry Account",
+			filters={"parent": ["in", je_names]},
+			fields=["parent", "account", "debit_in_account_currency", "credit_in_account_currency"],
+			limit_page_length=0,
+		):
+			je_accts_map.setdefault(row.parent, []).append(row)
+
+		for j in je_rows:
+			lines = je_accts_map.get(j.name) or []
+			src_acc = ""
+			dst_acc = ""
+			for ln in lines:
+				if flt(ln.credit_in_account_currency) > 0 and not src_acc:
+					src_acc = ln.account
+				if flt(ln.debit_in_account_currency) > 0 and not dst_acc:
+					dst_acc = ln.account
+			payload = {
+				"company": company,
+				"transaction_type": "",
+				"description": (j.user_remark or j.name).strip(),
+				"amount": flt(j.total_debit or 0),
+				"source_account": src_acc,
+				"destination_account": dst_acc,
+				"notes": (j.user_remark or "").strip(),
+				"tags": [],
+			}
+			res = evaluate_rules(payload, company=company, rules=[synthetic_rule])
+			if res.get("matched_rules"):
+				matched_jes += 1
+				if len(matches) < 30:
+					after = res.get("payload") or {}
+					matches.append(
+						{
+							"source": j.name,
+							"date": str(j.posting_date or ""),
+							"amount": flt(j.total_debit or 0),
+							"tx_type": "",
+							"after_type": after.get("transaction_type") or "",
+							"description": (j.user_remark or j.name)[:90],
+							"after_account": after.get("destination_account") or "",
+							"tags": after.get("tags") or [],
+							"skipped": bool(res.get("skipped")),
+						}
+					)
+
+	return {
+		"ok": True,
+		"scanned_staged": len(staged_rows),
+		"scanned_jes": len(je_rows),
+		"matched_staged": matched_staged,
+		"matched_jes": matched_jes,
+		"matches": matches,
+	}
+
+
 @frappe.whitelist()
 def get_amazon_last_tx_date(account_holder=None):
 	"""Return the latest posting_date for the matching Amazon Pay account in the locked company."""
