@@ -4536,6 +4536,360 @@ def submit_or_cancel_tenant_bill(bill_name, action="submit"):
 
 
 @frappe.whitelist()
+def find_transfer_pair_candidates(days_window=3):
+	"""Detect opposite-direction Pending staged rows across different accounts matching amount within +/- days_window."""
+	from frappe.utils import getdate
+
+	company, can_write = _resolve_portal_company()
+	window = max(0, min(cint(days_window if days_window is not None else 3), 14))
+
+	rows = frappe.db.sql(
+		"""SELECT
+				r.name, r.parent AS log_name, l.subject AS log_subject,
+				r.tx_date, r.tx_type, r.orig_tx_type, r.amount,
+				r.narration, r.reference_no, r.target_account, r.suggested_account
+			FROM `tabStatement Staged Row` r
+			INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+			WHERE l.company = %s
+			  AND r.stage_status = 'Pending'
+			  AND COALESCE(r.target_account, '') != ''
+			  AND r.amount > 0
+			ORDER BY r.tx_date ASC, r.creation ASC""",
+		(company,),
+		as_dict=True,
+	)
+
+	outflows = []
+	inflows = []
+	for r in rows:
+		r["tx_date_str"] = str(r["tx_date"]) if r.get("tx_date") else ""
+		r["tx_date_obj"] = getdate(r["tx_date"]) if r.get("tx_date") else None
+		r["amount"] = round(flt(r.get("amount") or 0), 2)
+		direction = (r.get("orig_tx_type") or r.get("tx_type") or "").strip()
+		if direction == "Expense":
+			outflows.append(r)
+		elif direction == "Income":
+			inflows.append(r)
+
+	used_in = set()
+	pairs = []
+	for o in outflows:
+		if not o["tx_date_obj"]:
+			continue
+		best = None
+		best_score = None
+		o_ref = (o.get("reference_no") or "").strip().lower()
+		for i in inflows:
+			if i["name"] in used_in or not i["tx_date_obj"]:
+				continue
+			if i["target_account"] == o["target_account"]:
+				continue
+			if abs(i["amount"] - o["amount"]) >= 0.01:
+				continue
+			diff_days = abs((o["tx_date_obj"] - i["tx_date_obj"]).days)
+			if diff_days > window:
+				continue
+			i_ref = (i.get("reference_no") or "").strip().lower()
+			ref_match = bool(o_ref and i_ref and o_ref == i_ref)
+			# Lower score is better: prioritize exact ref match, then closest date
+			score = (0 if ref_match else 1, diff_days)
+			if best_score is None or score < best_score:
+				best = (i, diff_days, ref_match)
+				best_score = score
+		if best:
+			in_row, diff_days, ref_match = best
+			used_in.add(in_row["name"])
+			pairs.append(
+				{
+					"amount": o["amount"],
+					"date_diff": diff_days,
+					"ref_match": ref_match,
+					"confidence": "High" if (ref_match or diff_days == 0) else "Medium",
+					"out_row": {
+						"name": o["name"],
+						"log_name": o["log_name"],
+						"tx_date": o["tx_date_str"],
+						"target_account": o["target_account"],
+						"narration": (o.get("narration") or "")[:90],
+						"reference_no": o.get("reference_no") or "",
+					},
+					"in_row": {
+						"name": in_row["name"],
+						"log_name": in_row["log_name"],
+						"tx_date": in_row["tx_date_str"],
+						"target_account": in_row["target_account"],
+						"narration": (in_row.get("narration") or "")[:90],
+						"reference_no": in_row.get("reference_no") or "",
+					},
+				}
+			)
+
+	return {"ok": True, "can_write": can_write, "days_window": window, "pairs": pairs}
+
+
+@frappe.whitelist(methods=["POST"])
+def link_and_import_transfer_pair(out_row_name, in_row_name):
+	"""Create a single Transfer Journal Entry matching two opposite Pending staged rows and mark both resolved."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	out_name = (out_row_name or "").strip()
+	in_name = (in_row_name or "").strip()
+	if not out_name or not in_name or out_name == in_name:
+		frappe.throw(_("Select two distinct staged rows to link."))
+
+	meta = frappe.get_all(
+		"Statement Staged Row",
+		filters={"name": ["in", [out_name, in_name]], "parenttype": "Email Statement Log"},
+		fields=["name", "parent"],
+	)
+	meta_map = {m.name: m.parent for m in meta}
+	if out_name not in meta_map or in_name not in meta_map:
+		frappe.throw(_("One or both staged rows were not found."), frappe.DoesNotExistError)
+
+	out_log_name = meta_map[out_name]
+	in_log_name = meta_map[in_name]
+	out_log = frappe.get_doc("Email Statement Log", out_log_name)
+	in_log = out_log if in_log_name == out_log_name else frappe.get_doc("Email Statement Log", in_log_name)
+	if out_log.company != company or in_log.company != company:
+		frappe.throw(_("Statement rows belong to another company."), frappe.PermissionError)
+
+	out_row = next((r for r in out_log.staged_rows if r.name == out_name), None)
+	in_row = next((r for r in in_log.staged_rows if r.name == in_name), None)
+	if not out_row or not in_row:
+		frappe.throw(_("Staged row missing on parent log."), frappe.DoesNotExistError)
+	if out_row.stage_status != "Pending" or in_row.stage_status != "Pending":
+		frappe.throw(_("Both staged rows must be Pending to link as a transfer."))
+
+	src_acc = (out_row.target_account or out_log.target_account or "").strip()
+	dst_acc = (in_row.target_account or in_log.target_account or "").strip()
+	if not src_acc or not dst_acc or src_acc == dst_acc:
+		frappe.throw(_("Transfer pair must involve two different accounts."))
+
+	amt = round(flt(out_row.amount or 0), 2)
+	if amt <= 0 or abs(amt - round(flt(in_row.amount or 0), 2)) >= 0.01:
+		frappe.throw(_("Transfer pair amounts do not match."))
+
+	post_date = str(out_row.tx_date or in_row.tx_date)
+	ref_no = ((out_row.reference_no or "").strip() or (in_row.reference_no or "").strip())[:140]
+	remark = f"Transfer Pair: {src_acc} -> {dst_acc}"
+	narr = (out_row.narration or in_row.narration or "").strip()
+	if narr:
+		remark = f"{remark} | {narr[:120]}"
+
+	je = frappe.new_doc("Journal Entry")
+	je.voucher_type = "Journal Entry"
+	je.company = company
+	je.posting_date = post_date
+	je.user_remark = remark
+	if ref_no:
+		je.cheque_no = ref_no
+		je.cheque_date = post_date
+	je.append("accounts", {"account": dst_acc, "debit_in_account_currency": amt, "credit_in_account_currency": 0})
+	je.append("accounts", {"account": src_acc, "debit_in_account_currency": 0, "credit_in_account_currency": amt})
+	je.flags.ignore_permissions = True
+	je.insert()
+	je.submit()
+
+	out_row.stage_status = "Imported"
+	out_row.tx_type = "Transfer"
+	out_row.suggested_account = dst_acc
+	out_row.imported_reference = f"Journal Entry: {je.name}"
+	out_row.notes = f"Transfer pair matched with {in_log_name}"
+
+	in_row.stage_status = "Skipped"
+	in_row.tx_type = "Transfer"
+	in_row.suggested_account = src_acc
+	in_row.imported_reference = f"Journal Entry: {je.name}"
+	in_row.notes = f"Matched transfer pair ({je.name})"
+
+	_sync_statement_log_counters(out_log)
+	out_log.flags.ignore_permissions = True
+	out_log.save()
+	if in_log is not out_log:
+		_sync_statement_log_counters(in_log)
+		in_log.flags.ignore_permissions = True
+		in_log.save()
+
+	frappe.db.commit()
+	return {"ok": True, "journal_entry": je.name, "amount": amt, "from_account": src_acc, "to_account": dst_acc}
+
+
+@frappe.whitelist()
+def get_savings_goals():
+	"""Return active Family Savings Goals (Piggy Banks) with live linked account balances and available funds."""
+	company, can_write = _resolve_portal_company()
+
+	goals = frappe.get_list(
+		"Family Savings Goal",
+		filters={"company": company, "is_active": 1},
+		fields=[
+			"name",
+			"goal_name",
+			"linked_account",
+			"target_amount",
+			"current_amount",
+			"target_date",
+			"notes",
+		],
+		order_by="target_date asc, goal_name asc",
+		limit_page_length=100,
+	)
+
+	accounts = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 0, "account_type": ["in", ["Bank", "Cash"]]},
+		fields=["name", "account_name", "account_type"],
+		order_by="account_name asc",
+		limit_page_length=200,
+	)
+
+	acct_names = list({g.linked_account for g in goals if g.linked_account} | {a.name for a in accounts})
+	balances = {}
+	if acct_names:
+		for row in frappe.db.sql(
+			"""SELECT account, COALESCE(SUM(debit - credit), 0) AS bal
+			   FROM `tabGL Entry`
+			   WHERE company = %s AND is_cancelled = 0 AND account IN %s
+			   GROUP BY account""",
+			(company, tuple(acct_names)),
+			as_dict=True,
+		):
+			balances[row.account] = round(flt(row.bal or 0), 2)
+
+	allocated_by_acct = {}
+	for g in goals:
+		allocated_by_acct[g.linked_account] = round(
+			allocated_by_acct.get(g.linked_account, 0.0) + flt(g.current_amount or 0), 2
+		)
+
+	out_goals = []
+	total_saved = 0.0
+	total_target = 0.0
+	for g in goals:
+		cur = round(flt(g.current_amount or 0), 2)
+		tgt = round(flt(g.target_amount or 0), 2)
+		acct_bal = balances.get(g.linked_account, 0.0)
+		acct_alloc = allocated_by_acct.get(g.linked_account, 0.0)
+		total_saved += cur
+		total_target += tgt
+		out_goals.append(
+			{
+				"name": g.name,
+				"goal_name": g.goal_name,
+				"linked_account": g.linked_account,
+				"target_amount": tgt,
+				"current_amount": cur,
+				"remaining_amount": round(max(0.0, tgt - cur), 2),
+				"pct": round(min(100.0, (cur / tgt * 100.0) if tgt > 0 else 0.0), 1),
+				"target_date": str(g.target_date) if g.target_date else "",
+				"notes": g.notes or "",
+				"account_balance": acct_bal,
+				"account_available": round(acct_bal - acct_alloc, 2),
+			}
+		)
+
+	for a in accounts:
+		bal = balances.get(a.name, 0.0)
+		a["balance"] = bal
+		a["available"] = round(bal - allocated_by_acct.get(a.name, 0.0), 2)
+
+	return {
+		"ok": True,
+		"company": company,
+		"can_write": can_write,
+		"goals": out_goals,
+		"accounts": accounts,
+		"summary": {
+			"count": len(out_goals),
+			"total_saved": round(total_saved, 2),
+			"total_target": round(total_target, 2),
+		},
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_savings_goal(goal_data):
+	"""Create or update a Family Savings Goal strictly scoped to the user's locked company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	data = _parse_json_dict(goal_data)
+	goal_name_id = (data.get("name") or "").strip()
+	title = (data.get("goal_name") or "").strip()
+	linked_account = (data.get("linked_account") or "").strip()
+	target_amount = flt(data.get("target_amount") or 0)
+	current_amount = flt(data.get("current_amount") or 0)
+
+	if not title:
+		frappe.throw(_("Goal name is required."))
+	if not linked_account:
+		frappe.throw(_("Linked bank/cash account is required."))
+	_validate_account_belongs_to(linked_account, company, "Linked Account")
+
+	if goal_name_id:
+		if not frappe.db.exists("Family Savings Goal", goal_name_id):
+			frappe.throw(_("Savings Goal not found."), frappe.DoesNotExistError)
+		doc = frappe.get_doc("Family Savings Goal", goal_name_id)
+		if doc.company != company:
+			frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
+	else:
+		doc = frappe.new_doc("Family Savings Goal")
+		doc.company = company
+
+	doc.goal_name = title
+	doc.linked_account = linked_account
+	doc.target_amount = target_amount
+	doc.current_amount = max(0.0, current_amount)
+	doc.target_date = (data.get("target_date") or "").strip() or None
+	doc.notes = (data.get("notes") or "").strip()
+	doc.is_active = 1
+	doc.save()
+	frappe.db.commit()
+	return {"ok": True, "name": doc.name}
+
+
+@frappe.whitelist(methods=["POST"])
+def adjust_savings_goal(name, delta):
+	"""Add (positive delta) or withdraw (negative delta) virtual funds on a Family Savings Goal."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	clean_name = (name or "").strip()
+	if not clean_name or not frappe.db.exists("Family Savings Goal", clean_name):
+		frappe.throw(_("Savings Goal not found."), frappe.DoesNotExistError)
+	doc = frappe.get_doc("Family Savings Goal", clean_name)
+	if doc.company != company:
+		frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
+
+	new_amt = round(max(0.0, flt(doc.current_amount or 0) + flt(delta or 0)), 2)
+	doc.current_amount = new_amt
+	doc.save()
+	frappe.db.commit()
+	return {"ok": True, "name": doc.name, "current_amount": new_amt}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_savings_goal(name):
+	"""Delete a Family Savings Goal belonging to the user's locked company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	clean_name = (name or "").strip()
+	if not clean_name or not frappe.db.exists("Family Savings Goal", clean_name):
+		frappe.throw(_("Savings Goal not found."), frappe.DoesNotExistError)
+	if frappe.db.get_value("Family Savings Goal", clean_name, "company") != company:
+		frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
+	frappe.delete_doc("Family Savings Goal", clean_name)
+	frappe.db.commit()
+	return {"ok": True}
+
+
+@frappe.whitelist()
 def get_amazon_last_tx_date(account_holder=None):
 	"""Return the latest posting_date for the matching Amazon Pay account in the locked company."""
 	company, _can_write = _resolve_portal_company()

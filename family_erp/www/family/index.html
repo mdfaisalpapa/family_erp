@@ -2574,6 +2574,21 @@
           <div style="color: var(--text-muted); font-size: 0.85rem;">Loading budgets...</div>
         </div>
       </div>
+
+      <div class="panel-card" style="margin-top: 1rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <h3 class="panel-title">Savings Goals (Piggy Banks)</h3>
+            <span class="pie-period-badge" id="savings-goals-summary">Loading...</span>
+          </div>
+          {% if can_write %}
+          <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openSavingsGoalModal()">+ New Goal</button>
+          {% endif %}
+        </div>
+        <div id="savings-goals-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0.75rem;font-size:0.83rem;color:var(--text-muted);">
+          <div>Loading savings goals...</div>
+        </div>
+      </div>
     </div>
 
     <!-- Tab: Reports (Sub-tabs: Balance Sheet, I&E) -->
@@ -3148,9 +3163,11 @@
                 <span class="pie-period-badge" id="pending-inbox-summary">Loading...</span>
               </div>
               <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="findTransferPairsUI()">Find Transfer Pairs</button>
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="loadPendingInbox()">Refresh</button>
               </div>
             </div>
+            <div id="pending-transfer-pairs-panel" style="display:none;margin-bottom:0.65rem;padding:0.6rem 0.7rem;border:1px solid #bfdbfe;background:#eff6ff;border-radius:8px;font-size:0.77rem;"></div>
             <div style="display:flex;gap:0.45rem;align-items:center;flex-wrap:wrap;margin-bottom:0.65rem;">
               <select id="pending-status-filter" class="form-control" style="max-width:170px;padding:0.26rem 0.5rem;font-size:0.78rem;height:auto;" onchange="loadPendingInbox()">
                 <option value="all">All Pending &amp; Error</option>
@@ -3410,6 +3427,49 @@
   </div>
 
   <div id="portal-toast" class="portal-toast"></div>
+
+  <!-- Savings Goal (Piggy Bank) Modal -->
+  <div id="savings-goal-modal" class="modal-backdrop" onclick="if(event.target===this) closeSavingsGoalModal()">
+    <div class="modal-dialog" style="max-width:480px;width:95%;">
+      <div class="modal-header">
+        <h3 id="savings-goal-modal-title" style="margin:0;font-size:1.05rem;font-weight:700;">New Savings Goal</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="closeSavingsGoalModal()">&times;</button>
+      </div>
+      <form id="savings-goal-form" onsubmit="submitSavingsGoalForm(event)" style="display:grid;gap:0.65rem;">
+        <input type="hidden" id="sg-name">
+        <div class="form-field" style="margin:0;">
+          <label for="sg-title">Goal Name *</label>
+          <input type="text" id="sg-title" class="form-control" placeholder="e.g. Emergency Fund, Vacation, Car Service" required>
+        </div>
+        <div class="form-field" style="margin:0;">
+          <label for="sg-account">Linked Bank / Cash Account *</label>
+          <select id="sg-account" class="form-control" required></select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.6rem;">
+          <div class="form-field" style="margin:0;">
+            <label for="sg-target">Target Amount (₹) *</label>
+            <input type="number" step="0.01" min="1" id="sg-target" class="form-control" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="sg-current">Already Saved (₹)</label>
+            <input type="number" step="0.01" min="0" id="sg-current" class="form-control" value="0">
+          </div>
+        </div>
+        <div class="form-field" style="margin:0;">
+          <label for="sg-target-date">Target Date</label>
+          <input type="date" id="sg-target-date" class="form-control">
+        </div>
+        <div class="form-field" style="margin:0;">
+          <label for="sg-notes">Notes</label>
+          <textarea id="sg-notes" class="form-control" rows="2" placeholder="Optional notes..."></textarea>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.2rem;">
+          <button type="button" class="btn btn-outline" onclick="closeSavingsGoalModal()">Cancel</button>
+          <button type="submit" id="sg-save-btn" class="btn btn-primary">Save Goal</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
   <!-- Lease Agreement Modal -->
   <div id="lease-modal" class="modal-backdrop" onclick="if(event.target===this) closeLeaseModal()">
@@ -4515,6 +4575,44 @@
       } catch (e) {
         if (sumEl) sumEl.textContent = 'Error';
         listEl.innerHTML = `<div style="color:#dc2626;">${escHtml(e.message || 'Failed to load pending inbox.')}</div>`;
+      }
+    }
+
+    async function findTransferPairsUI() {
+      const panel = document.getElementById('pending-transfer-pairs-panel');
+      if (!panel) return;
+      panel.style.display = 'block';
+      panel.innerHTML = '<span style="color:var(--text-muted);">Scanning pending rows for matching transfer pairs...</span>';
+      try {
+        const data = await _stmtGet('find_transfer_pair_candidates', { days_window: 3 });
+        const pairs = data.pairs || [];
+        if (!pairs.length) {
+          panel.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;"><span>No matching transfer pairs found (±3 days, opposite direction, different account).</span><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="document.getElementById(\'pending-transfer-pairs-panel\').style.display=\'none\'">Close</button></div>';
+          return;
+        }
+        const canWrite = Boolean(data.can_write);
+        const itemsHtml = pairs.map(p => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.35rem 0;border-top:1px solid #dbeafe;flex-wrap:wrap;">
+          <div style="min-width:0;">
+            <strong>${escHtml(fmtInr(p.amount))}</strong> · <span class="pie-period-badge">${escHtml(p.confidence)}${p.ref_match ? ' · Ref match' : ` · ${p.date_diff}d`}</span>
+            <div style="font-size:0.72rem;color:#1e3a8a;margin-top:0.1rem;">${escHtml(p.out_row.target_account)} (${escHtml(fmtStmtDate(p.out_row.tx_date))}) &rarr; ${escHtml(p.in_row.target_account)} (${escHtml(fmtStmtDate(p.in_row.tx_date))})</div>
+            <div style="font-size:0.68rem;color:var(--text-muted);">${escHtml(p.out_row.narration)}</div>
+          </div>
+          ${canWrite ? `<button type="button" class="btn btn-primary" style="padding:0.18rem 0.55rem;font-size:0.72rem;" onclick="linkTransferPairUI('${escHtml(p.out_row.name)}','${escHtml(p.in_row.name)}')">Link &amp; Import</button>` : ''}
+        </div>`).join('');
+        panel.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.25rem;"><strong>${pairs.length} Transfer Pair Candidate${pairs.length === 1 ? '' : 's'}</strong><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.7rem;" onclick="document.getElementById('pending-transfer-pairs-panel').style.display='none'">Close</button></div>${itemsHtml}`;
+      } catch (e) {
+        panel.innerHTML = `<span style="color:#dc2626;">${escHtml(e.message || 'Failed to scan transfer pairs.')}</span>`;
+      }
+    }
+
+    async function linkTransferPairUI(outRowName, inRowName) {
+      try {
+        const res = await _stmtPost('link_and_import_transfer_pair', { out_row_name: outRowName, in_row_name: inRowName });
+        showToast(`Transfer created: ${res.journal_entry} (${fmtInr(res.amount)})`, 'success');
+        await loadStatementData();
+        await findTransferPairsUI();
+      } catch (e) {
+        showToast(e.message || 'Failed to link transfer pair', 'error');
       }
     }
 
@@ -9619,6 +9717,7 @@ function _hasRuleForLog(log) {
     }
 
     async function loadBudgets() {
+      if (typeof loadSavingsGoals === 'function') loadSavingsGoals();
       const picker = document.getElementById('budget-month-picker');
       const month = picker && picker.value ? picker.value : new Date().toISOString().slice(0, 7);
       if (picker && !picker.value) picker.value = month;
@@ -9782,6 +9881,142 @@ function _hasRuleForLog(log) {
         applyPreferences(json.message);
         showToast('Preferences saved', 'success');
       } catch (err) { showToast('Error saving preferences', 'error'); }
+    }
+
+    let savingsGoalsCache = { goals: [], accounts: [], can_write: false };
+
+    async function loadSavingsGoals() {
+      const listEl = document.getElementById('savings-goals-list');
+      const sumEl = document.getElementById('savings-goals-summary');
+      if (!listEl) return;
+      try {
+        const data = await _stmtGet('get_savings_goals');
+        savingsGoalsCache = data;
+        const s = data.summary || { count: 0, total_saved: 0, total_target: 0 };
+        if (sumEl) {
+          sumEl.textContent = s.count
+            ? `${s.count} goal${s.count === 1 ? '' : 's'} · ${fmtInr(s.total_saved)} / ${fmtInr(s.total_target)}`
+            : 'No goals yet';
+        }
+        renderSavingsGoals();
+      } catch (e) {
+        if (sumEl) sumEl.textContent = 'Error';
+        listEl.innerHTML = `<div style="color:#dc2626;">${escHtml(e.message || 'Failed to load savings goals.')}</div>`;
+      }
+    }
+
+    function renderSavingsGoals() {
+      const el = document.getElementById('savings-goals-list');
+      if (!el) return;
+      const goals = savingsGoalsCache.goals || [];
+      if (!goals.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No savings goals yet. Track virtual allocations inside your real Bank/Cash accounts without cluttering the ledger.</div>';
+        return;
+      }
+      const canWrite = Boolean(savingsGoalsCache.can_write);
+      el.innerHTML = goals.map(g => {
+        const barColor = g.pct >= 100 ? '#16a34a' : (g.pct >= 50 ? '#2563eb' : '#f59e0b');
+        return `<div style="border:1px solid var(--border-color);border-radius:10px;padding:0.75rem;background:var(--bg-body,#f8fafc);display:grid;gap:0.45rem;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.4rem;">
+            <div>
+              <strong style="font-size:0.9rem;color:var(--text-main);">${escHtml(g.goal_name)}</strong>
+              <div style="font-size:0.72rem;color:var(--text-muted);">${escHtml(g.linked_account)}${g.target_date ? ' · Due ' + escHtml(g.target_date) : ''}</div>
+            </div>
+            <span class="pie-period-badge">${g.pct}%</span>
+          </div>
+          <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+            <div style="height:100%;width:${Math.min(100, g.pct)}%;background:${barColor};border-radius:999px;"></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:0.76rem;font-variant-numeric:tabular-nums;">
+            <span><strong>${escHtml(fmtInr(g.current_amount))}</strong> saved</span>
+            <span style="color:var(--text-muted);">of ${escHtml(fmtInr(g.target_amount))}</span>
+          </div>
+          <div style="font-size:0.7rem;color:var(--text-muted);">Unallocated in account: <strong>${escHtml(fmtInr(g.account_available))}</strong> (bal ${escHtml(fmtInr(g.account_balance))})</div>
+          ${canWrite ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.15rem;">
+            <button type="button" class="btn btn-primary" style="padding:0.15rem 0.48rem;font-size:0.72rem;" onclick="promptAdjustSavingsGoal('${escHtml(g.name)}','${escHtml(g.goal_name)}',1)">+ Add</button>
+            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.48rem;font-size:0.72rem;" onclick="promptAdjustSavingsGoal('${escHtml(g.name)}','${escHtml(g.goal_name)}',-1)">&minus; Withdraw</button>
+            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.48rem;font-size:0.72rem;margin-left:auto;" onclick="openSavingsGoalModal('${escHtml(g.name)}')">Edit</button>
+            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.45rem;font-size:0.72rem;color:#dc2626;" onclick="deleteSavingsGoalUI('${escHtml(g.name)}')">Delete</button>
+          </div>` : ''}
+        </div>`;
+      }).join('');
+    }
+
+    function openSavingsGoalModal(goalId) {
+      const sel = document.getElementById('sg-account');
+      if (sel) {
+        sel.innerHTML = (savingsGoalsCache.accounts || []).map(a => `<option value="${escHtml(a.name)}">${escHtml(a.account_name || a.name)} (avail ${escHtml(fmtInr(a.available))})</option>`).join('');
+      }
+      const existing = goalId ? (savingsGoalsCache.goals || []).find(g => g.name === goalId) : null;
+      document.getElementById('savings-goal-modal-title').textContent = existing ? 'Edit Savings Goal' : 'New Savings Goal';
+      document.getElementById('sg-name').value = existing ? existing.name : '';
+      document.getElementById('sg-title').value = existing ? existing.goal_name : '';
+      document.getElementById('sg-account').value = existing ? existing.linked_account : (((savingsGoalsCache.accounts || [])[0] || {}).name || '');
+      document.getElementById('sg-target').value = existing ? existing.target_amount : '';
+      document.getElementById('sg-current').value = existing ? existing.current_amount : 0;
+      document.getElementById('sg-target-date').value = existing ? (existing.target_date || '') : '';
+      document.getElementById('sg-notes').value = existing ? (existing.notes || '') : '';
+      document.getElementById('savings-goal-modal').classList.add('open');
+    }
+
+    function closeSavingsGoalModal() {
+      const m = document.getElementById('savings-goal-modal');
+      if (m) m.classList.remove('open');
+    }
+
+    async function submitSavingsGoalForm(e) {
+      e.preventDefault();
+      const btn = document.getElementById('sg-save-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        await _stmtPost('save_savings_goal', {
+          goal_data: JSON.stringify({
+            name: document.getElementById('sg-name').value,
+            goal_name: document.getElementById('sg-title').value,
+            linked_account: document.getElementById('sg-account').value,
+            target_amount: Number(document.getElementById('sg-target').value || 0),
+            current_amount: Number(document.getElementById('sg-current').value || 0),
+            target_date: document.getElementById('sg-target-date').value,
+            notes: document.getElementById('sg-notes').value,
+          }),
+        });
+        closeSavingsGoalModal();
+        showToast('Savings goal saved', 'success');
+        await loadSavingsGoals();
+      } catch (err) {
+        showToast(err.message || 'Failed to save goal', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Goal'; }
+      }
+    }
+
+    async function promptAdjustSavingsGoal(id, title, sign) {
+      const label = sign > 0 ? `Amount to add to "${title}" (₹):` : `Amount to withdraw from "${title}" (₹):`;
+      const raw = prompt(label, '1000');
+      if (raw === null) return;
+      const amt = Number(String(raw).replace(/,/g, '').trim());
+      if (!Number.isFinite(amt) || amt <= 0) {
+        showToast('Enter a valid positive amount.', 'error');
+        return;
+      }
+      try {
+        await _stmtPost('adjust_savings_goal', { name: id, delta: sign * amt });
+        showToast(sign > 0 ? `Added ${fmtInr(amt)} to ${title}` : `Withdrew ${fmtInr(amt)} from ${title}`, 'success');
+        await loadSavingsGoals();
+      } catch (err) {
+        showToast(err.message || 'Failed to adjust goal', 'error');
+      }
+    }
+
+    async function deleteSavingsGoalUI(id) {
+      if (!confirm('Delete this savings goal?')) return;
+      try {
+        await _stmtPost('delete_savings_goal', { name: id });
+        showToast('Savings goal deleted', 'success');
+        await loadSavingsGoals();
+      } catch (err) {
+        showToast(err.message || 'Failed to delete goal', 'error');
+      }
     }
 
     if ('serviceWorker' in navigator) {
