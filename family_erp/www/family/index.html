@@ -2928,6 +2928,31 @@
 
     <!-- Tab: Properties -->
     <div id="tab-properties" class="tab-content">
+      <div class="panel-card" id="lease-billing-card" style="margin-bottom: 1rem;">
+        <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <h3 class="panel-title">Leases &amp; Rent Billing</h3>
+            <span class="pie-period-badge" id="lease-summary-badge">Loading...</span>
+          </div>
+          <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+            <select id="lease-company-filter" class="form-control" style="max-width:200px;padding:0.26rem 0.5rem;font-size:0.78rem;height:auto;" onchange="loadLeasesAndBills()">
+              <option value="">All Companies</option>
+            </select>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="loadLeasesAndBills()">Refresh</button>
+            <button type="button" id="lease-new-btn" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;display:none;" onclick="openLeaseModal()">+ New Lease</button>
+            <button type="button" id="bill-new-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.78rem;display:none;" onclick="openTenantBillModal()">+ Generate Bill</button>
+          </div>
+        </div>
+        <div id="lease-summary-strip" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:0.5rem;margin-bottom:0.8rem;"></div>
+        <div style="margin-bottom:0.85rem;">
+          <div style="font-size:0.8rem;font-weight:700;margin-bottom:0.4rem;color:var(--text-main);">Lease Agreements</div>
+          <div id="leases-list" style="font-size:0.8rem;color:var(--text-muted);">Open Properties tab to load leases...</div>
+        </div>
+        <div>
+          <div style="font-size:0.8rem;font-weight:700;margin-bottom:0.4rem;color:var(--text-main);">Recent Rent Bills</div>
+          <div id="tenant-bills-list" style="font-size:0.8rem;color:var(--text-muted);">Open Properties tab to load bills...</div>
+        </div>
+      </div>
       <div class="properties-grid">
         {% for prop in properties %}
         <div class="property-card">
@@ -3385,6 +3410,139 @@
   </div>
 
   <div id="portal-toast" class="portal-toast"></div>
+
+  <!-- Lease Agreement Modal -->
+  <div id="lease-modal" class="modal-backdrop" onclick="if(event.target===this) closeLeaseModal()">
+    <div class="modal-dialog" style="max-width:560px;width:95%;">
+      <div class="modal-header">
+        <h3 id="lease-modal-title" style="margin:0;font-size:1.05rem;font-weight:700;">New Lease Agreement</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="closeLeaseModal()">&times;</button>
+      </div>
+      <form id="lease-form" onsubmit="submitLeaseForm(event)" style="display:grid;gap:0.65rem;">
+        <input type="hidden" id="lease-name">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0.6rem;">
+          <div class="form-field" style="margin:0;">
+            <label for="lease-property">Property *</label>
+            <select id="lease-property" class="form-control" required></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-tenant">Tenant Name * <span style="font-weight:400;color:var(--text-muted);font-size:0.74rem;">(auto-creates if new)</span></label>
+            <input type="text" id="lease-tenant" list="lease-tenant-datalist" class="form-control" placeholder="e.g. Ravi Kumar" required>
+            <datalist id="lease-tenant-datalist"></datalist>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-status">Status</label>
+            <select id="lease-status" class="form-control">
+              <option value="Active">Active</option>
+              <option value="Expired">Expired</option>
+              <option value="Terminated">Terminated</option>
+            </select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-start-date">Start Date *</label>
+            <input type="date" id="lease-start-date" class="form-control" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-end-date">End Date</label>
+            <input type="date" id="lease-end-date" class="form-control">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-monthly-rent">Monthly Rent (₹) *</label>
+            <input type="number" step="0.01" min="0" id="lease-monthly-rent" class="form-control" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-security-deposit">Security Deposit (₹)</label>
+            <input type="number" step="0.01" min="0" id="lease-security-deposit" class="form-control" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-eb-rate">EB Rate / Unit (₹)</label>
+            <input type="number" step="0.01" min="0" id="lease-eb-rate" class="form-control" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-water-type">Water Charge Type</label>
+            <select id="lease-water-type" class="form-control">
+              <option value="Fixed">Fixed</option>
+              <option value="Metered">Metered</option>
+            </select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="lease-fixed-water">Fixed Water Charge (₹)</label>
+            <input type="number" step="0.01" min="0" id="lease-fixed-water" class="form-control" value="0">
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.3rem;">
+          <button type="button" class="btn btn-outline" onclick="closeLeaseModal()">Cancel</button>
+          <button type="submit" id="lease-save-btn" class="btn btn-primary">Save Lease</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Tenant Monthly Bill Modal -->
+  <div id="tenant-bill-modal" class="modal-backdrop" onclick="if(event.target===this) closeTenantBillModal()">
+    <div class="modal-dialog" style="max-width:560px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;font-size:1.05rem;font-weight:700;">Generate Rent Bill</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="closeTenantBillModal()">&times;</button>
+      </div>
+      <form id="tenant-bill-form" onsubmit="submitTenantBillForm(event)" style="display:grid;gap:0.65rem;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.6rem;">
+          <div class="form-field" style="margin:0;grid-column:1 / -1;">
+            <label for="tbill-lease">Lease Agreement *</label>
+            <select id="tbill-lease" class="form-control" required onchange="onTenantBillLeaseChange()"></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-month">Billing Month *</label>
+            <input type="month" id="tbill-month" class="form-control" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-posting-date">Posting Date *</label>
+            <input type="date" id="tbill-posting-date" class="form-control" required>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-rent">Rent Amount (₹)</label>
+            <input type="number" step="0.01" min="0" id="tbill-rent" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-water">Water Amount (₹)</label>
+            <input type="number" step="0.01" min="0" id="tbill-water" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-eb-prev">EB Prev Reading</label>
+            <input type="number" step="0.01" min="0" id="tbill-eb-prev" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-eb-curr">EB Curr Reading</label>
+            <input type="number" step="0.01" min="0" id="tbill-eb-curr" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-eb-rate">EB Rate / Unit (₹)</label>
+            <input type="number" step="0.01" min="0" id="tbill-eb-rate" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="tbill-other">Other Charges (₹)</label>
+            <input type="number" step="0.01" min="0" id="tbill-other" class="form-control" oninput="recalcTenantBillPreview()" value="0">
+          </div>
+          <div class="form-field" style="margin:0;grid-column:1 / -1;">
+            <label for="tbill-other-note">Other Charges Note</label>
+            <input type="text" id="tbill-other-note" class="form-control" placeholder="e.g. Maintenance / repair">
+          </div>
+        </div>
+        <div id="tbill-live-total" style="padding:0.55rem 0.7rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);font-size:0.8rem;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;">
+          <span>EB: 0 units (₹0.00)</span>
+          <strong>Total: ₹0.00</strong>
+        </div>
+        <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.82rem;cursor:pointer;">
+          <input type="checkbox" id="tbill-submit-now" checked>
+          <span>Submit immediately &amp; generate ERPNext Sales Invoice</span>
+        </label>
+        <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.2rem;">
+          <button type="button" class="btn btn-outline" onclick="closeTenantBillModal()">Cancel</button>
+          <button type="submit" id="tbill-save-btn" class="btn btn-primary">Create Bill</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
 
   <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs + More Sheet) -->
@@ -5824,6 +5982,7 @@ function _hasRuleForLog(log) {
 
     function showTab(tabId, btn) {
       if (tabId === 'tneb' && typeof loadTnebReadings === 'function') loadTnebReadings();
+      if (tabId === 'properties' && typeof loadLeasesAndBills === 'function') loadLeasesAndBills();
       if (tabId !== 'automation' && AUTOMATION_SUBTABS.has(tabId)) {
         showTab('automation');
         switchAutomationTab(tabId);
@@ -9627,6 +9786,272 @@ function _hasRuleForLog(log) {
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('/family/sw.js').catch(() => {});
+    }
+
+    let leaseCache = { properties: [], tenants: [], leases: [], bills: [], can_manage: false, companies: [] };
+
+    async function loadLeasesAndBills() {
+      const badge = document.getElementById('lease-summary-badge');
+      const compSel = document.getElementById('lease-company-filter');
+      if (!document.getElementById('leases-list')) return;
+      const selectedCompany = compSel ? compSel.value : '';
+      try {
+        const data = await _stmtGet('get_leases_and_bills', { company: selectedCompany });
+        leaseCache = data;
+        const canManage = Boolean(data.can_manage);
+        const newLeaseBtn = document.getElementById('lease-new-btn');
+        const newBillBtn = document.getElementById('bill-new-btn');
+        if (newLeaseBtn) newLeaseBtn.style.display = canManage ? '' : 'none';
+        if (newBillBtn) newBillBtn.style.display = canManage ? '' : 'none';
+
+        if (compSel) {
+          const prev = selectedCompany;
+          compSel.innerHTML = '<option value="">All Companies</option>' +
+            (data.companies || []).map(c => `<option value="${escHtml(c)}"${c === prev ? ' selected' : ''}>${escHtml(c)}</option>`).join('');
+          compSel.style.display = (data.companies || []).length > 1 ? '' : 'none';
+        }
+        const s = data.summary || {};
+        if (badge) badge.textContent = `${s.active_leases || 0} active · ${data.current_month || ''}`;
+        const strip = document.getElementById('lease-summary-strip');
+        if (strip) {
+          strip.innerHTML = [
+            ['Active Leases', String(s.active_leases || 0)],
+            ['Monthly Rent', fmtInr(s.expected_monthly_rent || 0)],
+            [`Billed (${data.current_month || ''})`, fmtInr(s.billed_this_month || 0)],
+            ['Bills This Month', String(s.bills_this_month || 0)],
+          ].map(([lbl, val]) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.48rem 0.65rem;background:var(--bg-body,#f8fafc);"><div style="font-size:0.7rem;color:var(--text-muted);">${escHtml(lbl)}</div><div style="font-size:0.98rem;font-weight:700;font-variant-numeric:tabular-nums;">${escHtml(val)}</div></div>`).join('');
+        }
+        renderLeasesList();
+        renderTenantBillsList();
+      } catch (e) {
+        if (badge) badge.textContent = 'Error';
+        const ll = document.getElementById('leases-list');
+        if (ll) ll.innerHTML = `<div style="color:#dc2626;">${escHtml(e.message || 'Failed to load leases.')}</div>`;
+      }
+    }
+
+    function renderLeasesList() {
+      const el = document.getElementById('leases-list');
+      if (!el) return;
+      const leases = leaseCache.leases || [];
+      if (!leases.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);">No lease agreements yet.' + (leaseCache.can_manage ? ' Click <strong>+ New Lease</strong> to add one.' : '') + '</div>';
+        return;
+      }
+      const canManage = Boolean(leaseCache.can_manage);
+      el.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.76rem;border-collapse:collapse;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);">
+          <th align="left" style="padding:0.3rem;">Property</th>
+          <th align="left" style="padding:0.3rem;">Tenant</th>
+          <th align="right" style="padding:0.3rem;">Rent</th>
+          <th align="right" style="padding:0.3rem;">Deposit</th>
+          <th align="left" style="padding:0.3rem;">EB / Water</th>
+          <th align="left" style="padding:0.3rem;">Status</th>
+          ${canManage ? '<th align="right" style="padding:0.3rem;">Actions</th>' : ''}
+        </tr></thead>
+        <tbody>${leases.map(l => `<tr style="border-bottom:1px solid var(--border-color);">
+          <td style="padding:0.32rem;"><strong>${escHtml(l.property)}</strong><div style="font-size:0.68rem;color:var(--text-muted);">${escHtml(l.owner_company)}</div></td>
+          <td style="padding:0.32rem;">${escHtml(l.tenant)}</td>
+          <td align="right" style="padding:0.32rem;font-variant-numeric:tabular-nums;font-weight:600;">${escHtml(fmtInr(l.monthly_rent))}</td>
+          <td align="right" style="padding:0.32rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(l.security_deposit))}</td>
+          <td style="padding:0.32rem;font-size:0.72rem;color:var(--text-muted);">EB ₹${l.eb_rate_per_unit}/u · ${escHtml(l.water_charge_type)} ₹${l.fixed_water_charge}</td>
+          <td style="padding:0.32rem;"><span class="pie-period-badge">${escHtml(l.status)}</span></td>
+          ${canManage ? `<td align="right" style="padding:0.32rem;white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openTenantBillModal('${escHtml(l.name)}')">Bill</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openLeaseModal('${escHtml(l.name)}')">Edit</button></td>` : ''}
+        </tr>`).join('')}</tbody>
+      </table></div><div class="stmt-rows-mobile-cards">${leases.map(l => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.25rem;">
+        <div style="display:flex;justify-content:space-between;gap:0.4rem;"><strong>${escHtml(l.property)}</strong><span class="pie-period-badge">${escHtml(l.status)}</span></div>
+        <div style="font-size:0.72rem;color:var(--text-muted);">${escHtml(l.tenant)} · ${escHtml(l.owner_company)}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${escHtml(fmtInr(l.monthly_rent))}/mo</strong>${canManage ? `<div style="display:flex;gap:0.3rem;"><button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.72rem;" onclick="openTenantBillModal('${escHtml(l.name)}')">Bill</button><button type="button" class="btn btn-outline" style="padding:0.14rem 0.48rem;font-size:0.72rem;" onclick="openLeaseModal('${escHtml(l.name)}')">Edit</button></div>` : ''}</div>
+      </div>`).join('')}</div>`;
+    }
+
+    function renderTenantBillsList() {
+      const el = document.getElementById('tenant-bills-list');
+      if (!el) return;
+      const bills = leaseCache.bills || [];
+      if (!bills.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);">No tenant monthly bills generated yet.</div>';
+        return;
+      }
+      const canManage = Boolean(leaseCache.can_manage);
+      const stLabel = d => d === 1 ? 'Submitted' : (d === 2 ? 'Cancelled' : 'Draft');
+      const stStyle = d => d === 1 ? 'background:#dcfce7;color:#166534;' : (d === 2 ? 'background:#fef2f2;color:#991b1b;' : 'background:#fef3c7;color:#92400e;');
+      el.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.75rem;border-collapse:collapse;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);">
+          <th align="left" style="padding:0.3rem;">Month</th>
+          <th align="left" style="padding:0.3rem;">Property / Tenant</th>
+          <th align="right" style="padding:0.3rem;">Rent</th>
+          <th align="right" style="padding:0.3rem;">EB</th>
+          <th align="right" style="padding:0.3rem;">Water/Other</th>
+          <th align="right" style="padding:0.3rem;">Total</th>
+          <th align="left" style="padding:0.3rem;">Status / Invoice</th>
+          ${canManage ? '<th align="right" style="padding:0.3rem;">Action</th>' : ''}
+        </tr></thead>
+        <tbody>${bills.map(b => `<tr style="border-bottom:1px solid var(--border-color);">
+          <td style="padding:0.3rem;white-space:nowrap;"><strong>${escHtml(b.billing_month)}</strong></td>
+          <td style="padding:0.3rem;">${escHtml(b.property)}<div style="font-size:0.68rem;color:var(--text-muted);">${escHtml(b.tenant)}</div></td>
+          <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(b.rent_amount))}</td>
+          <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(b.eb_amount))}<div style="font-size:0.66rem;color:var(--text-muted);">${b.eb_units}u</div></td>
+          <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr((b.water_amount || 0) + (b.other_charges || 0)))}</td>
+          <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;font-weight:700;">${escHtml(fmtInr(b.total_amount))}</td>
+          <td style="padding:0.3rem;"><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span>${b.sales_invoice ? `<div style="font-size:0.66rem;color:var(--text-muted);">${escHtml(b.sales_invoice)}</div>` : ''}</td>
+          ${canManage ? `<td align="right" style="padding:0.3rem;white-space:nowrap;">${b.docstatus === 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</td>` : ''}
+        </tr>`).join('')}</tbody>
+      </table></div><div class="stmt-rows-mobile-cards">${bills.map(b => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.25rem;">
+        <div style="display:flex;justify-content:space-between;"><strong>${escHtml(b.billing_month)} · ${escHtml(b.property)}</strong><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span></div>
+        <div style="font-size:0.72rem;color:var(--text-muted);">${escHtml(b.tenant)}${b.sales_invoice ? ' · ' + escHtml(b.sales_invoice) : ''}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${escHtml(fmtInr(b.total_amount))}</strong>${canManage ? (b.docstatus === 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')) : ''}</div>
+      </div>`).join('')}</div>`;
+    }
+
+    function openLeaseModal(leaseName) {
+      const propSel = document.getElementById('lease-property');
+      if (propSel) {
+        propSel.innerHTML = (leaseCache.properties || []).map(p => `<option value="${escHtml(p.name)}">${escHtml(p.property_name)} (${escHtml(p.owner_company)})</option>`).join('');
+      }
+      const dl = document.getElementById('lease-tenant-datalist');
+      if (dl) dl.innerHTML = (leaseCache.tenants || []).map(t => `<option value="${escHtml(t)}"></option>`).join('');
+      const existing = leaseName ? (leaseCache.leases || []).find(l => l.name === leaseName) : null;
+      document.getElementById('lease-modal-title').textContent = existing ? 'Edit Lease Agreement' : 'New Lease Agreement';
+      document.getElementById('lease-name').value = existing ? existing.name : '';
+      document.getElementById('lease-property').value = existing ? existing.property : ((leaseCache.properties[0] || {}).name || '');
+      document.getElementById('lease-tenant').value = existing ? existing.tenant : '';
+      document.getElementById('lease-status').value = existing ? existing.status : 'Active';
+      document.getElementById('lease-start-date').value = existing ? existing.start_date : new Date().toISOString().slice(0, 10);
+      document.getElementById('lease-end-date').value = existing ? (existing.end_date || '') : '';
+      document.getElementById('lease-monthly-rent').value = existing ? existing.monthly_rent : '';
+      document.getElementById('lease-security-deposit').value = existing ? existing.security_deposit : 0;
+      document.getElementById('lease-eb-rate').value = existing ? existing.eb_rate_per_unit : 0;
+      document.getElementById('lease-water-type').value = existing ? existing.water_charge_type : 'Fixed';
+      document.getElementById('lease-fixed-water').value = existing ? existing.fixed_water_charge : 0;
+      document.getElementById('lease-modal').classList.add('open');
+    }
+
+    function closeLeaseModal() {
+      const m = document.getElementById('lease-modal');
+      if (m) m.classList.remove('open');
+    }
+
+    async function submitLeaseForm(e) {
+      e.preventDefault();
+      const btn = document.getElementById('lease-save-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        await _stmtPost('save_lease_agreement', {
+          lease_data: JSON.stringify({
+            name: document.getElementById('lease-name').value,
+            property: document.getElementById('lease-property').value,
+            tenant: document.getElementById('lease-tenant').value,
+            status: document.getElementById('lease-status').value,
+            start_date: document.getElementById('lease-start-date').value,
+            end_date: document.getElementById('lease-end-date').value,
+            monthly_rent: Number(document.getElementById('lease-monthly-rent').value || 0),
+            security_deposit: Number(document.getElementById('lease-security-deposit').value || 0),
+            eb_rate_per_unit: Number(document.getElementById('lease-eb-rate').value || 0),
+            water_charge_type: document.getElementById('lease-water-type').value,
+            fixed_water_charge: Number(document.getElementById('lease-fixed-water').value || 0),
+          }),
+        });
+        closeLeaseModal();
+        showToast('Lease agreement saved', 'success');
+        await loadLeasesAndBills();
+      } catch (err) {
+        showToast(err.message || 'Failed to save lease', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save Lease'; }
+      }
+    }
+
+    function openTenantBillModal(leaseName) {
+      const sel = document.getElementById('tbill-lease');
+      const active = (leaseCache.leases || []).filter(l => l.status === 'Active' || l.name === leaseName);
+      if (!active.length) {
+        showToast('Create an active Lease Agreement first.', 'info');
+        return;
+      }
+      sel.innerHTML = active.map(l => `<option value="${escHtml(l.name)}">${escHtml(l.property)} — ${escHtml(l.tenant)} (${escHtml(fmtInr(l.monthly_rent))}/mo)</option>`).join('');
+      sel.value = leaseName && active.some(l => l.name === leaseName) ? leaseName : active[0].name;
+      const now = new Date();
+      document.getElementById('tbill-month').value = now.toISOString().slice(0, 7);
+      document.getElementById('tbill-posting-date').value = now.toISOString().slice(0, 10);
+      document.getElementById('tbill-other').value = 0;
+      document.getElementById('tbill-other-note').value = '';
+      document.getElementById('tbill-submit-now').checked = true;
+      onTenantBillLeaseChange();
+      document.getElementById('tenant-bill-modal').classList.add('open');
+    }
+
+    function closeTenantBillModal() {
+      const m = document.getElementById('tenant-bill-modal');
+      if (m) m.classList.remove('open');
+    }
+
+    function onTenantBillLeaseChange() {
+      const ln = document.getElementById('tbill-lease').value;
+      const l = (leaseCache.leases || []).find(x => x.name === ln);
+      if (!l) return;
+      document.getElementById('tbill-rent').value = l.monthly_rent || 0;
+      document.getElementById('tbill-water').value = l.fixed_water_charge || 0;
+      document.getElementById('tbill-eb-rate').value = l.eb_rate_per_unit || 0;
+      document.getElementById('tbill-eb-prev').value = l.last_eb_reading || 0;
+      document.getElementById('tbill-eb-curr').value = l.last_eb_reading || 0;
+      recalcTenantBillPreview();
+    }
+
+    function recalcTenantBillPreview() {
+      const rent = Number(document.getElementById('tbill-rent').value || 0);
+      const water = Number(document.getElementById('tbill-water').value || 0);
+      const prev = Number(document.getElementById('tbill-eb-prev').value || 0);
+      const curr = Number(document.getElementById('tbill-eb-curr').value || 0);
+      const rate = Number(document.getElementById('tbill-eb-rate').value || 0);
+      const other = Number(document.getElementById('tbill-other').value || 0);
+      const units = Math.max(0, curr - prev);
+      const ebAmt = units * rate;
+      const total = rent + water + ebAmt + other;
+      const el = document.getElementById('tbill-live-total');
+      if (el) el.innerHTML = `<span>EB: ${units.toFixed(2)} units (${escHtml(fmtInr(ebAmt))})</span><strong>Total: ${escHtml(fmtInr(total))}</strong>`;
+    }
+
+    async function submitTenantBillForm(e) {
+      e.preventDefault();
+      const btn = document.getElementById('tbill-save-btn');
+      const submitNow = document.getElementById('tbill-submit-now').checked ? 1 : 0;
+      if (btn) { btn.disabled = true; btn.textContent = 'Generating...'; }
+      try {
+        const res = await _stmtPost('create_tenant_monthly_bill', {
+          submit: submitNow,
+          bill_data: JSON.stringify({
+            lease_agreement: document.getElementById('tbill-lease').value,
+            billing_month: document.getElementById('tbill-month').value,
+            posting_date: document.getElementById('tbill-posting-date').value,
+            rent_amount: Number(document.getElementById('tbill-rent').value || 0),
+            water_amount: Number(document.getElementById('tbill-water').value || 0),
+            eb_prev_reading: Number(document.getElementById('tbill-eb-prev').value || 0),
+            eb_curr_reading: Number(document.getElementById('tbill-eb-curr').value || 0),
+            eb_rate: Number(document.getElementById('tbill-eb-rate').value || 0),
+            other_charges: Number(document.getElementById('tbill-other').value || 0),
+            other_charges_note: document.getElementById('tbill-other-note').value,
+          }),
+        });
+        closeTenantBillModal();
+        showToast(res.sales_invoice ? `Bill submitted · Invoice ${res.sales_invoice}` : `Bill ${res.name} created`, 'success');
+        await loadLeasesAndBills();
+      } catch (err) {
+        showToast(err.message || 'Failed to generate bill', 'error');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Create Bill'; }
+      }
+    }
+
+    async function updateTenantBillStatus(billName, action) {
+      if (action === 'cancel' && !confirm(`Cancel bill ${billName} and its linked Sales Invoice?`)) return;
+      try {
+        await _stmtPost('submit_or_cancel_tenant_bill', { bill_name: billName, action });
+        showToast(action === 'submit' ? 'Bill submitted' : 'Bill cancelled', 'success');
+        await loadLeasesAndBills();
+      } catch (err) {
+        showToast(err.message || 'Failed to update bill', 'error');
+      }
     }
 
     function syncBsToggleAllLabel() {

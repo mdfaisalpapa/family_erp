@@ -17,12 +17,34 @@ def ensure_service_item(item_code, item_name):
 		item.item_code = item_code
 		item.item_name = item_name
 		item.item_group = "Services"
+		item.stock_uom = "Nos"
 		item.is_stock_item = 0
 		item.include_item_in_manufacturing = 0
 		item.flags.ignore_permissions = True
 		item.flags.ignore_mandatory = True
 		item.insert()
+	elif not frappe.db.get_value("Item", item_code, "stock_uom"):
+		frappe.db.set_value("Item", item_code, "stock_uom", "Nos")
 	return item_code
+
+
+def ensure_selling_price_list(currency="INR"):
+	pl = (
+		frappe.db.get_value("Price List", {"selling": 1, "enabled": 1}, "name")
+		or frappe.db.get_single_value("Selling Settings", "selling_price_list")
+	)
+	if pl and frappe.db.exists("Price List", pl):
+		return pl
+	name = "Standard Selling"
+	if not frappe.db.exists("Price List", name):
+		doc = frappe.new_doc("Price List")
+		doc.price_list_name = name
+		doc.enabled = 1
+		doc.selling = 1
+		doc.currency = currency or "INR"
+		doc.flags.ignore_permissions = True
+		doc.insert()
+	return name
 
 
 class TenantMonthlyBill(Document):
@@ -50,46 +72,70 @@ class TenantMonthlyBill(Document):
 		)
 
 	def on_submit(self):
-		for code, name in SERVICE_ITEMS.items():
-			ensure_service_item(code, name)
+		prev_user = frappe.session.user
+		try:
+			frappe.set_user("Administrator")
+			for code, name in SERVICE_ITEMS.items():
+				ensure_service_item(code, name)
 
-		cost_center = frappe.db.get_value("Property", self.property, "cost_center")
-		si = frappe.new_doc("Sales Invoice")
-		si.company = self.owner_company
-		si.customer = self.tenant
-		si.posting_date = self.posting_date
-		si.remarks = f"{self.name}: Rent & Utilities bill for {self.billing_month} ({self.property})"
+			cost_center = frappe.db.get_value("Property", self.property, "cost_center")
+			company_currency = frappe.get_cached_value("Company", self.owner_company, "default_currency") or "INR"
+			debit_to = frappe.get_cached_value("Company", self.owner_company, "default_receivable_account")
+			income_account = frappe.get_cached_value("Company", self.owner_company, "default_income_account")
+			selling_price_list = ensure_selling_price_list(company_currency)
+			si = frappe.new_doc("Sales Invoice")
+			si.company = self.owner_company
+			si.customer = self.tenant
+			si.posting_date = self.posting_date
+			si.currency = company_currency
+			si.conversion_rate = 1.0
+			si.selling_price_list = selling_price_list
+			si.price_list_currency = company_currency
+			si.plc_conversion_rate = 1.0
+			if debit_to:
+				si.debit_to = debit_to
+			si.remarks = f"{self.name}: Rent & Utilities bill for {self.billing_month} ({self.property})"
 
-		bill_lines = [
-			("Monthly Rent", flt(self.rent_amount), f"Monthly Rent for {self.billing_month}"),
-			("Electricity Charges", flt(self.eb_amount), f"EB Units: {self.eb_units} @ {self.eb_rate}/unit"),
-			("Water Charges", flt(self.water_amount), "Water Charges"),
-			("Other Property Charges", flt(self.other_charges), self.other_charges_note or "Other Charges"),
-		]
+			bill_lines = [
+				("Monthly Rent", flt(self.rent_amount), f"Monthly Rent for {self.billing_month}"),
+				("Electricity Charges", flt(self.eb_amount), f"EB Units: {self.eb_units} @ {self.eb_rate}/unit"),
+				("Water Charges", flt(self.water_amount), "Water Charges"),
+				("Other Property Charges", flt(self.other_charges), self.other_charges_note or "Other Charges"),
+			]
 
-		for item_code, rate, desc in bill_lines:
-			if rate > 0:
-				si.append(
-					"items",
-					{
+			for item_code, rate, desc in bill_lines:
+				if rate > 0:
+					item_row = {
 						"item_code": item_code,
 						"qty": 1,
+						"uom": "Nos",
+						"stock_uom": "Nos",
+						"conversion_factor": 1.0,
 						"rate": rate,
 						"description": desc,
 						"cost_center": cost_center,
-					},
-				)
+					}
+					if income_account:
+						item_row["income_account"] = income_account
+					si.append("items", item_row)
 
-		si.flags.ignore_permissions = True
-		si.insert()
-		si.submit()
+			si.flags.ignore_permissions = True
+			si.insert()
+			si.submit()
+		finally:
+			frappe.set_user(prev_user)
 
 		self.db_set("sales_invoice", si.name)
 
 	def on_cancel(self):
 		self.ignore_linked_doctypes = ("Sales Invoice",)
 		if self.sales_invoice and frappe.db.exists("Sales Invoice", self.sales_invoice):
-			si_doc = frappe.get_doc("Sales Invoice", self.sales_invoice)
-			if si_doc.docstatus == 1:
-				si_doc.flags.ignore_permissions = True
-				si_doc.cancel()
+			prev_user = frappe.session.user
+			try:
+				frappe.set_user("Administrator")
+				si_doc = frappe.get_doc("Sales Invoice", self.sales_invoice)
+				if si_doc.docstatus == 1:
+					si_doc.flags.ignore_permissions = True
+					si_doc.cancel()
+			finally:
+				frappe.set_user(prev_user)
