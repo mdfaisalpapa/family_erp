@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="/family/icon.svg">
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=2">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=3">
 </head>
 <body>
   <div class="container">
@@ -49,6 +49,7 @@
         </button>
         {% endif %}
 
+        <button type="button" id="theme-toggle-btn" class="icon-btn" onclick="togglePortalTheme()" title="Toggle Dark Mode" aria-label="Toggle Dark Mode">🌙</button>
         <button type="button" class="icon-btn" onclick="openSettingsModal('preferences')" title="Settings" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
@@ -238,9 +239,19 @@
               <div id="tx-tag-dropdown" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40; max-height: 220px; overflow-y: auto; background: white; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12); padding: 0.3rem;"></div>
             </div>
             <input type="search" id="tx-search" class="date-input" placeholder="Search description, account, JV..." oninput="debouncedLoadTransactions()" style="min-width: 190px;">
+            <button type="button" class="btn btn-outline" style="padding:0.35rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="exportTransactionsCsvUI()">Export CSV</button>
           </div>
         </div>
 
+        <div id="tx-saved-views-bar" style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.55rem;"></div>
+        <div id="tx-bulk-bar" style="display:none;align-items:center;gap:0.45rem;flex-wrap:wrap;margin-bottom:0.55rem;padding:0.45rem 0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);">
+          <strong id="tx-bulk-count" style="font-size:0.78rem;">0 selected</strong>
+          <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="selectAllVisibleTx()">Toggle All Visible</button>
+          <input type="text" id="tx-bulk-tag-input" class="form-control" placeholder="Tag name..." style="width:140px;padding:0.2rem 0.45rem;font-size:0.76rem;height:auto;">
+          <button type="button" class="btn btn-primary" style="padding:0.2rem 0.55rem;font-size:0.74rem;" onclick="bulkTagSelectedTxUI()">Apply Tag</button>
+          <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;" onclick="bulkApplyRulesSelectedTxUI()">Re-run Rules</button>
+          <button type="button" class="btn btn-outline" style="padding:0.2rem 0.45rem;font-size:0.74rem;margin-left:auto;" onclick="clearTxBulkSelection()">Clear</button>
+        </div>
         <div id="tx-active-filters" class="tx-active-filters" style="display: none;"></div>
 
         <div class="tx-cards" id="tx-list">
@@ -316,9 +327,12 @@
           <button type="button" class="sub-pill active" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
         </div>
-        <button type="button" onclick="window.print()" class="btn btn-outline" style="padding: 0.38rem 0.75rem; font-size: 0.8rem;">
-          Print Report
-        </button>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+          <button type="button" class="btn btn-outline" style="padding:0.38rem 0.72rem;font-size:0.78rem;" onclick="openFinanceToolsModal('tax')">FY Tax &amp; Dues Tools</button>
+          <button type="button" onclick="window.print()" class="btn btn-outline" style="padding: 0.38rem 0.75rem; font-size: 0.8rem;">
+            Print Report
+          </button>
+        </div>
       </div>
     <!-- Tab: Balance Sheet -->
     <div id="tab-balance-sheet" class="sub-panel active">
@@ -683,7 +697,9 @@
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="loadLeasesAndBills()">Refresh</button>
             {% if can_manage_properties %}
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="openNewPropertyModal()">+ New Property</button>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="bulkGenerateRentBillsUI()">Bulk Bills</button>
             {% endif %}
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;white-space:nowrap;" onclick="downloadPortalCsv('export_rent_bills_csv',{owner_company:(document.getElementById('lease-company-filter')||{}).value||''})">Export CSV</button>
             <button type="button" id="lease-new-btn" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openLeaseModal()">+ New Lease</button>
             <button type="button" id="bill-new-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.78rem;white-space:nowrap;display:none;" onclick="openTenantBillModal()">+ Generate Bill</button>
           </div>
@@ -814,6 +830,7 @@
           <h3 class="panel-title">TNEB Meter Readings</h3>
           <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="loadTnebReadings()">Refresh</button>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="downloadPortalCsv('export_tneb_csv',{})">Export CSV</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="document.querySelectorAll('#tneb-owner-list input[type=checkbox]').forEach(c=>c.checked=false);document.getElementById('tneb-property-select').value='';document.getElementById('tneb-month-select').value='';document.getElementById('tneb-year-select').value='';document.getElementById('tneb-from-date').value='';document.getElementById('tneb-to-date').value='';onTnebOwnerChange();loadTnebReadings()">Reset</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="const d=document.getElementById('tneb-setup-drawer');if(d)d.style.display=d.style.display==='none'?'block':'none';">Sync Setup &#9662;</button>
           </div>
@@ -862,6 +879,7 @@
             <span>Show Empty</span>
           </label>
         </div>
+        <div id="tneb-anomalies-banner" style="display:none;margin-bottom:0.7rem;padding:0.5rem 0.75rem;border:1px solid #fcd34d;background:#fffbeb;color:#92400e;border-radius:8px;font-size:0.79rem;"></div>
         <div id="tneb-readings-container" class="table-container" style="overflow-x:auto;">Loading TNEB readings...</div>
       </div>
     </div>
@@ -879,6 +897,7 @@
             </div>
           </div>
           <div class="acct-drawer-actions">
+            <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="exportCurrentAccountCsvUI()">Export CSV</button>
             <button type="button" class="btn btn-primary" id="aqd-filter-tx-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;">Filter Transactions</button>
             <button type="button" class="btn btn-outline" id="aqd-adjust-btn" style="padding: 0.35rem 0.7rem; font-size: 0.78rem; display: none;">Adjust</button>
           </div>
@@ -965,6 +984,7 @@
               </div>
               <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
                 {% if can_write %}
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="openUploadStatementModal()">Upload File</button>
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="rerunRulesOnPendingUI()">Re-run Rules</button>
                 {% endif %}
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="findTransferPairsUI()">Find Transfer Pairs</button>
@@ -3987,7 +4007,7 @@ function _hasRuleForLog(log) {
     }
 
     function showTab(tabId, btn) {
-      if (tabId === 'tneb' && typeof loadTnebReadings === 'function') loadTnebReadings();
+      if (tabId === 'tneb' && typeof loadTnebReadings === 'function') { loadTnebReadings(); if (typeof loadTnebAnomaliesUI === 'function') loadTnebAnomaliesUI(); }
       if (tabId === 'properties' && typeof loadLeasesAndBills === 'function') loadLeasesAndBills();
       if (tabId !== 'automation' && AUTOMATION_SUBTABS.has(tabId)) {
         showTab('automation');
@@ -5581,9 +5601,13 @@ function _hasRuleForLog(log) {
               ? '<button type="button" class="btn btn-danger-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); deleteTransaction(this.dataset.vno)">Cancel</button>'
               : '';
             const attBadge = tx.attachments_count > 0 ? ' &bull; ' + tx.attachments_count + ' file(s)' : '';
+            const bulkChk = CAN_WRITE
+              ? '<input type="checkbox" class="tx-bulk-chk" data-vno="' + escHtml(tx.name) + '"' + ((window._txSelectedSet && window._txSelectedSet.has(tx.name)) ? ' checked' : '') + ' onclick="event.stopPropagation(); toggleTxCardSelect(this.dataset.vno, this.checked)" style="margin-right:0.25rem;" title="Select for bulk action">'
+              : '';
             return '<div class="tx-card clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
               '<div style="flex:1 1 260px;">' +
                 '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem;flex-wrap:wrap;">' +
+                  bulkChk +
                   txBadgeHtml(tx.type || tx.tx_type, tx) +
                   '<span style="font-size:0.8rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + ' &bull; ' + escHtml(tx.name) + attBadge + '</span>' +
                 '</div>' +
@@ -8070,12 +8094,12 @@ function _hasRuleForLog(log) {
           <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr((b.water_amount || 0) + (b.other_charges || 0)))}</td>
           <td align="right" style="padding:0.3rem;font-variant-numeric:tabular-nums;font-weight:700;">${escHtml(fmtInr(b.total_amount))}</td>
           <td style="padding:0.3rem;"><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span>${b.invoice_status ? ` <span class="pie-period-badge" style="${b.invoice_status === 'Paid' ? 'background:#dcfce7;color:#166534;' : 'background:#fef3c7;color:#92400e;'}font-size:0.65rem;">${escHtml(b.invoice_status)}</span>` : ''}${b.sales_invoice ? `<div style="font-size:0.66rem;"><a href="/app/sales-invoice/${encodeURIComponent(b.sales_invoice)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:underline;">${escHtml(b.sales_invoice)}</a></div>` : ''}</td>
-          ${canManage ? `<td align="right" style="padding:0.3rem;white-space:nowrap;">${b.docstatus === 0 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="editDraftTenantBill('${escHtml(b.name)}')">Edit</button> <button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `${b.outstanding_amount > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="markTenantBillPaidUI('${escHtml(b.name)}')">Mark Paid</button> ` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</td>` : ''}
+          ${canManage ? `<td align="right" style="padding:0.3rem;white-space:nowrap;">${b.docstatus === 1 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.38rem;font-size:0.69rem;" onclick="openRentReceiptModal('${escHtml(b.name)}')">Receipt</button> ` : ''}${b.docstatus === 0 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="editDraftTenantBill('${escHtml(b.name)}')">Edit</button> <button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `${b.outstanding_amount > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="markTenantBillPaidUI('${escHtml(b.name)}')">Mark Paid</button> ` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</td>` : ''}
         </tr>`).join('')}</tbody>
       </table></div><div class="stmt-rows-mobile-cards">${bills.map(b => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.25rem;">
         <div style="display:flex;justify-content:space-between;"><strong>${escHtml(b.billing_month)} · ${escHtml(b.property)}</strong><span class="pie-period-badge" style="${stStyle(b.docstatus)}">${stLabel(b.docstatus)}</span></div>
         <div style="font-size:0.72rem;color:var(--text-muted);">${escHtml(b.tenant)}${b.sales_invoice ? ` · <a href="/app/sales-invoice/${encodeURIComponent(b.sales_invoice)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:underline;">${escHtml(b.sales_invoice)}</a>` : ''}</div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;flex-wrap:wrap;"><strong>${escHtml(fmtInr(b.total_amount))}</strong>${canManage ? `<div style="display:flex;gap:0.3rem;">${b.docstatus === 0 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="editDraftTenantBill('${escHtml(b.name)}')">Edit</button><button type="button" class="btn btn-primary" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `${b.outstanding_amount > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="markTenantBillPaidUI('${escHtml(b.name)}')">Mark Paid</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</div>` : ''}</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;flex-wrap:wrap;"><strong>${escHtml(fmtInr(b.total_amount))}</strong>${canManage ? `<div style="display:flex;gap:0.3rem;flex-wrap:wrap;">${b.docstatus === 1 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="openRentReceiptModal('${escHtml(b.name)}')">Receipt</button>` : ''}${b.docstatus === 0 ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="editDraftTenantBill('${escHtml(b.name)}')">Edit</button><button type="button" class="btn btn-primary" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="updateTenantBillStatus('${escHtml(b.name)}','submit')">Submit</button>` : (b.docstatus === 1 ? `${b.outstanding_amount > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="markTenantBillPaidUI('${escHtml(b.name)}')">Mark Paid</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;color:#dc2626;" onclick="updateTenantBillStatus('${escHtml(b.name)}','cancel')">Cancel</button>` : '')}</div>` : ''}</div>
       </div>`).join('')}</div>`;
     }
 
@@ -9551,6 +9575,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=6"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=8"></script>
 </body>
 </html>

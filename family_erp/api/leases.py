@@ -651,3 +651,91 @@ def save_property_details(property_data):
 		"meters_count": len(doc.eb_services or []),
 		"portions_count": len(doc.portions or []),
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def bulk_generate_monthly_rent_bills(billing_month, submit=0):
+	"""Create Draft (or Submitted) Tenant Monthly Bills for all Active leases not yet billed for billing_month."""
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	_resolve_portal_company()
+	if not has_cross_company_property_access():
+		frappe.throw(_("Only Property Manager or System Manager can generate rent bills."), frappe.PermissionError)
+
+	bm = (billing_month or "").strip()
+	if not bm:
+		bm = str(today())[:7]
+
+	active_leases = frappe.get_list(
+		"Lease Agreement",
+		filters={"status": "Active"},
+		fields=["name", "property", "tenant", "monthly_rent", "fixed_water_charge", "eb_rate_per_unit"],
+		limit_page_length=200,
+	)
+	created = []
+	skipped = 0
+	for l in active_leases:
+		exists = frappe.db.get_value(
+			"Tenant Monthly Bill",
+			{"lease_agreement": l.name, "billing_month": bm, "docstatus": ["!=", 2]},
+			"name",
+		)
+		if exists:
+			skipped += 1
+			continue
+		res = create_tenant_monthly_bill(
+			{
+				"lease_agreement": l.name,
+				"billing_month": bm,
+				"posting_date": str(today()),
+				"rent_amount": flt(l.monthly_rent or 0),
+				"water_amount": flt(l.fixed_water_charge or 0),
+				"eb_rate": flt(l.eb_rate_per_unit or 0),
+			},
+			submit=cint(submit),
+		)
+		created.append(res["name"])
+
+	return {"ok": True, "billing_month": bm, "created_count": len(created), "created": created, "skipped": skipped}
+
+
+@frappe.whitelist()
+def get_rent_receipt_data(bill_name):
+	"""Return formatted receipt text & WhatsApp share link for a Tenant Monthly Bill."""
+	from urllib.parse import quote
+	from family_erp.setup.permissions import has_cross_company_property_access
+
+	portal_company, _can_write = _resolve_portal_company()
+	clean = (bill_name or "").strip()
+	if not clean or not frappe.db.exists("Tenant Monthly Bill", clean):
+		frappe.throw(_("Bill not found."), frappe.DoesNotExistError)
+	bill = frappe.get_doc("Tenant Monthly Bill", clean)
+	if not has_cross_company_property_access() and bill.owner_company != portal_company:
+		frappe.throw(_("Bill belongs to another company."), frappe.PermissionError)
+
+	si_status = (
+		frappe.db.get_value("Sales Invoice", bill.sales_invoice, "status") if bill.sales_invoice else "Draft"
+	)
+	lines = [
+		f"RENT RECEIPT — {bill.billing_month}",
+		f"Property: {bill.property}",
+		f"Owner: {bill.owner_company}",
+		f"Tenant: {bill.tenant}",
+		f"Bill Ref: {bill.name}" + (f" (Invoice: {bill.sales_invoice})" if bill.sales_invoice else ""),
+		f"Rent: ₹{flt(bill.rent_amount):,.2f}",
+	]
+	if flt(bill.eb_amount) > 0:
+		lines.append(f"EB ({bill.eb_units}u): ₹{flt(bill.eb_amount):,.2f}")
+	if flt(bill.water_amount) > 0:
+		lines.append(f"Water: ₹{flt(bill.water_amount):,.2f}")
+	if flt(bill.other_charges) > 0:
+		lines.append(f"Other ({bill.other_charges_note or 'Charges'}): ₹{flt(bill.other_charges):,.2f}")
+	lines.append(f"Total: ₹{flt(bill.total_amount):,.2f} — Status: {si_status}")
+	text = "\n".join(lines)
+	return {
+		"ok": True,
+		"bill": clean,
+		"status": si_status,
+		"receipt_text": text,
+		"whatsapp_url": f"https://wa.me/?text={quote(text)}",
+	}

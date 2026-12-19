@@ -918,6 +918,10 @@
       { label: 'Properties & Leases', sub: 'Tab', run: () => showTab('properties') },
       { label: 'TNEB Readings', sub: 'Tab', run: () => showTab('tneb') },
       { label: 'Automation & Statements Inbox', sub: 'Tab', run: () => showTab('automation') },
+      { label: 'FY Tax Summary', sub: 'Tool', run: () => openFinanceToolsModal('tax') },
+      { label: 'Family Dues Settlement', sub: 'Tool', run: () => openFinanceToolsModal('dues') },
+      { label: 'Scan Duplicate Journal Entries', sub: 'Tool', run: () => openFinanceToolsModal('dups') },
+      { label: 'Toggle Dark Mode', sub: 'Theme', run: () => togglePortalTheme() },
     ];
     const idx = _cpIndex || {};
     const acctItems = (idx.accounts || []).map((a) => ({
@@ -945,10 +949,432 @@
   };
 
   document.addEventListener('DOMContentLoaded', () => {
+    try {
+      const savedTheme = localStorage.getItem('family_portal_theme');
+      if (savedTheme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      const tb = document.getElementById('theme-toggle-btn');
+      if (tb) tb.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+    } catch (_) {}
     setTimeout(() => {
       if (typeof syncHeroPeriodLabel === 'function') syncHeroPeriodLabel();
       if (typeof loadDashboardExtras === 'function') loadDashboardExtras();
       refreshNavPendingBadge();
     }, 250);
   });
+
+  // ---------- 8. Dark Mode, CSV Exports, Manual Upload, Bulk Rent, Receipts, Tax/Dues/Dup Tools, TNEB Anomalies ----------
+  window.togglePortalTheme = function () {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const next = isDark ? 'light' : 'dark';
+    if (next === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+    else document.documentElement.removeAttribute('data-theme');
+    try { localStorage.setItem('family_portal_theme', next); } catch (_) {}
+    const tb = document.getElementById('theme-toggle-btn');
+    if (tb) tb.textContent = next === 'dark' ? '☀️' : '🌙';
+  };
+
+  window.downloadPortalCsv = function (method, params) {
+    const qs = new URLSearchParams(params || {});
+    if (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY && !qs.has('company')) {
+      qs.set('company', PORTAL_COMPANY);
+    }
+    window.location.href = `/api/method/family_erp.api.portal.${method}?${qs.toString()}`;
+  };
+
+  window.exportTransactionsCsvUI = function () {
+    downloadPortalCsv('export_transactions_csv', {
+      from_date: document.getElementById('tx-from-date')?.value || '',
+      to_date: document.getElementById('tx-to-date')?.value || '',
+      search: document.getElementById('tx-search')?.value || '',
+    });
+  };
+
+  window.exportCurrentAccountCsvUI = function () {
+    const acct = (typeof currentAcctStmtState !== 'undefined' && currentAcctStmtState.accountName) || '';
+    if (!acct) { toast('Open an account statement first.', 'info'); return; }
+    downloadPortalCsv('export_account_statement_csv', {
+      account: acct,
+      from_date: document.getElementById('aqd-from-date')?.value || '',
+      to_date: document.getElementById('aqd-to-date')?.value || '',
+    });
+  };
+
+  window.openUploadStatementModal = function () {
+    let modal = document.getElementById('upload-stmt-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'upload-stmt-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      modal.innerHTML = `<div class="modal-dialog" style="max-width:460px;width:95%;">
+        <div class="modal-header">
+          <h3 style="margin:0;font-size:1.05rem;font-weight:700;">Upload Bank Statement</h3>
+          <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="document.getElementById('upload-stmt-modal').classList.remove('open')">&times;</button>
+        </div>
+        <form id="upload-stmt-form" onsubmit="submitUploadStatementForm(event)" style="display:grid;gap:0.65rem;">
+          <div class="form-field" style="margin:0;">
+            <label for="us-rule">Statement Email Rule *</label>
+            <select id="us-rule" class="form-control" required></select>
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="us-file">Statement File (PDF / CSV / XLSX) *</label>
+            <div id="us-dropzone" style="border:2px dashed var(--border-color);border-radius:10px;padding:1.1rem;text-align:center;cursor:pointer;background:var(--bg-soft);transition:border-color 0.15s,background 0.15s;" onclick="document.getElementById('us-file').click()" ondragover="event.preventDefault();this.style.borderColor='var(--primary)';this.style.background='rgba(59,130,246,0.06)';" ondragleave="this.style.borderColor='var(--border-color)';this.style.background='var(--bg-soft)';" ondrop="handleStatementDrop(event)">
+              <div id="us-drop-label" style="font-size:0.82rem;color:var(--text-muted);">Drag &amp; drop PDF / CSV / XLSX here, or <strong>click to browse</strong></div>
+              <input type="file" id="us-file" class="form-control" accept=".pdf,.csv,.xlsx,.xls" style="display:none;" onchange="updateStatementDropLabel(this)">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:0.5rem;">
+            <button type="button" class="btn btn-outline" onclick="document.getElementById('upload-stmt-modal').classList.remove('open')">Cancel</button>
+            <button type="submit" id="us-submit-btn" class="btn btn-primary">Upload &amp; Parse</button>
+          </div>
+        </form>
+      </div>`;
+      document.body.appendChild(modal);
+    }
+    const rules = (typeof stmtRulesCache !== 'undefined' ? stmtRulesCache : []);
+    document.getElementById('us-rule').innerHTML = rules.map((r) => `<option value="${esc(r.name)}">${esc(r.rule_name)} (${esc(r.target_account)})</option>`).join('');
+    document.getElementById('us-file').value = '';
+    const dl = document.getElementById('us-drop-label');
+    if (dl) dl.innerHTML = 'Drag &amp; drop PDF / CSV / XLSX here, or <strong>click to browse</strong>';
+    modal.classList.add('open');
+  };
+
+  window.updateStatementDropLabel = function (input) {
+    const dl = document.getElementById('us-drop-label');
+    const file = input && input.files && input.files[0];
+    if (dl) dl.innerHTML = file ? `Selected: <strong>${esc(file.name)}</strong> (${(file.size / 1024).toFixed(1)} KB)` : 'Drag &amp; drop PDF / CSV / XLSX here, or <strong>click to browse</strong>';
+  };
+
+  window.handleStatementDrop = function (e) {
+    e.preventDefault();
+    const dz = document.getElementById('us-dropzone');
+    if (dz) { dz.style.borderColor = 'var(--border-color)'; dz.style.background = 'var(--bg-soft)'; }
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    const inp = document.getElementById('us-file');
+    if (!file || !inp) return;
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    inp.files = dt.files;
+    updateStatementDropLabel(inp);
+  };
+
+  window.submitUploadStatementForm = async function (e) {
+    e.preventDefault();
+    const fileInput = document.getElementById('us-file');
+    const rule = document.getElementById('us-rule').value;
+    const file = fileInput && fileInput.files && fileInput.files[0];
+    if (!file || !rule) return;
+    const btn = document.getElementById('us-submit-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Parsing...'; }
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      const res = await _stmtPost('upload_statement_file', { filename: file.name, content_b64: b64, statement_rule: rule });
+      document.getElementById('upload-stmt-modal').classList.remove('open');
+      toast(`Parsed ${res.rows_parsed || 0} row(s) (${res.rows_skipped || 0} skipped) into ${res.log_name}`, 'success');
+      if (typeof loadStatementData === 'function') await loadStatementData();
+    } catch (err) {
+      toast(err.message || 'Upload failed', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Upload & Parse'; }
+    }
+  };
+
+  window.bulkGenerateRentBillsUI = async function () {
+    const bm = new Date().toISOString().slice(0, 7);
+    if (!confirm(`Generate Draft rent bills for ALL active leases for ${bm}?`)) return;
+    try {
+      const res = await _stmtPost('bulk_generate_monthly_rent_bills', { billing_month: bm, submit: 0 });
+      toast(`Created ${res.created_count || 0} draft bill(s) (${res.skipped || 0} already existed)`, 'success');
+      if (typeof loadLeasesAndBills === 'function') await loadLeasesAndBills();
+    } catch (e) {
+      toast(e.message || 'Failed to bulk generate bills', 'error');
+    }
+  };
+
+  window.openRentReceiptModal = async function (billName) {
+    try {
+      const res = await _stmtGet('get_rent_receipt_data', { bill_name: billName });
+      let modal = document.getElementById('rent-receipt-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'rent-receipt-modal';
+        modal.className = 'modal-backdrop';
+        modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+        modal.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+          <div class="modal-header">
+            <h3 style="margin:0;font-size:1.05rem;font-weight:700;">Rent Receipt</h3>
+            <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="document.getElementById('rent-receipt-modal').classList.remove('open')">&times;</button>
+          </div>
+          <pre id="rr-text" style="white-space:pre-wrap;background:var(--bg-soft);border:1px solid var(--border-color);border-radius:8px;padding:0.75rem;font-size:0.8rem;line-height:1.45;"></pre>
+          <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.6rem;flex-wrap:wrap;">
+            <button type="button" class="btn btn-outline" onclick="printRentReceipt()">Print</button>
+            <button type="button" class="btn btn-outline" onclick="navigator.clipboard?.writeText(document.getElementById('rr-text').textContent);showToast('Copied receipt','success')">Copy</button>
+            <a id="rr-wa-link" href="#" target="_blank" rel="noopener" class="btn btn-primary" style="text-decoration:none;">Share WhatsApp</a>
+          </div>
+        </div>`;
+        document.body.appendChild(modal);
+      }
+      document.getElementById('rr-text').textContent = res.receipt_text || '';
+      document.getElementById('rr-wa-link').href = res.whatsapp_url || '#';
+      modal.classList.add('open');
+    } catch (e) {
+      toast(e.message || 'Failed to load receipt', 'error');
+    }
+  };
+
+  window.openFinanceToolsModal = async function (initialTab) {
+    let modal = document.getElementById('finance-tools-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'finance-tools-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      modal.innerHTML = `<div class="modal-dialog" style="max-width:680px;width:96%;">
+        <div class="modal-header">
+          <h3 style="margin:0;font-size:1.05rem;font-weight:700;">Tax, Dues &amp; Audit Tools</h3>
+          <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;" onclick="document.getElementById('finance-tools-modal').classList.remove('open')">&times;</button>
+        </div>
+        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+          <button type="button" class="btn btn-outline" style="padding:0.26rem 0.6rem;font-size:0.78rem;" onclick="loadFinanceToolTab('tax')">FY Tax Summary</button>
+          <button type="button" class="btn btn-outline" style="padding:0.26rem 0.6rem;font-size:0.78rem;" onclick="loadFinanceToolTab('dues')">Family Dues</button>
+          <button type="button" class="btn btn-outline" style="padding:0.26rem 0.6rem;font-size:0.78rem;" onclick="loadFinanceToolTab('dups')">Duplicate JEs</button>
+        </div>
+        <div id="finance-tools-body" style="max-height:65vh;overflow-y:auto;font-size:0.8rem;"></div>
+      </div>`;
+      document.body.appendChild(modal);
+    }
+    modal.classList.add('open');
+    loadFinanceToolTab(initialTab || 'tax');
+  };
+
+  window.loadFinanceToolTab = async function (tab) {
+    const body = document.getElementById('finance-tools-body');
+    if (!body) return;
+    body.innerHTML = '<div style="color:var(--text-muted);">Loading...</div>';
+    try {
+      if (tab === 'tax') {
+        const d = await _stmtGet('get_fy_tax_summary');
+        body.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;"><strong>${esc(d.fy_label)} (${esc(d.from_date)} to ${esc(d.to_date)})</strong><button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.74rem;" onclick="window.print()">Print</button></div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:0.5rem;margin-bottom:0.75rem;">
+            <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem;"><div style="font-size:0.7rem;color:var(--text-muted);">Income</div><strong>${esc(inr(d.total_income))}</strong></div>
+            <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem;"><div style="font-size:0.7rem;color:var(--text-muted);">Expense</div><strong>${esc(inr(d.total_expense))}</strong></div>
+            <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem;"><div style="font-size:0.7rem;color:var(--text-muted);">Net Surplus</div><strong>${esc(inr(d.net_surplus))}</strong></div>
+          </div>
+          <div style="font-weight:700;margin-bottom:0.3rem;">Tag Totals (${(d.tags || []).length})</div>
+          ${(d.tags || []).length ? d.tags.map((t) => `<div style="display:flex;justify-content:space-between;padding:0.25rem 0;border-bottom:1px solid var(--border-color);"><span>${esc(t.tag)} (${t.tx_count})</span><strong>${esc(inr(t.amount))}</strong></div>`).join('') : '<div style="color:var(--text-muted);margin-bottom:0.5rem;">No tagged entries in this FY.</div>'}
+          <div style="font-weight:700;margin:0.65rem 0 0.3rem;">Top Expenses</div>
+          ${(d.expense || []).map((e) => `<div style="display:flex;justify-content:space-between;padding:0.25rem 0;border-bottom:1px solid var(--border-color);"><span>${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(e.account, e.account_name, true) : esc(e.account_name)}</span><strong>${esc(inr(e.amount))}</strong></div>`).join('')}`;
+      } else if (tab === 'dues') {
+        const d = await _stmtGet('get_family_dues_summary');
+        const rows = d.dues || [];
+        body.innerHTML = rows.length
+          ? rows.map((r) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.45rem 0;border-bottom:1px solid var(--border-color);">
+              <div><strong>${esc(r.family_company)}</strong><div style="font-size:0.72rem;color:var(--text-muted);">${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(r.clearing_account, r.clearing_account, true) : esc(r.clearing_account)} · ${esc(r.direction)}</div></div>
+              <div style="display:flex;align-items:center;gap:0.5rem;"><strong>${esc(inr(Math.abs(r.balance)))}</strong>${(d.can_write && Math.abs(r.balance) > 0.01) ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openSettleDuesModal('${esc(r.family_company)}', ${r.balance})">Settle</button>` : ''}</div>
+            </div>`).join('')
+          : '<div style="color:var(--text-muted);">No family clearing accounts mapped.</div>';
+      } else if (tab === 'dups') {
+        const d = await _stmtGet('scan_duplicate_journal_entries', { days: 90 });
+        const dups = d.duplicates || [];
+        body.innerHTML = dups.length
+          ? `<div style="font-weight:700;margin-bottom:0.4rem;">${dups.length} Possible Duplicate Pair(s) (last ${d.days}d)</div>` +
+            dups.map((x) => `<div style="padding:0.4rem 0;border-bottom:1px solid var(--border-color);font-size:0.74rem;">
+              <div><strong>${esc(inr(x.amount))}</strong> (${esc(x.side)}) · ${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(x.account, x.account, true) : esc(x.account)} · ${x.date_diff}d apart</div>
+              <div style="color:var(--text-muted);margin-top:0.15rem;">
+                <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(x.je_a)}')">${esc(x.je_a)}</button> (${esc(x.date_a)}) ${esc(x.remark_a)}
+                <br><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(x.je_b)}')">${esc(x.je_b)}</button> (${esc(x.date_b)}) ${esc(x.remark_b)}
+              </div>
+            </div>`).join('')
+          : '<div style="color:var(--text-muted);">No duplicate Journal Entries detected in the last 90 days.</div>';
+      }
+    } catch (e) {
+      body.innerHTML = `<div style="color:#dc2626;">${esc(e.message || 'Failed to load tool.')}</div>`;
+    }
+  };
+
+  window.openSettleDuesModal = async function (familyCompany, balance) {
+    document.getElementById('finance-tools-modal')?.classList.remove('open');
+    if (typeof openTxModal !== 'function') return;
+    await openTxModal();
+    const famPill = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="Family"]');
+    if (famPill && typeof setModalTxType === 'function') setModalTxType('Family', famPill);
+    const fc = document.getElementById('tx-family-company');
+    if (fc) fc.value = familyCompany;
+    const ftt = document.getElementById('tx-family-tx-type');
+    if (ftt) ftt.value = balance > 0 ? 'Settlement Received' : 'Expense Paid on Behalf';
+    const amt = document.getElementById('tx-amount-expr');
+    if (amt) { amt.value = String(Math.abs(balance).toFixed(2)); if (typeof updateAmountPreview === 'function') updateAmountPreview(); }
+  };
+
+  window.loadTnebAnomaliesUI = async function () {
+    const box = document.getElementById('tneb-anomalies-banner');
+    if (!box) return;
+    try {
+      const data = await _stmtGet('get_tneb_anomalies', { threshold_pct: 40 });
+      const items = data.anomalies || [];
+      if (!items.length) { box.style.display = 'none'; return; }
+      box.style.display = 'block';
+      box.innerHTML = `<strong>⚠ ${items.length} Usage Spike${items.length === 1 ? '' : 's'} (&ge;40% above avg):</strong> ` +
+        items.slice(0, 5).map((a) => `${esc(a.property)}${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}: <strong>${a.units}u</strong> vs avg ${a.avg_units}u (+${a.spike_pct}%)`).join(' · ');
+    } catch (_) {
+      box.style.display = 'none';
+    }
+  };
+
+  window.printRentReceipt = function () {
+    const txt = document.getElementById('rr-text')?.textContent || '';
+    if (!txt) return;
+    const win = window.open('', '_blank', 'width=540,height=480');
+    if (!win) { window.print(); return; }
+    win.document.write(`<!doctype html><html><head><title>Rent Receipt</title><style>body{font-family:system-ui,sans-serif;padding:24px;}pre{white-space:pre-wrap;border:1px solid #cbd5e1;border-radius:8px;padding:16px;font-size:14px;line-height:1.5;}</style></head><body><pre>${esc(txt)}</pre><script>window.onload=()=>window.print();</script></body></html>`);
+    win.document.close();
+  };
+
+  // ---------- 9. Transactions Bulk Actions & Saved Filter Views ----------
+  window._txSelectedSet = new Set();
+
+  function _updateTxBulkBar() {
+    const count = window._txSelectedSet.size;
+    const bar = document.getElementById('tx-bulk-bar');
+    const lbl = document.getElementById('tx-bulk-count');
+    if (bar) bar.style.display = count > 0 ? 'flex' : 'none';
+    if (lbl) lbl.textContent = `${count} selected`;
+  }
+
+  window.toggleTxCardSelect = function (vno, checked) {
+    if (checked) window._txSelectedSet.add(vno);
+    else window._txSelectedSet.delete(vno);
+    _updateTxBulkBar();
+  };
+
+  window.selectAllVisibleTx = function () {
+    const boxes = document.querySelectorAll('#tx-list .tx-bulk-chk');
+    const allChecked = boxes.length > 0 && Array.from(boxes).every((b) => b.checked);
+    boxes.forEach((b) => {
+      b.checked = !allChecked;
+      if (!allChecked) window._txSelectedSet.add(b.dataset.vno);
+      else window._txSelectedSet.delete(b.dataset.vno);
+    });
+    _updateTxBulkBar();
+  };
+
+  window.clearTxBulkSelection = function () {
+    window._txSelectedSet.clear();
+    document.querySelectorAll('#tx-list .tx-bulk-chk').forEach((b) => { b.checked = false; });
+    _updateTxBulkBar();
+  };
+
+  window.bulkTagSelectedTxUI = async function () {
+    const vnos = Array.from(window._txSelectedSet);
+    if (!vnos.length) return;
+    const tag = (document.getElementById('tx-bulk-tag-input')?.value || '').trim();
+    if (!tag) { toast('Enter a tag name first.', 'error'); return; }
+    try {
+      const res = await _stmtPost('bulk_tag_journal_entries', { voucher_nos: JSON.stringify(vnos), tag });
+      toast(`Tagged ${res.updated || 0} transaction(s) with "${tag}"`, 'success');
+      document.getElementById('tx-bulk-tag-input').value = '';
+      clearTxBulkSelection();
+      if (typeof loadTransactions === 'function') loadTransactions(false);
+    } catch (e) {
+      toast(e.message || 'Bulk tag failed', 'error');
+    }
+  };
+
+  window.bulkApplyRulesSelectedTxUI = async function () {
+    const vnos = Array.from(window._txSelectedSet);
+    if (!vnos.length) return;
+    try {
+      const res = await _stmtPost('bulk_apply_rules_to_jes', { voucher_nos: JSON.stringify(vnos) });
+      toast(`Rules matched ${res.matched || 0} of ${res.scanned || 0} transaction(s)`, 'success');
+      clearTxBulkSelection();
+      if (typeof loadTransactions === 'function') loadTransactions(false);
+    } catch (e) {
+      toast(e.message || 'Bulk rule run failed', 'error');
+    }
+  };
+
+  const SAVED_VIEWS_KEY = 'family_erp_saved_tx_views_v1';
+  function _getSavedTxViews() {
+    try { return JSON.parse(localStorage.getItem(SAVED_VIEWS_KEY) || '[]') || []; } catch (_) { return []; }
+  }
+  function _setSavedTxViews(arr) {
+    try { localStorage.setItem(SAVED_VIEWS_KEY, JSON.stringify(arr)); } catch (_) {}
+  }
+
+  window.renderSavedTxViews = function () {
+    const box = document.getElementById('tx-saved-views-bar');
+    if (!box) return;
+    const builtIn = [
+      { id: '__this_fy__', label: 'This FY', builtin: true },
+      { id: '__cc__', label: 'Credit Cards', builtin: true },
+    ];
+    const custom = _getSavedTxViews();
+    const chips = builtIn.map((v) =>
+      `<button type="button" class="pill-btn" style="font-size:0.72rem;padding:0.18rem 0.55rem;" onclick="applyBuiltinTxView('${v.id}')">${esc(v.label)}</button>`
+    ).concat(custom.map((v, idx) =>
+      `<span style="display:inline-flex;align-items:center;gap:0.15rem;"><button type="button" class="pill-btn" style="font-size:0.72rem;padding:0.18rem 0.55rem;" onclick="applyCustomTxView(${idx})">${esc(v.name)}</button><button type="button" class="acct-link-btn" style="font-size:0.7rem;color:#dc2626;" title="Delete view" onclick="deleteCustomTxView(${idx})">&times;</button></span>`
+    ));
+    box.innerHTML = `<span style="font-size:0.72rem;color:var(--text-muted);font-weight:600;">Views:</span>` +
+      chips.join('') +
+      `<button type="button" class="btn btn-outline" style="padding:0.15rem 0.48rem;font-size:0.71rem;margin-left:0.2rem;" onclick="saveCurrentTxViewUI()">+ Save View</button>`;
+  };
+
+  window.applyBuiltinTxView = function (id) {
+    if (typeof clearAllTxFiltersUI === 'function') clearAllTxFiltersUI();
+    if (id === '__this_fy__' && typeof applyTxDatePreset === 'function') {
+      applyTxDatePreset('fy');
+    } else if (id === '__cc__') {
+      const s = document.getElementById('tx-search');
+      if (s) s.value = 'Credit Card';
+      if (typeof loadTransactions === 'function') loadTransactions(false);
+    }
+  };
+
+  window.saveCurrentTxViewUI = function () {
+    const name = (prompt('Name for this saved filter view:', '') || '').trim();
+    if (!name) return;
+    const views = _getSavedTxViews();
+    views.push({
+      name,
+      tx_type: typeof txTypeFilter !== 'undefined' ? txTypeFilter : '',
+      from_date: document.getElementById('tx-from-date')?.value || '',
+      to_date: document.getElementById('tx-to-date')?.value || '',
+      search: document.getElementById('tx-search')?.value || '',
+      tags: Array.isArray(typeof txSelectedTags !== 'undefined' ? txSelectedTags : null) ? txSelectedTags.slice() : [],
+    });
+    _setSavedTxViews(views);
+    renderSavedTxViews();
+    toast(`Saved view "${name}"`, 'success');
+  };
+
+  window.applyCustomTxView = function (idx) {
+    const v = _getSavedTxViews()[idx];
+    if (!v) return;
+    if (document.getElementById('tx-from-date')) document.getElementById('tx-from-date').value = v.from_date || '';
+    if (document.getElementById('tx-to-date')) document.getElementById('tx-to-date').value = v.to_date || '';
+    if (document.getElementById('tx-search')) document.getElementById('tx-search').value = v.search || '';
+    if (Array.isArray(v.tags) && typeof txSelectedTags !== 'undefined') {
+      txSelectedTags = v.tags.slice();
+    }
+    const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${v.tx_type || ''}"]`);
+    if (typeof setTxTypeFilter === 'function') setTxTypeFilter(v.tx_type || '', pill);
+    else if (typeof loadTransactions === 'function') loadTransactions(false);
+  };
+
+  window.deleteCustomTxView = function (idx) {
+    const views = _getSavedTxViews();
+    views.splice(idx, 1);
+    _setSavedTxViews(views);
+    renderSavedTxViews();
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    renderSavedTxViews();
+  });
+
 })();

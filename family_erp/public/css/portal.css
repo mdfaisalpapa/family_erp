@@ -153,6 +153,47 @@ body {
   z-index: 2;
 }
 
+/* Dark Mode Theme */
+html[data-theme="dark"] {
+  --primary: #60a5fa;
+  --primary-light: #93c5fd;
+  --bg-page: #0f172a;
+  --card-bg: #1e293b;
+  --bg-card: #1e293b;
+  --bg-body: #0f172a;
+  --bg-soft: #162033;
+  --text-main: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border-color: #334155;
+  --border: #334155;
+  --border-subtle: #273449;
+  --success-bg: #064e3b;
+  --success-text: #6ee7b7;
+  --warning-bg: #451a03;
+  --warning-text: #fcd34d;
+  --danger-bg: #4c0519;
+  --danger-text: #fda4af;
+}
+html[data-theme="dark"] body {
+  background: var(--bg-page);
+  color: var(--text-main);
+}
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background: #0f172a;
+  color: #f1f5f9;
+  border-color: #334155;
+}
+html[data-theme="dark"] .modal-dialog {
+  background: #1e293b;
+  color: #f1f5f9;
+}
+html[data-theme="dark"] .mobile-bottom-nav {
+  background: rgba(15, 23, 42, 0.96);
+  border-top-color: #334155;
+}
+
 .company-select {
   padding: 0.5rem 0.75rem;
   border-radius: 8px;

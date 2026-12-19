@@ -69,7 +69,7 @@ def get_upcoming_due(days_ahead=30):
 			}
 		)
 
-	# 3. Active Lease Agreements not yet billed for the current month
+	# 3. Active Lease Agreements not yet billed for the current month + Expiring within 60 days
 	cur_month = str(start_dt)[:7]
 	lease_filters = {"status": "Active"}
 	if not has_cross_company_property_access():
@@ -77,7 +77,7 @@ def get_upcoming_due(days_ahead=30):
 	active_leases = frappe.get_list(
 		"Lease Agreement",
 		filters=lease_filters,
-		fields=["name", "property", "portion_label", "tenant", "owner_company", "monthly_rent"],
+		fields=["name", "property", "portion_label", "tenant", "owner_company", "monthly_rent", "end_date"],
 		limit_page_length=100,
 	)
 	if active_leases:
@@ -90,22 +90,35 @@ def get_upcoming_due(days_ahead=30):
 			)
 		)
 		month_due = str(get_first_day(start_dt))
+		expiry_horizon = getdate(add_days(start_dt, 60))
 		for l in active_leases:
-			if l.name in billed_leases:
-				continue
 			lbl = l.property + (f" ({l.portion_label})" if l.portion_label else "")
-			items.append(
-				{
-					"kind": "Rent Due",
-					"title": lbl,
-					"subtitle": f"Unbilled {cur_month} · {l.tenant}",
-					"due_date": month_due,
-					"amount": round(flt(l.monthly_rent or 0), 2),
-					"overdue": False,
-					"ref": l.name,
-					"tab": "properties",
-				}
-			)
+			if l.name not in billed_leases:
+				items.append(
+					{
+						"kind": "Rent Due",
+						"title": lbl,
+						"subtitle": f"Unbilled {cur_month} · {l.tenant}",
+						"due_date": month_due,
+						"amount": round(flt(l.monthly_rent or 0), 2),
+						"overdue": False,
+						"ref": l.name,
+						"tab": "properties",
+					}
+				)
+			if l.end_date and getdate(l.end_date) <= expiry_horizon:
+				items.append(
+					{
+						"kind": "Lease Expiry",
+						"title": lbl,
+						"subtitle": f"Ends {l.end_date} · {l.tenant}",
+						"due_date": str(l.end_date),
+						"amount": 0.0,
+						"overdue": getdate(l.end_date) < start_dt,
+						"ref": l.name,
+						"tab": "properties",
+					}
+				)
 
 	items.sort(key=lambda x: (0 if x["overdue"] else 1, x["due_date"], x["kind"]))
 	return {
