@@ -9420,6 +9420,10 @@ function _hasRuleForLog(log) {
       const grossByPeriod = {};
       for (const pk of periods) grossByPeriod[pk] = { units: 0, amt: 0 };
 
+      if (typeof renderTnebPropertyChart === 'function') {
+        renderTnebPropertyChart(prop, rows, allPeriods, fmtPeriod, periodKey);
+      }
+
       const isCompact = (document.getElementById('tneb-compact') || {}).checked;
       let html = '';
 
@@ -9583,9 +9587,6 @@ function _hasRuleForLog(log) {
       }
       html += `</tr></table></div>`;
       el.innerHTML = html;
-      if (typeof renderTnebPropertyChart === 'function') {
-        renderTnebPropertyChart(prop, rows, allPeriods, fmtPeriod, periodKey);
-      }
     }
 
     async function loadTnebReadings() {
