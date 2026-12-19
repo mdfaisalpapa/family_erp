@@ -9374,6 +9374,9 @@ function _hasRuleForLog(log) {
           && (!fromDt || dt >= fromDt)
           && (!toDt || dt <= toDt);
       });
+      if (typeof renderTnebAnomaliesBanner === 'function') {
+        renderTnebAnomaliesBanner(owners, prop);
+      }
       if (!rows.length) {
         el.innerHTML = '<p style="color:var(--text-muted);">No TNEB readings found.</p>';
         if (typeof renderTnebPropertyChart === 'function') renderTnebPropertyChart('', [], [], () => '', () => '');
@@ -9607,6 +9610,6 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=11"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=12"></script>
 </body>
 </html>

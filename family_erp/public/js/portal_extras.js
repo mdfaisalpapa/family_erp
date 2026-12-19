@@ -1211,16 +1211,40 @@
     if (amt) { amt.value = String(Math.abs(balance).toFixed(2)); if (typeof updateAmountPreview === 'function') updateAmountPreview(); }
   };
 
+  let _tnebAnomaliesCache = [];
+
+  window.renderTnebAnomaliesBanner = function (owners, prop) {
+    const box = document.getElementById('tneb-anomalies-banner');
+    if (!box) return;
+    const ownerSet = new Set(Array.isArray(owners) ? owners : []);
+    const items = _tnebAnomaliesCache.filter((a) =>
+      (!ownerSet.size || ownerSet.has(a.owner_company || '')) &&
+      (!prop || (a.property || '') === prop)
+    );
+    if (!items.length) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'block';
+    const scopeLbl = prop ? ` for ${esc(prop)}` : (ownerSet.size ? ` (${ownerSet.size} owner${ownerSet.size === 1 ? '' : 's'})` : '');
+    box.innerHTML = `<strong>⚠ ${items.length} Usage Spike${items.length === 1 ? '' : 's'}${scopeLbl} (&ge;40% above avg):</strong> ` +
+      items.slice(0, 6).map((a) => {
+        const namePart = prop
+          ? `<strong>${esc(a.service_no)}</strong>${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}`
+          : `<button type="button" class="acct-link-btn" style="color:#92400e;font-weight:600;font-size:0.79rem;" onclick="const s=document.getElementById('tneb-property-select');if(s){s.value='${esc(a.property)}';if(typeof renderTnebTable==='function')renderTnebTable();}">${esc(a.property)}</button>${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}`;
+        return `${namePart}: <strong>${a.units}u</strong> vs avg ${a.avg_units}u (+${a.spike_pct}%)`;
+      }).join(' · ');
+  };
+
   window.loadTnebAnomaliesUI = async function () {
     const box = document.getElementById('tneb-anomalies-banner');
     if (!box) return;
     try {
       const data = await _stmtGet('get_tneb_anomalies', { threshold_pct: 40 });
-      const items = data.anomalies || [];
-      if (!items.length) { box.style.display = 'none'; return; }
-      box.style.display = 'block';
-      box.innerHTML = `<strong>⚠ ${items.length} Usage Spike${items.length === 1 ? '' : 's'} (&ge;40% above avg):</strong> ` +
-        items.slice(0, 5).map((a) => `${esc(a.property)}${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}: <strong>${a.units}u</strong> vs avg ${a.avg_units}u (+${a.spike_pct}%)`).join(' · ');
+      _tnebAnomaliesCache = data.anomalies || [];
+      const owners = typeof getSelectedTnebOwners === 'function' ? getSelectedTnebOwners() : [];
+      const prop = (document.getElementById('tneb-property-select') || {}).value || '';
+      renderTnebAnomaliesBanner(owners, prop);
     } catch (_) {
       box.style.display = 'none';
     }
