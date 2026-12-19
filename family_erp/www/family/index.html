@@ -822,25 +822,30 @@
         <h3 id="automation-tab-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Automation</h3>
       </div>
       <div class="settings-modal-tabs" role="tablist">
-        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="statements" onclick="switchAutomationTab('statements')">Statements <span id="stmt-pending-tab-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.68rem;font-weight:700;border-radius:999px;padding:0.05rem 0.42rem;margin-left:0.25rem;">0</span></button>
+        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="pending" onclick="switchAutomationTab('pending')">Pending Inbox <span id="stmt-pending-tab-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.68rem;font-weight:700;border-radius:999px;padding:0.05rem 0.42rem;margin-left:0.25rem;">0</span></button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="statement-logs" onclick="switchAutomationTab('statement-logs')">Statement Logs</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="email-rules" onclick="switchAutomationTab('email-rules')">Email Rules</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="automation" onclick="switchAutomationTab('automation')">Automation Rules</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="recurring" onclick="switchAutomationTab('recurring')">Recurring Rules</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="templates" onclick="switchAutomationTab('templates')">Templates</button>
       </div>
       <div class="settings-modal-body">
-        <div class="settings-panel automation-panel" data-automation-panel="statements">
-          <div class="panel-card" style="margin-bottom: 1rem;">
-            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+        <div class="settings-panel automation-panel" data-automation-panel="pending">
+          <div class="panel-card" style="margin-bottom: 0.85rem; padding: 0.65rem 0.9rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                <h3 class="panel-title">Statement Inbox</h3>
+                <span style="font-size:0.84rem;font-weight:700;">Statement Inbox</span>
                 <span class="pie-period-badge" id="stmt-inbox-badge">Checking...</span>
               </div>
               {% if can_write %}
-              <button type="button" id="stmt-poll-btn" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="pollStatementInboxNow()">Poll Now</button>
+              <div style="display:flex;gap:0.4rem;align-items:center;">
+                <button type="button" id="stmt-poll-btn" class="btn btn-outline" style="padding:0.26rem 0.6rem;font-size:0.76rem;" onclick="pollStatementInboxNow()">Poll Now</button>
+                <button type="button" id="stmt-inbox-cfg-btn" class="btn btn-outline" style="padding:0.26rem 0.6rem;font-size:0.76rem;" onclick="toggleStatementInboxForm()">Configure &#9662;</button>
+              </div>
               {% endif %}
             </div>
             {% if can_write %}
-            <form id="stmt-inbox-form" onsubmit="saveStatementInboxForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.55rem;align-items:center;">
+            <form id="stmt-inbox-form" onsubmit="saveStatementInboxForm(event)" style="display:none;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:0.55rem;align-items:center;margin-top:0.7rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">
               <input type="email" id="stmt-inbox-email" class="form-control" placeholder="Dedicated Email (e.g. family.erp@gmail.com) *" required>
               <select id="stmt-inbox-service" class="form-control" onchange="toggleInboxServerField()">
                 <option value="GMail">Gmail (IMAP SSL)</option>
@@ -852,34 +857,10 @@
               <button type="submit" id="stmt-inbox-save-btn" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save &amp; Test</button>
             </form>
             {% else %}
-            <div id="stmt-inbox-readonly" style="font-size:0.83rem;color:var(--text-muted);">Loading inbox status...</div>
+            <div id="stmt-inbox-readonly" style="font-size:0.8rem;color:var(--text-muted);margin-top:0.35rem;">Loading inbox status...</div>
             {% endif %}
           </div>
-          <div class="panel-card" style="margin-bottom: 1rem;">
-            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-              <h3 class="panel-title">Statement Email Rules</h3>
-              <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
-            </div>
-            {% if can_write %}
-            <form id="stmt-rule-form" onsubmit="saveStatementRuleForm(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.55rem;margin-bottom:0.85rem;">
-              <input type="text" id="stmt-rule-name" class="form-control" placeholder="Rule Name *" required>
-              <input type="text" id="stmt-from-pattern" class="form-control" placeholder="From Pattern (e.g. *sbi.co.in) *" required>
-              <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
-              <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
-              <input type="password" id="stmt-pdf-password" class="form-control" placeholder="PDF Password (optional)" autocomplete="new-password">
-              <div class="stmt-acct-combo"><input type="text" id="stmt-target-account" class="form-control" autocomplete="off" placeholder="Target Account *" data-saved-value="" required onfocus="openStmtRuleAcctSearch('stmt-target-account')" oninput="filterStmtRuleAcctSearch('stmt-target-account')" onkeydown="handleStmtRuleAcctKey(event, 'stmt-target-account')" onblur="blurStmtRuleAcctSearch('stmt-target-account')"><div id="stmt-target-account-menu" class="stmt-acct-combo-menu"></div></div>
-              <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
-              <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
-              <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
-              <select id="stmt-section-filter" class="form-control"><option value="Auto">Filter: Auto (Loan = Interest &amp; Charges)</option><option value="Interest &amp; Charges Only">Filter: Interest &amp; Charges Only</option><option value="All Rows">Filter: All Rows</option></select>
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
-              <textarea id="stmt-account-mappings" class="form-control" rows="3" style="grid-column:1 / -1;font-family:monospace;font-size:0.78rem;" placeholder="Multi-Account PDF Mappings (optional, one per line): suffix = Target Account | Counter Account | Section Filter"></textarea>
-              <button type="submit" class="btn btn-primary" style="padding:0.35rem 0.75rem;font-size:0.8rem;">Save Rule</button>
-            </form>
-            {% endif %}
-            <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load rules...</div>
-          </div>
-          <div class="panel-card" id="stmt-pending-inbox-card" style="margin-bottom: 1rem;">
+          <div class="panel-card" id="stmt-pending-inbox-card">
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
                 <h3 class="panel-title">Pending Statements Inbox</h3>
@@ -914,8 +895,10 @@
               {% endif %}
             </div>
             <datalist id="pending-acct-datalist"></datalist>
-            <div id="pending-inbox-list" style="font-size:0.8rem;color:var(--text-muted);">Open Statements tab to load pending rows...</div>
+            <div id="pending-inbox-list" style="font-size:0.8rem;color:var(--text-muted);">Open Pending Inbox to load pending rows...</div>
           </div>
+        </div>
+        <div class="settings-panel automation-panel" data-automation-panel="statement-logs" hidden>
           <div class="panel-card">
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <h3 class="panel-title">Email Statement Logs</h3>
@@ -927,9 +910,44 @@
                 <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
                   <input type="checkbox" id="stmt-show-unmatched" onchange="renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
                 </label>
+                <button type="button" class="btn btn-outline" style="padding:0.26rem 0.58rem;font-size:0.76rem;" onclick="loadStatementData()">Refresh</button>
               </div>
             </div>
-            <div id="stmt-logs-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statements tab to load logs...</div>
+            <div id="stmt-logs-list" style="font-size:0.83rem;color:var(--text-muted);">Open Statement Logs to load logs...</div>
+          </div>
+        </div>
+        <div class="settings-panel automation-panel" data-automation-panel="email-rules" hidden>
+          <div class="panel-card">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">Statement Email Rules</h3>
+              <div style="display:flex;gap:0.4rem;align-items:center;">
+                <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
+                {% if can_write %}
+                <button type="button" id="stmt-rule-toggle-btn" class="btn btn-primary" style="padding:0.3rem 0.7rem;font-size:0.78rem;" onclick="toggleStatementRuleForm()">+ New Email Rule</button>
+                {% endif %}
+              </div>
+            </div>
+            {% if can_write %}
+            <form id="stmt-rule-form" onsubmit="saveStatementRuleForm(event)" style="display:none;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.55rem;margin-bottom:0.85rem;padding-bottom:0.85rem;border-bottom:1px solid var(--border-color);">
+              <input type="text" id="stmt-rule-name" class="form-control" placeholder="Rule Name *" required>
+              <input type="text" id="stmt-from-pattern" class="form-control" placeholder="From Pattern (e.g. *sbi.co.in) *" required>
+              <input type="text" id="stmt-subject-pattern" class="form-control" placeholder="Subject Pattern (regex)">
+              <input type="text" id="stmt-filename-pattern" class="form-control" value="*.pdf,*.xlsx,*.xls,*.csv" placeholder="Filename Pattern">
+              <input type="password" id="stmt-pdf-password" class="form-control" placeholder="PDF Password (optional)" autocomplete="new-password">
+              <div class="stmt-acct-combo"><input type="text" id="stmt-target-account" class="form-control" autocomplete="off" placeholder="Target Account *" data-saved-value="" required onfocus="openStmtRuleAcctSearch('stmt-target-account')" oninput="filterStmtRuleAcctSearch('stmt-target-account')" onkeydown="handleStmtRuleAcctKey(event, 'stmt-target-account')" onblur="blurStmtRuleAcctSearch('stmt-target-account')"><div id="stmt-target-account-menu" class="stmt-acct-combo-menu"></div></div>
+              <select id="stmt-counter-account" class="form-control"><option value="">Default Counter Account</option></select>
+              <select id="stmt-debit-type" class="form-control"><option value="Expense">Debit: Expense</option><option value="Transfer">Debit: Transfer</option><option value="Income">Debit: Income</option></select>
+              <select id="stmt-credit-type" class="form-control"><option value="Income">Credit: Income</option><option value="Transfer">Credit: Transfer</option><option value="Expense">Credit: Expense</option></select>
+              <select id="stmt-section-filter" class="form-control"><option value="Auto">Filter: Auto (Loan = Interest &amp; Charges)</option><option value="Interest &amp; Charges Only">Filter: Interest &amp; Charges Only</option><option value="All Rows">Filter: All Rows</option></select>
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.8rem;"><input type="checkbox" id="stmt-auto-import"> Auto Import</label>
+              <textarea id="stmt-account-mappings" class="form-control" rows="3" style="grid-column:1 / -1;font-family:monospace;font-size:0.78rem;" placeholder="Multi-Account PDF Mappings (optional, one per line): suffix = Target Account | Counter Account | Section Filter"></textarea>
+              <div style="grid-column:1 / -1;display:flex;justify-content:flex-end;gap:0.45rem;">
+                <button type="button" class="btn btn-outline" style="padding:0.32rem 0.7rem;font-size:0.78rem;" onclick="toggleStatementRuleForm(false)">Cancel</button>
+                <button type="submit" class="btn btn-primary" style="padding:0.32rem 0.75rem;font-size:0.8rem;">Save Rule</button>
+              </div>
+            </form>
+            {% endif %}
+            <div id="stmt-rules-list" style="font-size:0.83rem;color:var(--text-muted);">Open Email Rules to load rules...</div>
           </div>
         </div>
         <div class="settings-panel automation-panel" data-automation-panel="automation" hidden>
@@ -2043,7 +2061,8 @@
 
     const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
     const SETTINGS_SUBTABS = new Set(['tags', 'preferences']);
-    const AUTOMATION_SUBTABS = new Set(['statements', 'automation', 'recurring', 'templates']);
+    const AUTOMATION_SUBTABS = new Set(['pending', 'statement-logs', 'email-rules', 'statements', 'automation', 'recurring', 'templates']);
+    let stmtDataLoadedOnce = false;
     let recurringRulesCache = [];
     let recurringLoadedOnce = false;
     let prevSettingsTab = 'dashboard';
@@ -2094,16 +2113,38 @@
       _savePortalNavState({ tab: 'settings', settingsTab: tabKey });
     }
 
+    function toggleStatementInboxForm(forceOpen) {
+      const fm = document.getElementById('stmt-inbox-form');
+      const btn = document.getElementById('stmt-inbox-cfg-btn');
+      if (!fm) return;
+      const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : (fm.style.display === 'none' || !fm.style.display);
+      fm.style.display = shouldOpen ? 'grid' : 'none';
+      if (btn) btn.innerHTML = shouldOpen ? 'Configure &#9652;' : 'Configure &#9662;';
+    }
+
+    function toggleStatementRuleForm(forceOpen) {
+      const fm = document.getElementById('stmt-rule-form');
+      const btn = document.getElementById('stmt-rule-toggle-btn');
+      if (!fm) return;
+      const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : (fm.style.display === 'none' || !fm.style.display);
+      fm.style.display = shouldOpen ? 'grid' : 'none';
+      if (btn) btn.textContent = shouldOpen ? 'Hide Form' : '+ New Email Rule';
+    }
+
     function switchAutomationTab(subtab) {
-      const key = AUTOMATION_SUBTABS.has(subtab) ? subtab : 'statements';
+      const raw = subtab === 'statements' ? 'pending' : subtab;
+      const key = (AUTOMATION_SUBTABS.has(raw) && raw !== 'statements') ? raw : 'pending';
       document.querySelectorAll('.automation-tab-btn').forEach(b => {
         b.classList.toggle('active', b.dataset.automationTab === key);
       });
       document.querySelectorAll('.automation-panel').forEach(p => {
         p.hidden = p.dataset.automationPanel !== key;
       });
-      if (key === 'statements') {
+      if ((key === 'pending' || key === 'statement-logs' || key === 'email-rules') && !stmtDataLoadedOnce) {
+        stmtDataLoadedOnce = true;
         loadStatementData();
+      } else if (key === 'pending' && typeof loadPendingInbox === 'function') {
+        loadPendingInbox();
       } else if (key === 'automation' && !rulesLoadedOnce) {
         loadAutomationRules();
       } else if (key === 'recurring' && !recurringLoadedOnce) {
@@ -2590,6 +2631,8 @@
     function editStatementRule(ruleName) {
       const r = stmtRulesCache.find(x => x.rule_name === ruleName);
       if (!r) return;
+      switchAutomationTab('email-rules');
+      toggleStatementRuleForm(true);
       editingStatementRuleName = r.rule_name;
       document.getElementById('stmt-rule-name').value = r.rule_name;
       document.getElementById('stmt-from-pattern').value = r.from_pattern;
@@ -3432,7 +3475,7 @@ function _hasRuleForLog(log) {
   return false;
 }
 
-    function prefillRuleFromLog(idx) { editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
+    function prefillRuleFromLog(idx) { switchAutomationTab('email-rules'); toggleStatementRuleForm(true); editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
 
     async function deleteStatementLogPortal(logName) {
       if (!confirm('Delete unmatched email statement log ' + logName + '?')) return;
