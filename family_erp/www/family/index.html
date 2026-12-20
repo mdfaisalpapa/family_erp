@@ -422,6 +422,7 @@
           <button type="button" class="sub-pill" data-subtab="tax-pack" onclick="showSubTab('reports', 'tax-pack', this)">Tax Pack &amp; CA Export</button>
           <button type="button" class="sub-pill" data-subtab="yoy-variance" onclick="showSubTab('reports', 'yoy-variance', this)">YoY Variance</button>
           <button type="button" class="sub-pill" data-subtab="family-consolidated" onclick="showSubTab('reports', 'family-consolidated', this)">All Family</button>
+          <button type="button" class="sub-pill" data-subtab="estate-health" onclick="showSubTab('reports', 'estate-health', this)">Estate &amp; Health</button>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
           <button type="button" class="btn btn-outline" style="padding:0.38rem 0.72rem;font-size:0.78rem;" onclick="openFinanceToolsModal('tax')">FY Tax &amp; Dues Tools</button>
@@ -911,6 +912,43 @@
         </div>
       </div>
     </div>
+
+    <!-- Sub-tab: Estate, Document Vault, Income Stability, FIRE & Health Check -->
+    <div id="tab-estate-health" class="sub-panel">
+      <div class="panel-card" style="margin-bottom:1rem;">
+        <div class="panel-header"><h3 class="panel-title">Income Stability &amp; Vacancy Stress Test</h3></div>
+        <div id="eh-income-body" style="font-size:0.8rem;color:var(--text-muted);">Loading...</div>
+      </div>
+      <div class="panel-card" style="margin-bottom:1rem;">
+        <div class="panel-header" style="flex-wrap:wrap;gap:0.5rem;">
+          <h3 class="panel-title">FIRE &amp; Passive Income Corpus Planner</h3>
+          <div style="display:flex;align-items:center;gap:0.4rem;font-size:0.76rem;">
+            <label for="fire-swr">SWR %:</label>
+            <input id="fire-swr" type="number" step="0.5" min="2" max="8" value="4" class="form-control" style="width:68px;padding:0.2rem 0.35rem;height:auto;" onchange="loadFireProjectionUI()">
+          </div>
+        </div>
+        <div id="eh-fire-body" style="font-size:0.8rem;color:var(--text-muted);">Loading...</div>
+      </div>
+      <div class="panel-card" style="margin-bottom:1rem;">
+        <div class="panel-header" style="flex-wrap:wrap;gap:0.5rem;">
+          <h3 class="panel-title">Document Vault &amp; Nominee Emergency Binder</h3>
+          <div style="display:flex;gap:0.4rem;">
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="window.print()">Print Binder</button>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="openVaultModal()">+ Add Record</button>
+            {% endif %}
+          </div>
+        </div>
+        <div id="eh-vault-body" style="font-size:0.8rem;color:var(--text-muted);">Loading...</div>
+      </div>
+      <div class="panel-card">
+        <div class="panel-header">
+          <h3 class="panel-title">Data Integrity Health Check &amp; Backup</h3>
+          <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="runHealthCheckUI()">Re-run Scan</button>
+        </div>
+        <div id="eh-health-body" style="font-size:0.8rem;color:var(--text-muted);">Loading...</div>
+      </div>
+    </div>
     </div>
 
     <!-- Tab: Properties -->
@@ -925,6 +963,23 @@
             <span style="font-size:0.75rem;color:var(--text-muted);">Click to expand &#9662;</span>
           </summary>
           <div id="property-yield-body" style="margin-top:0.75rem;font-size:0.8rem;color:var(--text-muted);">Expand to compute owner-wise rent, Tax/Maintenance, TNEB &amp; yield...</div>
+        </details>
+      </div>
+      <div class="panel-card" id="compliance-card" style="margin-bottom: 1rem;">
+        <details ontoggle="if(this.open && !this.dataset.loaded){this.dataset.loaded='1';if(window.loadComplianceItems) loadComplianceItems();}">
+          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;list-style:none;">
+            <span style="display:inline-flex;align-items:center;gap:0.45rem;">
+              <strong style="font-size:0.95rem;">Compliance &amp; Renewals</strong>
+              <span class="pie-period-badge" id="compliance-badge">Track</span>
+            </span>
+            <span style="display:inline-flex;gap:0.4rem;align-items:center;">
+              {% if can_write %}
+              <button type="button" class="btn btn-primary" style="padding:0.18rem 0.55rem;font-size:0.72rem;" onclick="event.preventDefault();event.stopPropagation();openComplianceModal()">+ Add Renewal</button>
+              {% endif %}
+              <span style="font-size:0.75rem;color:var(--text-muted);">Expand &#9662;</span>
+            </span>
+          </summary>
+          <div id="compliance-body" style="margin-top:0.75rem;font-size:0.8rem;color:var(--text-muted);">Expand to view GCC Tax, Water Tax, Insurance &amp; Lease renewals...</div>
         </details>
       </div>
       <div class="panel-card" id="lease-billing-card" style="margin-bottom: 1rem;">
@@ -1083,6 +1138,7 @@
           <h3 class="panel-title">TNEB Meter Readings</h3>
           <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="loadTnebReadings()">Refresh</button>
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="if(window.autoMatchTnebPaymentsUI) autoMatchTnebPaymentsUI()">Auto-Match Paid</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="downloadPortalCsv('export_tneb_csv',{owner_company:(typeof getSelectedTnebOwners==='function'?getSelectedTnebOwners().join(','):'')})">Export CSV</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="document.querySelectorAll('#tneb-owner-list input[type=checkbox]').forEach(c=>c.checked=false);document.getElementById('tneb-property-select').value='';document.getElementById('tneb-month-select').value='';document.getElementById('tneb-year-select').value='';document.getElementById('tneb-from-date').value='';document.getElementById('tneb-to-date').value='';onTnebOwnerChange();loadTnebReadings()">Reset</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.78rem;" onclick="const d=document.getElementById('tneb-setup-drawer');if(d)d.style.display=d.style.display==='none'?'block':'none';">Sync Setup &#9662;</button>
@@ -4203,6 +4259,8 @@ function _hasRuleForLog(log) {
       } else if (subTabId === 'family-consolidated' && typeof window.loadConsolidatedFamily === 'function') {
         window.loadConsolidatedFamily();
         if (typeof window.loadFinancialRatios === 'function') window.loadFinancialRatios();
+      } else if (subTabId === 'estate-health' && typeof window.loadEstateAndHealthTab === 'function') {
+        window.loadEstateAndHealthTab();
       }
       _savePortalNavState({ tab: parentTabId, subTab: subTabId });
     }
@@ -8338,7 +8396,7 @@ function _hasRuleForLog(log) {
           <td align="right" style="padding:0.32rem;font-variant-numeric:tabular-nums;">${escHtml(fmtInr(l.security_deposit))}</td>
           <td style="padding:0.32rem;font-size:0.72rem;color:var(--text-muted);">EB ₹${l.eb_rate_per_unit}/u · ${escHtml(l.water_charge_type)} ₹${l.fixed_water_charge}</td>
           <td style="padding:0.32rem;"><span class="pie-period-badge">${escHtml(l.status)}</span></td>
-          ${canManage ? `<td align="right" style="padding:0.32rem;white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openTenantBillModal('${escHtml(l.name)}')">Bill</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openLeaseModal('${escHtml(l.name)}')">Edit</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="cloneLeaseModal('${escHtml(l.name)}')" title="Clone / Renew lease">Renew</button></td>` : ''}
+          ${canManage ? `<td align="right" style="padding:0.32rem;white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openTenantBillModal('${escHtml(l.name)}')">Bill</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="if(window.openTenantStatementModal) openTenantStatementModal('${escHtml(l.name)}')">Stmt</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openLeaseModal('${escHtml(l.name)}')">Edit</button> <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="cloneLeaseModal('${escHtml(l.name)}')" title="Clone / Renew lease">Renew</button></td>` : ''}
         </tr>`).join('')}</tbody>
       </table></div><div class="stmt-rows-mobile-cards">${leases.map(l => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.25rem;">
         <div style="display:flex;justify-content:space-between;gap:0.4rem;"><strong>${escHtml(l.property)}</strong><span class="pie-period-badge">${escHtml(l.status)}</span></div>
@@ -9867,12 +9925,13 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=17"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=18"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=7"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=1"></script>
 </body>
 </html>

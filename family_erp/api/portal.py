@@ -3855,6 +3855,25 @@ from family_erp.api.extras import (  # noqa: F401
 	get_property_yield_summary,
 )
 
+from family_erp.api.household_ops import (  # noqa: F401
+	get_compliance_items,
+	save_compliance_item,
+	delete_compliance_item,
+	advance_compliance_item,
+	get_tneb_paid_status,
+	toggle_tneb_paid,
+	auto_match_tneb_payments,
+	get_tenant_statement,
+	get_vault_items,
+	save_vault_item,
+	delete_vault_item,
+	quick_learn_rule,
+	get_income_stability_report,
+	get_fire_projection,
+	run_health_check,
+	global_deep_search,
+)
+
 from family_erp.api.insights import (  # noqa: F401
 	get_upcoming_due,
 	get_net_worth_and_savings_trend,

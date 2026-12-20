@@ -915,6 +915,8 @@
       { label: 'Budgets & Savings Goals', sub: 'Tab', run: () => showTab('budget') },
       { label: 'Reports (Balance Sheet & I&E)', sub: 'Tab', run: () => showTab('reports') },
       { label: 'Cash Flow (Short & Long-Term)', sub: 'Reports', run: () => showTab('fund-flow') },
+      { label: 'Deep Search (Tx, TNEB, Tenants)', sub: 'Action', run: () => { if (window.openDeepSearchModal) window.openDeepSearchModal(); } },
+      { label: 'Quick Mobile Expense (/family/quick)', sub: 'Shortcut', run: () => { window.location.href = '/family/quick'; } },
       { label: 'Properties & Leases', sub: 'Tab', run: () => showTab('properties') },
       { label: 'TNEB Readings', sub: 'Tab', run: () => showTab('tneb') },
       { label: 'Automation & Statements Inbox', sub: 'Tab', run: () => showTab('automation') },

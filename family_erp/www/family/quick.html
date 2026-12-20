@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>Quick Expense — {{ company }}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 1rem; background: #f4f6f9; color: #0f172a; }
+    .card { max-width: 420px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.25rem; box-shadow: 0 2px 10px rgba(15,23,42,.05); }
+    h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
+    label { display: block; font-size: .78rem; font-weight: 600; color: #475569; margin: .85rem 0 .25rem; }
+    input, select { width: 100%; box-sizing: border-box; padding: .65rem .75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 1rem; }
+    button { width: 100%; margin-top: 1rem; padding: .75rem; border: none; border-radius: 10px; background: #1e3a8a; color: #fff; font-size: 1rem; font-weight: 700; cursor: pointer; }
+    .msg { margin-top: .75rem; font-size: .85rem; text-align: center; }
+    .back { display: block; text-align: center; margin-top: .85rem; font-size: .82rem; color: #1e3a8a; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Quick Expense</h1>
+    <div style="font-size:.8rem;color:#64748b;">{{ company }} &middot; 3-second mobile logger</div>
+    <form id="qf" onsubmit="saveQuick(event)">
+      <label>Amount (&#8377;)</label>
+      <input id="q-amt" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required autofocus>
+      <label>Category</label>
+      <select id="q-to" required>
+        {% for a in expense_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
+      </select>
+      <label>Paid From</label>
+      <select id="q-from" required>
+        {% for a in bank_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
+      </select>
+      <label>Note (optional)</label>
+      <input id="q-desc" type="text" placeholder="e.g. Chai, Auto, Veggies">
+      <button type="submit" id="q-btn">Save Expense</button>
+    </form>
+    <div class="msg" id="q-msg"></div>
+    <a href="/family" class="back">&larr; Open Full Portal</a>
+  </div>
+  <script>
+    async function saveQuick(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('q-btn');
+      const msg = document.getElementById('q-msg');
+      btn.disabled = true; msg.textContent = 'Saving...';
+      try {
+        const today = new Date().toISOString().slice(0, 10);
+        const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': '{{ csrf_token }}' },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            tx_type: 'Expense',
+            amount: document.getElementById('q-amt').value,
+            from_account: document.getElementById('q-from').value,
+            to_account: document.getElementById('q-to').value,
+            posting_date: today,
+            description: document.getElementById('q-desc').value || 'Quick expense',
+          }),
+        });
+        const j = await r.json();
+        if (r.ok && !j.exc) {
+          msg.style.color = '#059669'; msg.textContent = 'Saved ✓';
+          document.getElementById('q-amt').value = ''; document.getElementById('q-desc').value = '';
+          document.getElementById('q-amt').focus();
+        } else {
+          msg.style.color = '#dc2626'; msg.textContent = 'Failed to save.';
+        }
+      } catch (e) {
+        msg.style.color = '#dc2626'; msg.textContent = 'Network error.';
+      } finally { btn.disabled = false; }
+    }
+  </script>
+</body>
+</html>
