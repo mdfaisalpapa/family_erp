@@ -517,6 +517,46 @@ html[data-theme="dark"] .switch-slider:before {
   background-color: #d8dee9;
 }
 
+/* Quick Wins: Budget MTD pace line, History timeline, Aging pills, Payee suggest */
+.cat-track { position: relative; }
+.cat-pace-marker {
+  position: absolute; top: -3px; bottom: -3px; width: 2px;
+  background: var(--text-main, #0f172a); opacity: 0.65; border-radius: 1px;
+  pointer-events: auto; z-index: 2;
+}
+html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
+.payee-suggest-bar {
+  display: none; margin-top: 0.35rem; padding: 0.38rem 0.55rem;
+  border: 1px solid var(--border-color); border-radius: 8px;
+  background: var(--bg-soft); font-size: 0.75rem;
+  align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap;
+}
+.history-event {
+  border-left: 2px solid var(--border-color); padding: 0.35rem 0 0.45rem 0.75rem;
+  margin-left: 0.25rem; position: relative; font-size: 0.79rem;
+}
+.history-event::before {
+  content: ''; position: absolute; left: -5px; top: 0.58rem;
+  width: 8px; height: 8px; border-radius: 50%; background: var(--primary);
+}
+.aging-strip {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 0.45rem; margin-bottom: 0.65rem;
+}
+.aging-tile {
+  border: 1px solid var(--border-color); border-radius: 8px; padding: 0.42rem 0.6rem;
+  background: var(--bg-soft); font-size: 0.74rem;
+}
+.aging-tile strong { display: block; font-size: 0.92rem; margin-top: 0.1rem; font-variant-numeric: tabular-nums; }
+.aging-tile.is-warn { border-color: rgba(245, 158, 11, 0.45); background: var(--warning-bg); color: var(--warning-text); }
+.aging-tile.is-danger { border-color: rgba(244, 63, 94, 0.45); background: var(--danger-bg); color: var(--danger-text); }
+.stmt-recon-bar {
+  display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;
+  padding: 0.45rem 0.6rem; margin-bottom: 0.5rem;
+  border: 1px solid var(--border-color); border-radius: 8px;
+  background: var(--bg-soft); font-size: 0.76rem;
+}
+
 .company-select {
   padding: 0.5rem 0.75rem;
   border-radius: 8px;

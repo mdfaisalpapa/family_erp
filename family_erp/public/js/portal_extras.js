@@ -1981,4 +1981,249 @@
     wrapEl.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:270px;height:auto;display:block;">${gridSvg}${dataSvg}${xLabelsSvg}</svg>${foot}`;
   };
 
+  // ---------- 12. Quick Wins: Cover Overspending, History Drawer, Payee Auto-Fill, Stmt Balance Check, Rent Aging & WhatsApp Reminder ----------
+  window.openCoverOverspendingModal = function (targetBudgetName) {
+    const list = (typeof budgetsCache !== 'undefined' && Array.isArray(budgetsCache)) ? budgetsCache : (window.budgetsCache || []);
+    const target = list.find((b) => b.name === targetBudgetName);
+    if (!target) return;
+    const shortfall = Math.max(0, Math.round(Math.abs(Number(target.remaining || 0)) * 100) / 100);
+    const sources = list.filter((b) => b.name !== targetBudgetName && Number(b.remaining || 0) > 0 && Number(b.limit_amount || 0) > 0);
+    if (!sources.length) {
+      if (window.showToast) showToast('No surplus budgets available to cover overspending.', 'warning');
+      return;
+    }
+
+    let modal = document.getElementById('cover-budget-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'cover-budget-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    const optsHtml = sources.map((s) => `<option value="${esc(s.name)}">${esc(s.budget_name)} (Remaining ${esc(inr(s.remaining))})</option>`).join('');
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:420px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;font-size:1rem;">Cover Overspending</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="document.getElementById('cover-budget-modal').classList.remove('open')">&times;</button>
+      </div>
+      <div style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.75rem;">
+        Move budget limit into <strong>${esc(target.budget_name)}</strong> (overspent by <strong style="color:var(--danger-text);">${esc(inr(shortfall))}</strong>).
+      </div>
+      <div class="form-field">
+        <label for="cover-src-budget">Move From (Surplus Budget)</label>
+        <select id="cover-src-budget" class="form-control">${optsHtml}</select>
+      </div>
+      <div class="form-field">
+        <label for="cover-amt-input">Amount to Move (&#8377;)</label>
+        <input type="number" id="cover-amt-input" class="form-control" step="0.01" min="1" value="${shortfall}">
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('cover-budget-modal').classList.remove('open')">Cancel</button>
+        <button type="button" class="btn btn-primary" onclick="submitCoverOverspending('${esc(targetBudgetName)}')">Move Money</button>
+      </div>
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.submitCoverOverspending = async function (toBudget) {
+    const fromBudget = (document.getElementById('cover-src-budget') || {}).value;
+    const amount = Number((document.getElementById('cover-amt-input') || {}).value || 0);
+    if (!fromBudget || amount <= 0) {
+      if (window.showToast) showToast('Enter a valid amount and source budget.', 'warning');
+      return;
+    }
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.move_budget_amount', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')) },
+        credentials: 'same-origin',
+        body: JSON.stringify({ from_budget: fromBudget, to_budget: toBudget, amount }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) {
+        if (window.showToast) showToast((j._server_messages && j._server_messages.includes('less than') ? 'Source budget limit is too low.' : 'Failed to move budget amount.'), 'error');
+        return;
+      }
+      document.getElementById('cover-budget-modal').classList.remove('open');
+      if (window.showToast) showToast(`Moved ${inr(amount)} successfully`, 'success');
+      if (typeof window.loadBudgets === 'function') window.loadBudgets();
+      if (typeof window.loadDashboard === 'function') window.loadDashboard();
+    } catch (_) {
+      if (window.showToast) showToast('Network error moving budget amount.', 'error');
+    }
+  };
+
+  window.openDocHistoryModal = async function (doctype, docname) {
+    let modal = document.getElementById('doc-history-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'doc-history-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+      <div class="modal-header">
+        <div>
+          <h3 style="margin:0;font-size:1rem;">Change History</h3>
+          <div style="font-size:0.75rem;color:var(--text-muted);">${esc(doctype)} &middot; ${esc(docname)}</div>
+        </div>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="document.getElementById('doc-history-modal').classList.remove('open')">&times;</button>
+      </div>
+      <div id="doc-history-body" style="max-height:360px;overflow-y:auto;padding:0.35rem 0;color:var(--text-muted);font-size:0.82rem;">Loading history...</div>
+    </div>`;
+    modal.classList.add('open');
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.get_doc_history?doctype=${encodeURIComponent(doctype)}&docname=${encodeURIComponent(docname)}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const events = (j.message && j.message.events) || [];
+      const body = document.getElementById('doc-history-body');
+      if (!events.length) {
+        body.innerHTML = 'No history recorded yet.';
+        return;
+      }
+      body.innerHTML = events.map((ev) => {
+        const dt = String(ev.at || '').slice(0, 16).replace('T', ' ');
+        if (ev.type === 'created') {
+          return `<div class="history-event"><div><strong>Created</strong> by ${esc(ev.by || 'system')}</div><div style="font-size:0.71rem;color:var(--text-muted);">${esc(dt)}</div></div>`;
+        }
+        const diffHtml = (ev.changes || []).map((c) => `<div style="font-size:0.74rem;margin-top:0.15rem;"><span style="color:var(--text-muted);">${esc(c.field)}:</span> ${c.old ? `<span style="text-decoration:line-through;opacity:0.7;">${esc(c.old)}</span> &rarr; ` : ''}<strong>${esc(c.new || '(empty)')}</strong></div>`).join('');
+        return `<div class="history-event"><div><strong>Updated</strong> by ${esc(ev.by || 'user')} <span style="font-size:0.71rem;color:var(--text-muted);">&middot; ${esc(dt)}</span></div>${diffHtml}</div>`;
+      }).join('');
+    } catch (_) {
+      const body = document.getElementById('doc-history-body');
+      if (body) body.innerHTML = 'Failed to load change history.';
+    }
+  };
+
+  let _payeeTimer = null;
+  let _lastPayeeData = null;
+  window.debouncedPayeeSuggest = function (val) {
+    clearTimeout(_payeeTimer);
+    const bar = document.getElementById('tx-payee-suggest');
+    if (!bar) return;
+    const q = String(val || '').trim();
+    if (q.length < 2) {
+      bar.style.display = 'none';
+      _lastPayeeData = null;
+      return;
+    }
+    _payeeTimer = setTimeout(async () => {
+      try {
+        const r = await fetch(`/api/method/family_erp.api.portal.suggest_payee_defaults?query=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+        const j = await r.json();
+        const msg = j.message || {};
+        if (!msg.last) {
+          bar.style.display = 'none';
+          _lastPayeeData = null;
+          return;
+        }
+        _lastPayeeData = msg.last;
+        const chips = (msg.top_accounts || []).map((a) => `<button type="button" class="chip-btn" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="applySuggestedPayeeAccount('${esc(a.account)}', '${esc(a.tx_type)}')">${esc(a.account_name)} (${a.count})</button>`).join(' ');
+        bar.innerHTML = `<div style="min-width:0;flex:1;">Last: <strong>${esc(inr(msg.last.amount))}</strong> (${esc(msg.last.to_account_name)}) on ${esc(msg.last.posting_date)} ${chips ? `<div style="margin-top:0.2rem;display:flex;gap:0.25rem;flex-wrap:wrap;">${chips}</div>` : ''}</div>
+          <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;white-space:nowrap;" onclick="applyLastPayeeTx()">Auto-fill</button>`;
+        bar.style.display = 'flex';
+      } catch (_) {}
+    }, 280);
+  };
+
+  window.applyLastPayeeTx = function () {
+    const d = _lastPayeeData;
+    if (!d) return;
+    const amtEl = document.getElementById('tx-amount');
+    if (amtEl && !amtEl.value) amtEl.value = String(d.amount || '');
+    if (typeof window.setModalAccountValue === 'function') {
+      if (d.from_account) window.setModalAccountValue('tx-from-account', d.from_account, true);
+      if (d.to_account) window.setModalAccountValue('tx-to-account', d.to_account, true);
+    }
+    const bar = document.getElementById('tx-payee-suggest');
+    if (bar) bar.style.display = 'none';
+  };
+
+  window.applySuggestedPayeeAccount = function (acct, txType) {
+    if (!acct) return;
+    if (typeof window.setModalAccountValue === 'function') {
+      const target = txType === 'Income' ? 'tx-from-account' : 'tx-to-account';
+      window.setModalAccountValue(target, acct, true);
+    }
+  };
+
+  window.checkStatementBalanceUI = async function (logName, idx) {
+    const inp = document.getElementById(`stmt-recon-input-${idx}`);
+    const out = document.getElementById(`stmt-recon-result-${idx}`);
+    if (!out) return;
+    const val = inp ? inp.value.trim() : '';
+    out.textContent = 'Checking...';
+    try {
+      const qs = val !== '' ? `&closing_balance=${encodeURIComponent(val)}` : '';
+      const r = await fetch(`/api/method/family_erp.api.portal.get_statement_balance_check?log_name=${encodeURIComponent(logName)}${qs}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!m.ok) {
+        out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Could not compute balance.')}</span>`;
+        return;
+      }
+      let diffHtml = '';
+      if (m.diff !== null && m.diff !== undefined) {
+        const ok = Math.abs(Number(m.diff)) < 0.01;
+        diffHtml = ok
+          ? ` · <strong style="color:var(--success-text);">&#10003; Reconciled (Diff: &#8377;0.00)</strong>`
+          : ` · <strong style="color:var(--danger-text);">Diff: ${esc(inr(m.diff))}</strong>`;
+      }
+      out.innerHTML = `Book Bal (${esc(m.as_of_date)}): <strong>${esc(inr(m.book_balance))}</strong>${diffHtml} <span style="color:var(--text-muted);">· Pending: ${esc(inr(m.pending_total))}</span>`;
+    } catch (_) {
+      out.innerHTML = '<span style="color:var(--danger-text);">Error checking balance.</span>';
+    }
+  };
+
+  window.renderRentAgingStrip = function (bills) {
+    const unpaid = (bills || []).filter((b) => b.docstatus === 1 && Number(b.outstanding_amount || 0) > 0);
+    if (!unpaid.length) return '';
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const buckets = { cur: 0, d30: 0, d60: 0, d60p: 0 };
+    unpaid.forEach((b) => {
+      const dt = b.posting_date ? new Date(b.posting_date) : now;
+      const days = Math.max(0, Math.floor((now - dt) / 86400000));
+      const amt = Number(b.outstanding_amount || 0);
+      if (days <= 7) buckets.cur += amt;
+      else if (days <= 30) buckets.d30 += amt;
+      else if (days <= 60) buckets.d60 += amt;
+      else buckets.d60p += amt;
+    });
+    const total = buckets.cur + buckets.d30 + buckets.d60 + buckets.d60p;
+    return `<div class="aging-strip">
+      <div class="aging-tile"><span>Total Receivable (${unpaid.length})</span><strong>${esc(inr(total))}</strong></div>
+      <div class="aging-tile"><span>Current (0–7d)</span><strong>${esc(inr(buckets.cur))}</strong></div>
+      <div class="aging-tile${buckets.d30 > 0 ? ' is-warn' : ''}"><span>8–30 days</span><strong>${esc(inr(buckets.d30))}</strong></div>
+      <div class="aging-tile${buckets.d60 > 0 ? ' is-warn' : ''}"><span>31–60 days</span><strong>${esc(inr(buckets.d60))}</strong></div>
+      <div class="aging-tile${buckets.d60p > 0 ? ' is-danger' : ''}"><span>60+ days overdue</span><strong>${esc(inr(buckets.d60p))}</strong></div>
+    </div>`;
+  };
+
+  window.copyWhatsAppRentReminder = async function (billName) {
+    const lc = (typeof leaseCache !== 'undefined' && leaseCache) ? leaseCache : (window.leaseCache || {});
+    const bills = lc.bills || [];
+    const b = bills.find((x) => x.name === billName);
+    if (!b) return;
+    const lines = [
+      `Hi ${b.tenant || ''},`,
+      `Friendly reminder for *${b.property}* (${b.billing_month}) rent bill:`,
+      `- Rent: ${inr(b.rent_amount)}`,
+    ];
+    if (Number(b.eb_amount || 0) > 0) lines.push(`- EB (${b.eb_units || 0} units): ${inr(b.eb_amount)}`);
+    const waterOther = Number(b.water_amount || 0) + Number(b.other_charges || 0);
+    if (waterOther > 0) lines.push(`- Water/Other: ${inr(waterOther)}`);
+    lines.push(`*Total Due: ${inr(b.outstanding_amount || b.total_amount)}*`);
+    lines.push(`Please share payment confirmation once done. Thank you!`);
+    const text = lines.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      if (window.showToast) showToast('WhatsApp rent reminder copied!', 'success');
+    } catch (_) {
+      window.prompt('Copy reminder text:', text);
+    }
+  };
+
 })();

@@ -4279,6 +4279,10 @@ from family_erp.api.tools import (  # noqa: F401
 	upload_statement_file,
 	bulk_tag_journal_entries,
 	bulk_apply_rules_to_jes,
+	get_doc_history,
+	suggest_payee_defaults,
+	move_budget_amount,
+	get_statement_balance_check,
 )
 
 from family_erp.api.insights import (  # noqa: F401

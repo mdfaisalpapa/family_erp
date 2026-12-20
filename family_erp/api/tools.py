@@ -500,3 +500,242 @@ def bulk_apply_rules_to_jes(voucher_nos):
 
 	frappe.db.commit()
 	return {"ok": True, "scanned": len(jes), "matched": matched_count}
+
+
+@frappe.whitelist()
+def get_doc_history(doctype, docname):
+	"""Return Frappe Version audit trail for a document scoped to the user's company/role."""
+	import json
+
+	allowed = ("Journal Entry", "Property", "Lease Agreement", "Tenant Monthly Bill", "Family Budget Limit")
+	doctype = str(doctype or "").strip()
+	docname = str(docname or "").strip()
+	if doctype not in allowed or not docname:
+		frappe.throw(_("Invalid document reference."))
+
+	company, _can_write = _resolve_portal_company()
+	if not frappe.db.exists(doctype, docname):
+		frappe.throw(_("Document not found."), frappe.DoesNotExistError)
+
+	company_field = "owner_company" if doctype in ("Property", "Lease Agreement", "Tenant Monthly Bill") else "company"
+	doc_meta = frappe.db.get_value(doctype, docname, [company_field, "owner", "creation", "modified_by", "modified"], as_dict=True)
+	doc_company = doc_meta.get(company_field)
+	if doc_company != company:
+		if doctype in ("Property", "Lease Agreement", "Tenant Monthly Bill") and has_cross_company_property_access():
+			pass
+		else:
+			frappe.throw(_("Not permitted to view history for this document."), frappe.PermissionError)
+
+	versions = frappe.get_all(
+		"Version",
+		filters={"ref_doctype": doctype, "docname": docname},
+		fields=["name", "owner", "creation", "data"],
+		order_by="creation desc",
+		limit_page_length=25,
+		ignore_permissions=True,
+	)
+
+	events = []
+	for v in versions:
+		changes = []
+		try:
+			payload = json.loads(v.data or "{}")
+		except Exception:
+			payload = {}
+		for ch in payload.get("changed") or []:
+			if isinstance(ch, list) and len(ch) >= 3:
+				changes.append({"field": str(ch[0]), "old": "" if ch[1] is None else str(ch[1]), "new": "" if ch[2] is None else str(ch[2])})
+		for row_ev in payload.get("added") or []:
+			if isinstance(row_ev, list) and len(row_ev) >= 1:
+				changes.append({"field": f"Added {row_ev[0]}", "old": "", "new": "row added"})
+		for row_ev in payload.get("removed") or []:
+			if isinstance(row_ev, list) and len(row_ev) >= 1:
+				changes.append({"field": f"Removed {row_ev[0]}", "old": "row removed", "new": ""})
+		if changes:
+			events.append({
+				"type": "edit",
+				"by": v.owner,
+				"at": str(v.creation),
+				"changes": changes[:15],
+			})
+
+	events.append({
+		"type": "created",
+		"by": doc_meta.get("owner"),
+		"at": str(doc_meta.get("creation")),
+		"changes": [],
+	})
+	return {"ok": True, "doctype": doctype, "docname": docname, "events": events}
+
+
+@frappe.whitelist()
+def suggest_payee_defaults(query):
+	"""Return last matching Journal Entry and top 3 counter accounts for payee/description auto-fill."""
+	company, _can_write = _resolve_portal_company()
+	q = str(query or "").strip()
+	if len(q) < 2:
+		return {"ok": True, "last": None, "top_accounts": []}
+
+	like = f"%{q}%"
+	jes = frappe.db.sql(
+		"""SELECT name, posting_date, user_remark
+		   FROM `tabJournal Entry`
+		   WHERE company = %s AND docstatus = 1
+		     AND COALESCE(user_remark, '') LIKE %s
+		   ORDER BY posting_date DESC, creation DESC
+		   LIMIT 40""",
+		(company, like),
+		as_dict=True,
+	)
+	if not jes:
+		return {"ok": True, "last": None, "top_accounts": []}
+
+	je_names = [j.name for j in jes]
+	lines = frappe.db.sql(
+		"""SELECT jea.parent, jea.account, acc.account_name, acc.root_type, acc.account_type,
+		          jea.debit_in_account_currency AS debit, jea.credit_in_account_currency AS credit
+		   FROM `tabJournal Entry Account` jea
+		   INNER JOIN `tabAccount` acc ON acc.name = jea.account
+		   WHERE jea.parent IN %s""",
+		(tuple(je_names),),
+		as_dict=True,
+	)
+	lines_by_je = {}
+	for ln in lines:
+		lines_by_je.setdefault(ln.parent, []).append(ln)
+
+	last_match = None
+	acct_counts = {}
+	for j in jes:
+		jlines = lines_by_je.get(j.name) or []
+		dr_lines = [l for l in jlines if flt(l.debit) > 0]
+		cr_lines = [l for l in jlines if flt(l.credit) > 0]
+		if not dr_lines or not cr_lines:
+			continue
+		from_l = cr_lines[0]
+		to_l = dr_lines[0]
+		amount = round(sum(flt(l.debit) for l in dr_lines), 2)
+		if to_l.root_type == "Expense":
+			tx_type = "Expense"
+			counter = to_l
+		elif from_l.root_type == "Income":
+			tx_type = "Income"
+			counter = from_l
+		else:
+			tx_type = "Transfer"
+			counter = to_l
+
+		if last_match is None:
+			tags_raw = frappe.db.get_value("Journal Entry", j.name, "_user_tags") or ""
+			tags = [t.strip() for t in tags_raw.split(",") if t.strip()]
+			last_match = {
+				"voucher": j.name,
+				"posting_date": str(j.posting_date),
+				"tx_type": tx_type,
+				"amount": amount,
+				"from_account": from_l.account,
+				"from_account_name": from_l.account_name or from_l.account,
+				"to_account": to_l.account,
+				"to_account_name": to_l.account_name or to_l.account,
+				"description": j.user_remark or "",
+				"tags": tags,
+			}
+
+		key = counter.account
+		if key not in acct_counts:
+			acct_counts[key] = {"account": key, "account_name": counter.account_name or key, "count": 0, "tx_type": tx_type}
+		acct_counts[key]["count"] += 1
+
+	top_accounts = sorted(acct_counts.values(), key=lambda x: (-x["count"], x["account_name"]))[:3]
+	return {"ok": True, "last": last_match, "top_accounts": top_accounts}
+
+
+@frappe.whitelist(methods=["POST"])
+def move_budget_amount(from_budget, to_budget, amount):
+	"""Move budget limit amount from a surplus category to an overspent category (YNAB-style)."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	amt = round(flt(amount), 2)
+	if amt <= 0:
+		frappe.throw(_("Move amount must be greater than zero."))
+	if not from_budget or not to_budget or from_budget == to_budget:
+		frappe.throw(_("Select two different budgets."))
+
+	src = frappe.get_doc("Family Budget Limit", from_budget)
+	dst = frappe.get_doc("Family Budget Limit", to_budget)
+	if src.company != company or dst.company != company:
+		frappe.throw(_("Budgets must belong to your company."), frappe.PermissionError)
+	if flt(src.limit_amount) < amt:
+		frappe.throw(_("Source budget limit ({0}) is less than move amount ({1}).").format(src.limit_amount, amt))
+
+	src.limit_amount = round(flt(src.limit_amount) - amt, 2)
+	dst.limit_amount = round(flt(dst.limit_amount) + amt, 2)
+	src.flags.ignore_permissions = True
+	dst.flags.ignore_permissions = True
+	src.save()
+	dst.save()
+	frappe.db.commit()
+	return {"ok": True, "from_limit": src.limit_amount, "to_limit": dst.limit_amount, "moved": amt}
+
+
+@frappe.whitelist()
+def get_statement_balance_check(log_name, closing_balance=None):
+	"""Compare account GL book balance against an entered statement closing balance for reconciliation."""
+	company, _can_write = _resolve_portal_company()
+	log = frappe.db.get_value(
+		"Email Statement Log",
+		log_name,
+		["name", "company", "target_account", "received_on"],
+		as_dict=True,
+	)
+	if not log:
+		frappe.throw(_("Statement Log not found."), frappe.DoesNotExistError)
+	if log.company != company:
+		frappe.throw(_("Statement Log belongs to another company."), frappe.PermissionError)
+
+	rows = frappe.get_all(
+		"Statement Staged Row",
+		filters={"parent": log.name},
+		fields=["tx_date", "tx_type", "amount", "stage_status", "target_account"],
+		ignore_permissions=True,
+	)
+	target_account = log.target_account or next((r.target_account for r in rows if r.target_account), None)
+	if not target_account:
+		return {"ok": False, "message": "No target account linked to this statement log."}
+
+	dates = [str(r.tx_date) for r in rows if r.tx_date]
+	as_of_date = max(dates) if dates else today()
+
+	acc_root = frappe.db.get_value("Account", target_account, "root_type")
+	gl_res = frappe.db.sql(
+		"""SELECT COALESCE(SUM(debit - credit), 0) AS net
+		   FROM `tabGL Entry`
+		   WHERE company = %s AND account = %s AND is_cancelled = 0 AND posting_date <= %s""",
+		(company, target_account, as_of_date),
+		as_dict=True,
+	)
+	raw_net = flt(gl_res[0].net) if gl_res else 0.0
+	# For liabilities (credit cards), a positive balance owed is credit - debit
+	book_balance = round(-raw_net if acc_root == "Liability" else raw_net, 2)
+
+	imported_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Imported"), 2)
+	pending_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Pending"), 2)
+	skipped_total = round(sum(flt(r.amount) for r in rows if r.stage_status in ("Skipped", "Duplicate")), 2)
+
+	expected = flt(closing_balance) if closing_balance not in (None, "") else None
+	diff = round(book_balance - expected, 2) if expected is not None else None
+	return {
+		"ok": True,
+		"account": target_account,
+		"root_type": acc_root,
+		"as_of_date": as_of_date,
+		"book_balance": book_balance,
+		"expected_closing": expected,
+		"diff": diff,
+		"imported_total": imported_total,
+		"pending_total": pending_total,
+		"skipped_total": skipped_total,
+	}
+
