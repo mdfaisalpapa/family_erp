@@ -76,6 +76,8 @@
 
     <!-- Tab: Home (Pico-inspired Bookkeeping Overview) -->
     <div id="tab-dashboard" class="tab-content active">
+      <div id="home-due-review-banner" style="display:none;margin-bottom:0.85rem;padding:0.55rem 0.85rem;border:1px solid rgba(245,158,11,0.45);border-radius:10px;background:var(--warning-bg);color:var(--warning-text);"></div>
+      <div id="home-safe-to-spend-strip" style="display:none;margin-bottom:0.95rem;padding:0.65rem 0.95rem;border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);"></div>
       <section class="hero-summary-card">
         <div class="hero-top-row">
           <div style="cursor:pointer;" onclick="showTab('accounts')" title="View all accounts">
@@ -1159,6 +1161,7 @@
               {% endif %}
             </div>
             <datalist id="pending-acct-datalist"></datalist>
+            <div id="pending-possible-matches" style="display:none;"></div>
             <div id="pending-inbox-list" style="font-size:0.8rem;color:var(--text-muted);">Open Pending Inbox to load pending rows...</div>
           </div>
         </div>
@@ -2164,7 +2167,8 @@
             <button type="button" class="btn btn-primary" onclick="switchTxDetailToEdit()">Edit</button>
             <button type="button" class="btn btn-danger-outline" onclick="deleteFromTxDetailModal()">Delete</button>
           </div>
-          <div style="display: flex; gap: 0.5rem;">
+          <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+            <button type="button" id="txd-reviewed-btn" class="btn btn-outline" onclick="if(window.toggleCurrentTxReviewed) toggleCurrentTxReviewed()">Mark Reviewed</button>
             <button type="button" class="btn btn-outline" onclick="if(window.openDocHistoryModal && currentDetailVoucher) openDocHistoryModal('Journal Entry', currentDetailVoucher)">History</button>
             <button type="button" class="btn btn-outline" onclick="closeTxDetailModal()">Close</button>
           </div>
@@ -2619,6 +2623,7 @@
       const tabBadge = document.getElementById('stmt-pending-tab-badge');
       if (!listEl) return;
       _populatePendingAcctDatalist();
+      if (typeof window.loadPendingPossibleMatches === 'function') window.loadPendingPossibleMatches();
       const statusFilter = document.getElementById('pending-status-filter')?.value || 'all';
       const targetFilter = document.getElementById('pending-target-filter')?.value || '';
       const search = (document.getElementById('pending-search-input')?.value || '').trim();
@@ -5936,6 +5941,7 @@ function _hasRuleForLog(log) {
       const upBtn = document.getElementById('txd-upload-btn');
       if (upBtn) upBtn.style.display = CAN_WRITE ? 'inline-flex' : 'none';
       loadTxDetailAttachments(voucherNo);
+      if (typeof window.syncTxDetailReviewedBtn === 'function') window.syncTxDetailReviewedBtn(voucherNo);
 
       document.getElementById('tx-detail-modal').classList.add('open');
     }
@@ -7988,7 +7994,7 @@ function _hasRuleForLog(log) {
             <span><strong>${escHtml(fmtInr(g.current_amount))}</strong> saved</span>
             <span style="color:var(--text-muted);">of ${escHtml(fmtInr(g.target_amount))}</span>
           </div>
-          <div style="font-size:0.7rem;color:var(--text-muted);">Unallocated in account: <strong>${escHtml(fmtInr(g.account_available))}</strong> (bal ${escHtml(fmtInr(g.account_balance))})</div>
+          <div style="font-size:0.7rem;color:var(--text-muted);">Unallocated in account: <strong>${escHtml(fmtInr(g.account_available))}</strong> (bal ${escHtml(fmtInr(g.account_balance))})${typeof window.computeGoalSinkingHint === 'function' && g.target_date ? ' · ' + window.computeGoalSinkingHint(g) : ''}</div>
           ${canWrite ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.15rem;">
             <button type="button" class="btn btn-primary" style="padding:0.15rem 0.48rem;font-size:0.72rem;" onclick="toggleSavingsQuickAdjust('${escHtml(g.name)}',1)">+ Add</button>
             <button type="button" class="btn btn-outline" style="padding:0.15rem 0.48rem;font-size:0.72rem;" onclick="toggleSavingsQuickAdjust('${escHtml(g.name)}',-1)">&minus; Withdraw</button>
@@ -9701,5 +9707,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=1"></script>
 </body>
 </html>
