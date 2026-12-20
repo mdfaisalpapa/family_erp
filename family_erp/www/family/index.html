@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="/family/icon.svg">
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=10">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=11">
 </head>
 <body>
   <div class="container">
@@ -271,6 +271,7 @@
           <button type="button" class="sub-pill active" data-subtab="accounts-all" onclick="showSubTab('accounts', 'accounts-all', this)">All Accounts</button>
           <button type="button" class="sub-pill" data-subtab="accounts-cards" onclick="showSubTab('accounts', 'accounts-cards', this)">Credit Cards</button>
           <button type="button" class="sub-pill" data-subtab="accounts-brs" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-holdings" onclick="showSubTab('accounts', 'accounts-holdings', this)">Holdings &amp; Net Worth</button>
         </div>
       </div>
 
@@ -329,6 +330,23 @@
           <div id="brs-entries-wrap" style="font-size:0.8rem;color:var(--text-muted);">Select an account to start reconciling.</div>
         </div>
       </div>
+
+      <div id="tab-accounts-holdings" class="sub-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              <h3 class="panel-title">Holdings &amp; Combined Net Worth</h3>
+              <div style="font-size:0.75rem;color:var(--text-muted);">Track FD, Mutual Funds, Stocks, Gold, PPF, NPS &amp; Real Estate alongside your ledger Net Worth</div>
+            </div>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openHoldingModal()">+ Add Holding</button>
+            {% endif %}
+          </div>
+          <div id="holdings-summary-strip" class="aging-strip"></div>
+          <div id="holdings-alloc-wrap"></div>
+          <div id="holdings-list-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Holdings to load your portfolio...</div>
+        </div>
+      </div>
     </div>
 
     <!-- Tab: Budget -->
@@ -374,6 +392,7 @@
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
           <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow Forecast</button>
           <button type="button" class="sub-pill" data-subtab="merchants-bills" onclick="showSubTab('reports', 'merchants-bills', this)">Merchants &amp; Bills</button>
+          <button type="button" class="sub-pill" data-subtab="tax-pack" onclick="showSubTab('reports', 'tax-pack', this)">Tax Pack &amp; CA Export</button>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
           <button type="button" class="btn btn-outline" style="padding:0.38rem 0.72rem;font-size:0.78rem;" onclick="openFinanceToolsModal('tax')">FY Tax &amp; Dues Tools</button>
@@ -684,6 +703,23 @@
           <input type="search" id="merchant-filter-input" class="date-input" placeholder="Filter merchant..." oninput="renderMerchantTable()" style="min-width:190px;">
         </div>
         <div id="merchant-table-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading merchants...</div>
+      </div>
+    </div>
+
+    <!-- Sub-tab: Indian Tax Readiness Pack & CA Export ZIP -->
+    <div id="tab-tax-pack" class="sub-panel">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div>
+            <h3 class="panel-title">Indian Tax Readiness Pack</h3>
+            <div style="font-size:0.75rem;color:var(--text-muted);">Section 80C, 80D, 80CCD(1B), 24(a) Rental, 24(b) Home Loan Interest, 80G &amp; 80TTA</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <select id="tax-pack-fy-select" class="company-select" onchange="loadTaxPack(this.value)"></select>
+            <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;white-space:nowrap;" onclick="downloadCaExportZipUI()">Download CA ZIP Bundle</button>
+          </div>
+        </div>
+        <div id="tax-pack-body" style="font-size:0.82rem;color:var(--text-muted);">Open Tax Pack to compute FY schedule...</div>
       </div>
     </div>
     </div>
@@ -4002,6 +4038,10 @@ function _hasRuleForLog(log) {
         window.loadCreditCardCycles();
       } else if (subTabId === 'accounts-brs' && typeof window.initBrsTab === 'function') {
         window.initBrsTab();
+      } else if (subTabId === 'accounts-holdings' && typeof window.loadManualHoldings === 'function') {
+        window.loadManualHoldings();
+      } else if (subTabId === 'tax-pack' && typeof window.loadTaxPack === 'function') {
+        window.loadTaxPack();
       }
       _savePortalNavState({ tab: parentTabId, subTab: subTabId });
     }
@@ -9660,5 +9700,6 @@ function _hasRuleForLog(log) {
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=1"></script>
 </body>
 </html>

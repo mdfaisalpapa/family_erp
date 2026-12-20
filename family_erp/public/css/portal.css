@@ -556,6 +556,17 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
   border: 1px solid var(--border-color); border-radius: 8px;
   background: var(--bg-soft); font-size: 0.76rem;
 }
+.drilldown-breadcrumb-bar {
+  display: none; align-items: center; gap: 0.4rem; flex-wrap: wrap;
+  padding: 0.35rem 0.65rem; margin: -0.6rem 0 0.85rem;
+  border: 1px solid var(--border-color); border-radius: 8px;
+  background: var(--bg-soft); font-size: 0.76rem; color: var(--text-muted);
+}
+.kb-row-focus {
+  outline: 2px solid var(--primary) !important;
+  outline-offset: -2px;
+  border-radius: 8px;
+}
 
 .company-select {
   padding: 0.5rem 0.75rem;

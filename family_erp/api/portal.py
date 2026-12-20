@@ -4293,6 +4293,14 @@ from family_erp.api.planning import (  # noqa: F401
 	get_merchant_insights,
 )
 
+from family_erp.api.strategic import (  # noqa: F401
+	get_indian_tax_pack,
+	download_ca_export_zip,
+	get_manual_holdings,
+	save_manual_holding,
+	delete_manual_holding,
+)
+
 from family_erp.api.insights import (  # noqa: F401
 	get_upcoming_due,
 	get_net_worth_and_savings_trend,
