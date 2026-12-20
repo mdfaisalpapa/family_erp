@@ -226,7 +226,21 @@
           <div class="aging-tile${minCls}"><span>Lowest (${esc(m.min_balance_date)})</span><strong>${esc(inr(m.min_balance))}</strong></div>
           <div class="aging-tile"><span>Ending (${_cfDays}d)</span><strong>${esc(inr(m.ending_balance))}</strong></div>`;
       }
-      // SVG projected balance curve
+      // Shared formatting helpers matching Long-Term Fund Flow timeline
+      const fmtD = (iso) => {
+        if (typeof window.fmtDate === 'function') return window.fmtDate(iso);
+        const p = String(iso || '').slice(0, 10).split('-');
+        return p.length === 3 ? `${p[2]} ${p[1]} ${p[0]}` : String(iso || '');
+      };
+      const srcBadge = (s) => {
+        if (s === 'Opening') return '<span class="tx-badge">Opening</span>';
+        if (s === 'Scheduled' || s === 'Planned') return `<span class="tx-badge status-pill-warning">${esc(s)}</span>`;
+        if (s === 'Recurring') return '<span class="tx-badge status-pill-ok">Recurring</span>';
+        if (s === 'Lease') return '<span class="tx-badge badge-prop-type">Lease</span>';
+        return `<span class="tx-badge status-pill-over">${esc(s || 'Budget')}</span>`;
+      };
+
+      // SVG projected balance curve (matching Long-Term style)
       const series = m.series || [];
       if (chartWrap && series.length > 1) {
         const W = 760, H = 220, padL = 68, padR = 16, padT = 16, padB = 34;
@@ -247,34 +261,71 @@
         }
         const zeroLine = minV < 0 && maxV > 0 ? `<line x1="${padL}" y1="${yOf(0).toFixed(1)}" x2="${W - padR}" y2="${yOf(0).toFixed(1)}" stroke="#dc2626" stroke-width="1" stroke-dasharray="4,2"/>` : '';
         const xTicks = [0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1];
-        const xLabels = xTicks.map((idx) => `<text x="${xOf(idx).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(series[idx].date.slice(5))}</text>`).join('');
+        const xLabels = xTicks.map((idx) => `<text x="${xOf(idx).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(fmtD(series[idx].date))}</text>`).join('');
+        const openDot = `<circle cx="${xOf(0).toFixed(1)}" cy="${yOf(series[0].balance).toFixed(1)}" r="4" fill="#d97706" stroke="#fff" stroke-width="1.2"/>`;
         chartWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:240px;height:auto;display:block;">
           ${grid}${zeroLine}
-          <polygon points="${areaPts}" fill="var(--primary)" opacity="0.12"/>
+          <polygon points="${areaPts}" fill="var(--primary)" opacity="0.1"/>
           <polyline fill="none" stroke="var(--primary)" stroke-width="2.2" points="${pts}"/>
+          ${openDot}
           ${xLabels}
         </svg>`;
       }
+
       const events = m.events || [];
       if (typeof window.renderCashflowCalendarGrid === 'function') {
         window.renderCashflowCalendarGrid(events);
       }
-      if (!events.length) {
-        evWrap.innerHTML = '<div style="color:var(--text-muted);">No upcoming recurring rules, planned transactions, or active leases in this window.</div>';
-        return;
-      }
-      evWrap.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.77rem;border-collapse:collapse;">
-        <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.3rem;">Date</th><th align="left" style="padding:0.3rem;">Item</th><th align="left" style="padding:0.3rem;">Source</th><th align="right" style="padding:0.3rem;">Amount</th></tr></thead>
-        <tbody>${events.map((e) => `<tr style="border-bottom:1px solid var(--border-color);">
-          <td style="padding:0.3rem;white-space:nowrap;">${esc(e.date)}</td>
-          <td style="padding:0.3rem;">${esc(e.title)}</td>
-          <td style="padding:0.3rem;"><span class="acct-group-badge">${esc(e.source)}</span></td>
-          <td align="right" style="padding:0.3rem;font-weight:600;color:${e.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};font-variant-numeric:tabular-nums;">${e.amount >= 0 ? '+' : '−'}${esc(inr(Math.abs(e.amount)))}</td>
-        </tr>`).join('')}</tbody></table></div>
-        <div class="stmt-rows-mobile-cards">${events.map((e) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;display:flex;justify-content:space-between;align-items:center;gap:0.4rem;font-size:0.77rem;">
-          <div><strong>${esc(e.title)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(e.date)} · ${esc(e.source)}</div></div>
-          <strong style="color:${e.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};white-space:nowrap;">${e.amount >= 0 ? '+' : '−'}${esc(inr(Math.abs(e.amount)))}</strong>
-        </div>`).join('')}</div>`;
+
+      const badgeEl = document.getElementById('cf-horizon-badge');
+      const startIso = series.length ? series[0].date : '';
+      const endIso = series.length ? series[series.length - 1].date : '';
+      if (badgeEl && startIso && endIso) badgeEl.textContent = `${fmtD(startIso)} – ${fmtD(endIso)}`;
+
+      // Build unified timeline rows with Opening Balance + running Balance
+      const timeline = [
+        { date: startIso, description: 'Current Liquid Balance (Bank & Cash)', source: 'Opening', net_impact: Number(m.starting_balance || 0), balance: Number(m.starting_balance || 0) },
+      ];
+      let running = Number(m.starting_balance || 0);
+      events.forEach((e) => {
+        const imp = Number(e.amount || 0);
+        running = Math.round((running + imp) * 100) / 100;
+        timeline.push({ date: e.date, description: e.title, source: e.source, net_impact: imp, balance: running });
+      });
+
+      const tableHtml = `<div class="acct-stmt-table-wrap"><table class="statement-table">
+        <thead><tr><th>Date</th><th>Description</th><th>Source</th><th class="num">Impact</th><th class="num">Balance</th></tr></thead>
+        <tbody>${timeline.map((row) => {
+          const imp = Number(row.net_impact || 0);
+          const bal = Number(row.balance || 0);
+          const impColor = imp >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+          const balColor = bal < 0 ? 'var(--danger-text)' : 'var(--text-main)';
+          return `<tr>
+            <td style="white-space:nowrap;">${esc(fmtD(row.date))}</td>
+            <td>${esc(row.description)}</td>
+            <td>${srcBadge(row.source)}</td>
+            <td class="num" style="color:${impColor};font-weight:600;">${imp >= 0 ? '+' : '−'}${esc(inr(Math.abs(imp)))}</td>
+            <td class="num" style="color:${balColor};font-weight:700;">${esc(inr(bal))}</td>
+          </tr>`;
+        }).join('')}</tbody></table></div>`;
+
+      const cardsHtml = `<div class="acct-stmt-mobile-cards">${timeline.map((row) => {
+        const imp = Number(row.net_impact || 0);
+        const bal = Number(row.balance || 0);
+        return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.22rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+            <span style="font-size:0.74rem;color:var(--text-muted);">${esc(fmtD(row.date))}</span>
+            ${srcBadge(row.source)}
+          </div>
+          <div style="font-weight:600;font-size:0.82rem;">${esc(row.description)}</div>
+          <div style="display:flex;justify-content:space-between;font-size:0.78rem;font-variant-numeric:tabular-nums;">
+            <span style="color:${imp >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};font-weight:600;">${imp >= 0 ? '+' : '−'}${esc(inr(Math.abs(imp)))}</span>
+            <strong style="color:${bal < 0 ? 'var(--danger-text)' : 'var(--text-main)'};">Bal: ${esc(inr(bal))}</strong>
+          </div>
+        </div>`;
+      }).join('')}</div>`;
+
+      evWrap.innerHTML = tableHtml + cardsHtml;
     } catch (_) {
       evWrap.innerHTML = 'Error loading cash flow forecast.';
     }

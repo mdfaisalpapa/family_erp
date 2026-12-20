@@ -715,6 +715,12 @@
           <div id="cf-summary-strip" class="aging-strip"></div>
           <div id="cf-chart-wrap" style="margin:0.5rem 0 0.9rem;"></div>
           <div id="cf-calendar-wrap" style="margin-bottom:0.9rem;"></div>
+        </div>
+        <div class="panel-card" style="margin-top:1.15rem;">
+          <div class="panel-header">
+            <h3 class="panel-title">Projected Cash &amp; Bank Timeline</h3>
+            <span id="cf-horizon-badge" class="pie-period-badge">-</span>
+          </div>
           <div id="cf-events-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading forecast...</div>
         </div>
       </div>
@@ -4430,9 +4436,10 @@ function _hasRuleForLog(log) {
 
         const srcBadge = (s) => {
           if (s === 'Opening') return '<span class="tx-badge">Opening</span>';
-          if (s === 'Scheduled') return '<span class="tx-badge status-pill-warn">Scheduled</span>';
+          if (s === 'Scheduled' || s === 'Planned') return '<span class="tx-badge status-pill-warning">' + escHtml(s) + '</span>';
           if (s === 'Recurring') return '<span class="tx-badge status-pill-ok">Recurring</span>';
-          return '<span class="tx-badge" style="background:#fef2f2;color:#b91c1c;">Budget</span>';
+          if (s === 'Lease') return '<span class="tx-badge badge-prop-type">Lease</span>';
+          return '<span class="tx-badge status-pill-over">' + escHtml(s || 'Budget') + '</span>';
         };
 
         const tableHtml = '<div class="acct-stmt-table-wrap"><table class="statement-table">' +
@@ -9800,7 +9807,7 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=16"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
