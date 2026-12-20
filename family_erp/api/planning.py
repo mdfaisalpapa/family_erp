@@ -448,14 +448,106 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 
 
 @frappe.whitelist()
-def get_cashflow_forecast(days=60):
+def predict_monthly_expense(months=6):
+	"""Predict typical monthly non-recurring expense from historical completed-month Expense GL trends."""
+	company, _can_write = _resolve_portal_company()
+	m_count = max(2, min(12, cint(months or 6)))
+	today_d = getdate(today())
+	# Exclude current partial month so averages aren't artificially low
+	cur_month_start = date(today_d.year, today_d.month, 1)
+	start_dt = add_months(cur_month_start, -m_count)
+
+	rows = frappe.db.sql(
+		"""SELECT DATE_FORMAT(gle.posting_date, '%%Y-%%m') AS ym,
+		          ROUND(COALESCE(SUM(gle.debit - gle.credit), 0), 2) AS total
+		   FROM `tabGL Entry` gle
+		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND acc.root_type = 'Expense'
+		     AND gle.posting_date >= %s AND gle.posting_date < %s
+		   GROUP BY ym
+		   ORDER BY ym ASC""",
+		(company, str(start_dt), str(cur_month_start)),
+		as_dict=True,
+	)
+
+	totals = [flt(r.total) for r in rows if flt(r.total) > 0]
+	monthly_series = [{"month": r.ym, "total": round(flt(r.total), 2)} for r in rows if flt(r.total) > 0]
+	if not totals:
+		return {
+			"ok": True,
+			"months_analyzed": 0,
+			"monthly_series": [],
+			"avg_monthly": 0.0,
+			"median_monthly": 0.0,
+			"weighted_recent": 0.0,
+			"recurring_monthly_exp": 0.0,
+			"recommended": 0.0,
+			"raw_recommended": 0.0,
+		}
+
+	avg_monthly = round(sum(totals) / len(totals), 2)
+	s_totals = sorted(totals)
+	mid = len(s_totals) // 2
+	median_monthly = round(
+		s_totals[mid] if len(s_totals) % 2 == 1 else (s_totals[mid - 1] + s_totals[mid]) / 2.0,
+		2,
+	)
+	# Linearly weighted average giving higher weight to more recent months
+	weights = list(range(1, len(totals) + 1))
+	weighted_recent = round(sum(v * w for v, w in zip(totals, weights)) / sum(weights), 2)
+
+	# Subtract monthly equivalent of active recurring expense rules to prevent double-counting
+	rec_rules = frappe.get_all(
+		"Family Recurring Rule",
+		filters={"company": company, "is_active": 1, "tx_type": "Expense"},
+		fields=["amount", "frequency", "repeat_interval"],
+		ignore_permissions=True,
+	)
+	rec_monthly = 0.0
+	for rr in rec_rules:
+		amt = flt(rr.amount)
+		iv = max(1, cint(rr.repeat_interval or 1))
+		f = str(rr.frequency or "Monthly").strip().lower()
+		if f == "daily":
+			rec_monthly += (amt * 30.0) / iv
+		elif f == "weekly":
+			rec_monthly += (amt * 4.33) / iv
+		elif f == "bi-weekly":
+			rec_monthly += (amt * 2.16) / iv
+		elif f == "quarterly":
+			rec_monthly += amt / (3.0 * iv)
+		elif f == "yearly":
+			rec_monthly += amt / (12.0 * iv)
+		else:
+			rec_monthly += amt / iv
+	rec_monthly = round(rec_monthly, 2)
+
+	raw_rec = round(median_monthly, 0)
+	net_rec = round(max(0.0, median_monthly - rec_monthly), 0)
+	return {
+		"ok": True,
+		"months_analyzed": len(totals),
+		"monthly_series": monthly_series,
+		"avg_monthly": avg_monthly,
+		"median_monthly": median_monthly,
+		"weighted_recent": weighted_recent,
+		"recurring_monthly_exp": rec_monthly,
+		"raw_recommended": raw_rec,
+		"recommended": net_rec,
+	}
+
+
+@frappe.whitelist()
+def get_cashflow_forecast(days=60, monthly_expense=0):
 	"""Project daily liquid balance across 30/60/90 days using the shared cash flow event builder."""
 	company, _can_write = _resolve_portal_company()
 	horizon = max(7, min(120, cint(days or 60)))
+	m_exp = abs(flt(monthly_expense or 0))
 	start_dt = getdate(today())
 	end_dt = add_days(start_dt, horizon)
 
-	built = build_liquid_cashflow_events(company, end_dt)
+	built = build_liquid_cashflow_events(company, end_dt, monthly_expense=m_exp)
 	starting_balance = built["opening_balance"]
 	events = [
 		{
@@ -497,6 +589,7 @@ def get_cashflow_forecast(days=60):
 		"min_balance_date": min_bal_date,
 		"total_inflows": total_in,
 		"total_outflows": total_out,
+		"monthly_expense": round(m_exp, 2),
 		"series": series,
 		"events": events,
 	}

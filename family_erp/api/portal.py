@@ -4127,6 +4127,7 @@ from family_erp.api.planning import (  # noqa: F401
 	set_je_clearance_date,
 	get_credit_card_cycles,
 	get_cashflow_forecast,
+	predict_monthly_expense,
 	get_merchant_insights,
 )
 

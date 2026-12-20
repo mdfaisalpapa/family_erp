@@ -202,6 +202,30 @@
 
   // ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
   let _cfDays = 60;
+  window.autoPredictMonthlyExpense = async function (targetInputId, hintElId, reloadFnName) {
+    const inp = document.getElementById(targetInputId);
+    const hint = document.getElementById(hintElId);
+    if (hint) hint.textContent = 'Analyzing past completed months...';
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!m.ok || !m.months_analyzed) {
+        if (hint) hint.textContent = 'Not enough completed expense months yet to predict.';
+        return;
+      }
+      if (inp) inp.value = String(Math.round(m.recommended || 0));
+      if (hint) {
+        const seriesTxt = (m.monthly_series || []).map((x) => `${x.month}: ${inr(x.total)}`).join(' · ');
+        hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> (non-recurring) · Median ${esc(inr(m.median_monthly))} &minus; Recurring ${esc(inr(m.recurring_monthly_exp))} · Avg ${esc(inr(m.avg_monthly))} · Weighted ${esc(inr(m.weighted_recent))} <span title="${esc(seriesTxt)}">(${m.months_analyzed} mo)</span>`;
+      }
+      toast(`Predicted monthly expense: ${inr(m.recommended)}`, 'success');
+      if (reloadFnName && typeof window[reloadFnName] === 'function') window[reloadFnName]();
+    } catch (_) {
+      if (hint) hint.textContent = 'Failed to predict monthly expense.';
+    }
+  };
+
   window.loadCashflowForecast = async function (days, btn) {
     if (days) _cfDays = days;
     if (btn) {
@@ -210,10 +234,11 @@
     const strip = document.getElementById('cf-summary-strip');
     const chartWrap = document.getElementById('cf-chart-wrap');
     const evWrap = document.getElementById('cf-events-wrap');
+    const mExp = Number((document.getElementById('cf-monthly-expense') || {}).value || 0);
     if (!evWrap) return;
     evWrap.innerHTML = 'Loading forecast...';
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}`, { credentials: 'same-origin' });
+      const r = await fetch(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}&monthly_expense=${encodeURIComponent(mExp)}`, { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { evWrap.innerHTML = 'Could not load forecast.'; return; }
