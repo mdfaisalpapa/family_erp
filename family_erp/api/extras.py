@@ -380,3 +380,162 @@ def clear_noise_unmatched_logs():
 			deleted += 1
 	frappe.db.commit()
 	return {"ok": True, "deleted": deleted}
+
+
+# ---------- 6. Property Yield & Per-Property Annual Expense Summary (24a) ----------
+@frappe.whitelist()
+def get_property_yield_summary(fy=None):
+	"""Compute per-property and owner-wise annual Rent, TNEB, Tax/Maintenance, Net Income & Yield %."""
+	from family_erp.api.strategic import _parse_fy
+
+	portal_company, _can_write = _resolve_portal_company()
+	can_multi = has_cross_company_property_access()
+	fy_label, start_dt, end_dt = _parse_fy(fy)
+
+	prop_filters = {}
+	if not can_multi and portal_company:
+		prop_filters["owner_company"] = portal_company
+	properties = frappe.get_list(
+		"Property",
+		filters=prop_filters,
+		fields=["name", "property_name", "owner_company", "property_type", "cost_center"],
+		order_by="owner_company asc, property_name asc",
+		limit_page_length=200,
+	)
+
+	# Gather Rent from Tenant Monthly Bills (FY)
+	bill_filters = {"docstatus": 1, "posting_date": ["between", [start_dt, end_dt]]}
+	if not can_multi and portal_company:
+		bill_filters["owner_company"] = portal_company
+	bills = frappe.get_list(
+		"Tenant Monthly Bill",
+		filters=bill_filters,
+		fields=["property", "rent_amount"],
+		limit_page_length=5000,
+	)
+	rent_by_prop = {}
+	for b in bills:
+		rent_by_prop[b.property] = rent_by_prop.get(b.property, 0.0) + flt(b.rent_amount)
+
+	# Fallback annual rent from active Income recurring rules matching property name
+	rec_inc = frappe.get_all(
+		"Family Recurring Rule",
+		filters={"is_active": 1, "tx_type": "Income"},
+		fields=["company", "rule_name", "amount", "frequency"],
+		ignore_permissions=True,
+	)
+
+	# Gather TNEB totals in FY per property
+	tneb_filters = {"due_date": ["between", [start_dt, end_dt]]}
+	if not can_multi and portal_company:
+		tneb_filters["owner_company"] = portal_company
+	tneb_rows = frappe.get_list(
+		"TNEB Meter Reading",
+		filters=tneb_filters,
+		fields=["property", "amount_to_be_paid", "units_consumed"],
+		limit_page_length=5000,
+	)
+	tneb_by_prop = {}
+	for tr in tneb_rows:
+		if not tr.property:
+			continue
+		t = tneb_by_prop.setdefault(tr.property, {"amt": 0.0, "units": 0.0})
+		t["amt"] += flt(tr.amount_to_be_paid)
+		t["units"] += flt(tr.units_consumed)
+
+	# Gather Real Estate manual holdings (to compute Yield %)
+	est_val_by_prop = {}
+	checked_companies = {p.owner_company for p in properties if p.owner_company} | ({portal_company} if portal_company else set())
+	for comp in checked_companies:
+		try:
+			items = json.loads(frappe.db.get_default(f"family_holdings::{comp}") or "[]")
+		except Exception:
+			items = []
+		for h in items:
+			if (h.get("asset_class") or "").lower() == "real estate" and flt(h.get("current_value")) > 0:
+				hname = str(h.get("name") or "").lower()
+				for p in properties:
+					pn = str(p.property_name or p.name or "").lower()
+					if pn and pn in hname:
+						est_val_by_prop[p.name] = est_val_by_prop.get(p.name, 0.0) + flt(h.get("current_value"))
+
+	# Gather FY GL Expenses tagged with Property Cost Center (Property Tax, Water Tax, Maintenance)
+	cc_list = [p.cost_center for p in properties if p.cost_center]
+	exp_by_cc = {}
+	if cc_list:
+		gl_exp = frappe.db.sql(
+			"""SELECT gle.cost_center, ROUND(COALESCE(SUM(gle.debit - gle.credit), 0), 2) AS amt
+			   FROM `tabGL Entry` gle
+			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			   WHERE gle.is_cancelled = 0 AND acc.root_type = 'Expense'
+			     AND gle.posting_date BETWEEN %s AND %s
+			     AND gle.cost_center IN %s
+			   GROUP BY gle.cost_center""",
+			(start_dt, end_dt, tuple(cc_list)),
+			as_dict=True,
+		)
+		for g in gl_exp:
+			exp_by_cc[g.cost_center] = flt(g.amt)
+
+	prop_rows = []
+	owner_map = {}
+	for p in properties:
+		pn_low = str(p.property_name or p.name).lower()
+		ann_rent = flt(rent_by_prop.get(p.name, 0.0))
+		rent_source = "Bills" if ann_rent > 0 else "Recurring"
+		if ann_rent <= 0:
+			for rr in rec_inc:
+				if rr.company != p.owner_company:
+					continue
+				rn_low = str(rr.rule_name or "").lower()
+				if "rent" in rn_low and pn_low and (pn_low in rn_low or any(len(tok) >= 5 and tok not in ("house", "phase", "floor", "ground", "first", "second") and tok in rn_low for tok in pn_low.split())):
+					mult = 12.0 if (rr.frequency or "Monthly").lower() == "monthly" else 1.0
+					ann_rent += flt(rr.amount) * mult
+		tneb_info = tneb_by_prop.get(p.name, {"amt": 0.0, "units": 0.0})
+		tax_maint = flt(exp_by_cc.get(p.cost_center, 0.0)) if p.cost_center else 0.0
+		net_inc = round(ann_rent - tax_maint, 2)
+		est_val = round(est_val_by_prop.get(p.name, 0.0), 2)
+		yield_pct = round((net_inc / est_val) * 100.0, 2) if est_val > 0 else None
+
+		row = {
+			"property": p.property_name or p.name,
+			"owner_company": p.owner_company,
+			"property_type": p.property_type or "",
+			"annual_rent": round(ann_rent, 2),
+			"rent_source": rent_source if ann_rent > 0 else "-",
+			"tax_and_maint": round(tax_maint, 2),
+			"tneb_amount": round(tneb_info["amt"], 2),
+			"tneb_units": round(tneb_info["units"], 1),
+			"net_income": net_inc,
+			"est_value": est_val,
+			"yield_pct": yield_pct,
+		}
+		prop_rows.append(row)
+
+		ow = owner_map.setdefault(p.owner_company or "Unassigned", {
+			"owner_company": p.owner_company or "Unassigned",
+			"property_count": 0,
+			"annual_rent": 0.0,
+			"tax_and_maint": 0.0,
+			"tneb_amount": 0.0,
+			"net_income": 0.0,
+		})
+		ow["property_count"] += 1
+		ow["annual_rent"] = round(ow["annual_rent"] + row["annual_rent"], 2)
+		ow["tax_and_maint"] = round(ow["tax_and_maint"] + row["tax_and_maint"], 2)
+		ow["tneb_amount"] = round(ow["tneb_amount"] + row["tneb_amount"], 2)
+		ow["net_income"] = round(ow["net_income"] + row["net_income"], 2)
+
+	prop_rows.sort(key=lambda x: (-x["annual_rent"], -x["tneb_amount"], x["property"]))
+	return {
+		"ok": True,
+		"fy": fy_label,
+		"properties": prop_rows,
+		"owners": sorted(owner_map.values(), key=lambda x: -x["annual_rent"]),
+		"totals": {
+			"annual_rent": round(sum(r["annual_rent"] for r in prop_rows), 2),
+			"tax_and_maint": round(sum(r["tax_and_maint"] for r in prop_rows), 2),
+			"tneb_amount": round(sum(r["tneb_amount"] for r in prop_rows), 2),
+			"net_income": round(sum(r["net_income"] for r in prop_rows), 2),
+		},
+	}

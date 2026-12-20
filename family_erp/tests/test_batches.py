@@ -49,6 +49,19 @@ class TestBatchesPureLogic(unittest.TestCase):
 		self.assertEqual(out["date"], "2026-12-19")
 		self.assertEqual(out["description"], "DMart Supermart")
 
+	def test_recurring_rule_serializer(self):
+		from family_erp.api.recurring_api import _serialize_recurring_rule
+		row = {
+			"name": "RR-1", "company": "Faisal Household", "rule_name": "Rent",
+			"is_active": 1, "tx_type": "Income", "amount": "24500", "tags": "rent, monthly",
+			"frequency": "Monthly", "repeat_interval": 0, "repetitions_done": 2,
+		}
+		out = _serialize_recurring_rule(row)
+		self.assertEqual(out["amount"], 24500.0)
+		self.assertEqual(out["repeat_interval"], 1)
+		self.assertEqual(out["tags"], ["rent", "monthly"])
+		self.assertEqual(out["is_active"], 1)
+
 
 if __name__ == "__main__":
 	unittest.main()

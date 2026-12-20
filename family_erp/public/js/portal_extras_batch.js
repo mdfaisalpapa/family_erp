@@ -299,4 +299,51 @@
       toast('Network error updating rule mode', 'error');
     }
   };
+
+  // ---------- 7. Property Yield & Per-Property Annual Expense Summary (24a) ----------
+  window.loadPropertyYieldSummary = async function (fy) {
+    const wrap = document.getElementById('property-yield-body');
+    const badge = document.getElementById('property-yield-fy-badge');
+    if (!wrap) return;
+    wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.8rem;">Computing property yield &amp; annual expenses...</div>';
+    try {
+      const qs = fy ? `?fy=${encodeURIComponent(fy)}` : '';
+      const r = await fetch(`/api/method/family_erp.api.portal.get_property_yield_summary${qs}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!m.ok) { wrap.innerHTML = 'Could not load property yield.'; return; }
+      if (badge) badge.textContent = m.fy || '';
+      const t = m.totals || {};
+      const rows = (m.properties || []).filter((p) => p.annual_rent > 0 || p.tax_and_maint > 0 || p.tneb_amount > 0);
+      const ownersHtml = (m.owners || []).length > 1
+        ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.6rem;">${m.owners.map((o) => `<span class="acct-group-badge">${esc(o.owner_company)} (${o.property_count}): Rent <strong>${esc(inr(o.annual_rent))}</strong> · EB ${esc(inr(o.tneb_amount))}</span>`).join('')}</div>`
+        : '';
+      wrap.innerHTML = `
+        <div class="aging-strip" style="margin-bottom:0.6rem;">
+          <div class="aging-tile"><span>Annual Rent (${esc(m.fy)})</span><strong style="color:var(--success-text);">${esc(inr(t.annual_rent))}</strong></div>
+          <div class="aging-tile"><span>Tax &amp; Maint (GL)</span><strong style="color:var(--danger-text);">${esc(inr(t.tax_and_maint))}</strong></div>
+          <div class="aging-tile"><span>TNEB Total (All Meters)</span><strong>${esc(inr(t.tneb_amount))}</strong></div>
+          <div class="aging-tile"><span>Net Rental Income</span><strong>${esc(inr(t.net_income))}</strong></div>
+        </div>
+        ${ownersHtml}
+        <div class="stmt-rows-table-wrap"><table class="statement-table">
+          <thead><tr><th>Property</th><th>Owner</th><th class="num">Annual Rent</th><th class="num">Tax / Maint</th><th class="num">TNEB (FY)</th><th class="num">Net Inc</th><th class="num">Yield</th></tr></thead>
+          <tbody>${rows.map((p) => `<tr>
+            <td><strong>${esc(p.property)}</strong></td>
+            <td style="font-size:0.74rem;color:var(--text-muted);">${esc(p.owner_company)}</td>
+            <td class="num" style="color:var(--success-text);">${esc(inr(p.annual_rent))}${p.rent_source === 'Recurring' ? ' <small style="color:var(--text-muted);">(est)</small>' : ''}</td>
+            <td class="num">${esc(inr(p.tax_and_maint))}</td>
+            <td class="num">${esc(inr(p.tneb_amount))}<div style="font-size:0.68rem;color:var(--text-muted);">${p.tneb_units}u</div></td>
+            <td class="num" style="font-weight:700;">${esc(inr(p.net_income))}</td>
+            <td class="num">${p.yield_pct !== null ? `<strong>${p.yield_pct}%</strong>` : '<span style="color:var(--text-muted);font-size:0.72rem;">Add in Holdings</span>'}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+        <div class="stmt-rows-mobile-cards">${rows.map((p) => `<div class="acct-row" style="justify-content:space-between;gap:0.4rem;">
+          <div><strong>${esc(p.property)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(p.owner_company)} · EB ${esc(inr(p.tneb_amount))}</div></div>
+          <div style="text-align:right;"><strong style="color:var(--success-text);">${esc(inr(p.annual_rent))}</strong><div style="font-size:0.7rem;">Net ${esc(inr(p.net_income))}</div></div>
+        </div>`).join('')}</div>`;
+    } catch (_) {
+      wrap.innerHTML = 'Error loading property yield.';
+    }
+  };
 })();

@@ -915,6 +915,18 @@
 
     <!-- Tab: Properties -->
     <div id="tab-properties" class="tab-content">
+      <div class="panel-card" id="property-yield-card" style="margin-bottom: 1rem;">
+        <details ontoggle="if(this.open && !this.dataset.loaded){this.dataset.loaded='1';if(window.loadPropertyYieldSummary) loadPropertyYieldSummary();}">
+          <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;list-style:none;">
+            <span style="display:inline-flex;align-items:center;gap:0.45rem;">
+              <strong style="font-size:0.95rem;">Property Yield &amp; Annual Expenses (24a)</strong>
+              <span class="pie-period-badge" id="property-yield-fy-badge">FY</span>
+            </span>
+            <span style="font-size:0.75rem;color:var(--text-muted);">Click to expand &#9662;</span>
+          </summary>
+          <div id="property-yield-body" style="margin-top:0.75rem;font-size:0.8rem;color:var(--text-muted);">Expand to compute owner-wise rent, Tax/Maintenance, TNEB &amp; yield...</div>
+        </details>
+      </div>
       <div class="panel-card" id="lease-billing-card" style="margin-bottom: 1rem;">
         <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
@@ -9861,6 +9873,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_tier1.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=3"></script>
 </body>
 </html>
