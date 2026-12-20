@@ -3716,7 +3716,7 @@
         let stmtClosingBal = null;
         let stmtClosingDate = '';
         const hasRealStmtBalances = (log.staged_rows || []).some(r => r.balance_after !== null && r.balance_after !== undefined && !isNaN(Number(r.balance_after)) && Math.abs(Number(r.balance_after)) >= 0.01);
-        const isReverseChron = (log.staged_rows || []).length > 1 && String(log.staged_rows[0].tx_date || '') > String(log.staged_rows[log.staged_rows.length - 1].tx_date || '');
+        const isReverseChron = (log.from_address === 'tampermonkey@amazon.in') || ((log.staged_rows || []).length > 1 && String(log.staged_rows[0].tx_date || '') > String(log.staged_rows[log.staged_rows.length - 1].tx_date || ''));
         if (hasAnyBal && (log.staged_rows || []).length) {
           const ordered = log.staged_rows.map((r, rIdx) => ({ r, rIdx })).sort((a, b) => {
             const da = String(a.r.tx_date || '');

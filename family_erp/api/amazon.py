@@ -10,18 +10,29 @@ from frappe.utils import flt
 from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
 
 
-def _pick_amazon_account(company, stream_label, holder=None):
-	"""Pick the live Amazon Pay / Amazon Voucher leaf account, skipping reconciliation/initial balance accounts."""
+def _list_valid_amazon_accounts(company, stream_label):
+	"""Return live Amazon leaf accounts for `stream_label`, skipping reconciliation/initial balance accounts."""
 	accts = frappe.get_all(
 		"Account",
 		filters={"company": company, "is_group": 0, "account_name": ["like", f"%{stream_label}%"]},
 		fields=["name", "account_name"],
 	)
-	valid = [
-		a
-		for a in accts
-		if not any(bad in (a.account_name or "").lower() for bad in ("reconciliation", "initial balance"))
-	]
+	return sorted(
+		[
+			a
+			for a in accts
+			if not any(bad in (a.account_name or "").lower() for bad in ("reconciliation", "initial balance"))
+		],
+		key=lambda a: (a.account_name or "", a.name),
+	)
+
+
+def _pick_amazon_account(company, stream_label, holder=None, strict=False):
+	"""Pick the live Amazon Pay / Amazon Voucher leaf account, skipping reconciliation/initial balance accounts.
+
+	When `strict=True` and `holder` is non-empty, return None instead of falling back to another member's account.
+	"""
+	valid = _list_valid_amazon_accounts(company, stream_label)
 	if not valid:
 		return None
 	h = str(holder or "").strip().lower()
@@ -33,6 +44,8 @@ def _pick_amazon_account(company, stream_label, holder=None):
 		for a in valid:
 			if h in (a.account_name or "").strip().lower():
 				return a.name
+		if strict:
+			return None
 	return sorted(valid, key=lambda a: (len(a.account_name or ""), a.name))[0].name
 
 
@@ -40,9 +53,16 @@ def _pick_amazon_account(company, stream_label, holder=None):
 def get_amazon_last_tx_date(account_holder=None):
 	"""Return the latest posting_date for the matching Amazon Pay account in the locked company."""
 	company, _can_write = _resolve_portal_company()
-	acct = _pick_amazon_account(company, "Amazon Pay", account_holder)
+	holder = str(account_holder or "").strip()
+	available = [a.name for a in _list_valid_amazon_accounts(company, "Amazon Pay")]
+	acct = _pick_amazon_account(company, "Amazon Pay", holder, strict=bool(holder))
 	if not acct:
-		return {"last_date": None, "account": None}
+		return {
+			"last_date": None,
+			"account": None,
+			"matched": False,
+			"available_accounts": available,
+		}
 
 	last_date = frappe.db.get_value(
 		"GL Entry",
@@ -50,7 +70,12 @@ def get_amazon_last_tx_date(account_holder=None):
 		"posting_date",
 		order_by="posting_date desc",
 	)
-	return {"last_date": str(last_date) if last_date else None, "account": acct}
+	return {
+		"last_date": str(last_date) if last_date else None,
+		"account": acct,
+		"matched": True,
+		"available_accounts": available,
+	}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -87,10 +112,16 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 			frappe.throw(_("Target account belongs to another company."), frappe.PermissionError)
 
 	holder = str(account_holder or "").strip()
-	pay_account = target_account or _pick_amazon_account(company, "Amazon Pay", holder)
+	pay_account = target_account or _pick_amazon_account(company, "Amazon Pay", holder, strict=bool(holder))
+	if not pay_account:
+		avail = ", ".join(a.name for a in _list_valid_amazon_accounts(company, "Amazon Pay"))
+		frappe.throw(
+			_("No Amazon Pay account matched holder '{0}'. Available: {1}").format(holder or "(blank)", avail or "none"),
+			frappe.ValidationError,
+		)
 	voucher_account = (
-		_pick_amazon_account(company, "Amazon Voucher", holder)
-		or _pick_amazon_account(company, "Gift", holder)
+		_pick_amazon_account(company, "Amazon Voucher", holder, strict=bool(holder))
+		or _pick_amazon_account(company, "Gift", holder, strict=bool(holder))
 		or pay_account
 	)
 

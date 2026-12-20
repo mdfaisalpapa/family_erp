@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon Pay to Family ERP Sync
 // @namespace    http://family.local/
-// @version      1.2.2
+// @version      1.2.3
 // @description  Scrape Amazon Pay transactions and stage them in family.local (family_erp)
 // @author       Family ERP
 // @match        https://www.amazon.in/pay/history*
@@ -440,20 +440,68 @@
     return rows;
   }
 
-  function detectAccountHolder() {
-    let customerId = "";
+  function getAmazonCustomerId() {
     const wrapper = document.querySelector("payui-transaction-history-wrapper");
     if (wrapper && wrapper.getAttribute("input_context")) {
       try {
         const ctx = JSON.parse(wrapper.getAttribute("input_context"));
-        customerId = ctx.customerId || "";
+        return ctx.customerId || "";
       } catch (e) {}
     }
+    return "";
+  }
 
-    if (customerId) {
-      const saved = GM_getValue("amazon_holder_" + customerId, "");
-      if (saved) return saved;
-    }
+  function saveAccountHolderMapping(customerId, holderName) {
+    const clean = String(holderName || "").trim();
+    if (!customerId || !clean) return;
+    GM_setValue("amazon_holder_" + customerId, clean);
+    try {
+      localStorage.setItem("family_erp_amazon_holder_" + customerId, clean);
+    } catch (e) {}
+  }
+
+  function loadAccountHolderMapping(customerId) {
+    if (!customerId) return "";
+    const gmVal = GM_getValue("amazon_holder_" + customerId, "");
+    if (gmVal) return gmVal;
+    try {
+      const lsVal = localStorage.getItem("family_erp_amazon_holder_" + customerId) || "";
+      if (lsVal) {
+        GM_setValue("amazon_holder_" + customerId, lsVal);
+        return lsVal;
+      }
+    } catch (e) {}
+    return "";
+  }
+
+  function holderLabelFromAccountName(acctName) {
+    const m = String(acctName || "").match(/Amazon\s+(?:Pay|Voucher)\s*-\s*(.+?)\s*-\s*[A-Za-z0-9]+$/i);
+    return m ? m[1].trim() : String(acctName || "").trim();
+  }
+
+  function promptForAccountHolder(customerId, currentHolder, availableAccounts) {
+    const choices = (availableAccounts || []).map(holderLabelFromAccountName).filter(Boolean);
+    const listText = choices.length
+      ? choices.map((c, i) => `  ${i + 1}. ${c}`).join("\n")
+      : "  (e.g. Faisal, Saba, A. Raasheeda Fathima, Saba Ammi)";
+    const msg =
+      `Could not match Amazon account "${currentHolder || customerId || "unknown"}" in Family ERP.\n\n` +
+      `Choose a holder (enter number or exact name):\n${listText}`;
+    const raw = prompt(msg, choices[0] || currentHolder || "");
+    if (!raw || !raw.trim()) return "";
+    const trimmed = raw.trim();
+    const num = parseInt(trimmed, 10);
+    const chosen = (!isNaN(num) && String(num) === trimmed && num >= 1 && num <= choices.length)
+      ? choices[num - 1]
+      : trimmed;
+    if (customerId) saveAccountHolderMapping(customerId, chosen);
+    return chosen;
+  }
+
+  function detectAccountHolder() {
+    const customerId = getAmazonCustomerId();
+    const saved = loadAccountHolderMapping(customerId);
+    if (saved) return saved;
 
     const navEl = document.querySelector("#nav-link-accountList-nav-line-1");
     const navText = (navEl ? navEl.innerText : "").replace(/^Hello,?\s*/i, "").trim();
@@ -469,7 +517,7 @@
         hint || ""
       );
       if (entered && entered.trim()) {
-        GM_setValue("amazon_holder_" + customerId, entered.trim());
+        saveAccountHolderMapping(customerId, entered.trim());
         return entered.trim();
       }
     }
@@ -483,7 +531,8 @@
       return;
     }
 
-    const account_holder = detectAccountHolder();
+    const customerId = getAmazonCustomerId();
+    let account_holder = detectAccountHolder();
     btn.disabled = true;
     btn.textContent = `Checking last date${account_holder ? ` (${account_holder})` : ""}...`;
 
@@ -656,28 +705,54 @@
       window.location.href = "https://www.amazon.in/your-orders/orders";
     };
 
-    GM_xmlhttpRequest({
-      method: "GET",
-      anonymous: true,
-      url: `${baseUrl}/api/method/family_erp.api.portal.get_amazon_last_tx_date?account_holder=${encodeURIComponent(account_holder || "")}`,
-      headers: { Authorization: `token ${apiToken}` },
-      onload: function (res) {
-        let lastDate = "";
-        try {
-          const data = JSON.parse(res.responseText);
-          lastDate = (data.message && data.message.last_date) || "";
-        } catch (e) {}
-        scrollUntilDate(lastDate, (allTxs) => {
-          const filtered = lastDate
-            ? allTxs.filter((t) => t.tx_date >= lastDate)
-            : allTxs;
-          finishPaySync(filtered, lastDate);
-        });
-      },
-      onerror: function () {
-        finishPaySync(transactions, "");
-      },
-    });
+    const checkLastDateAndSync = (currentHolder, retried) => {
+      account_holder = currentHolder;
+      btn.textContent = `Checking last date${currentHolder ? ` (${currentHolder})` : ""}...`;
+      GM_xmlhttpRequest({
+        method: "GET",
+        anonymous: true,
+        url: `${baseUrl}/api/method/family_erp.api.portal.get_amazon_last_tx_date?account_holder=${encodeURIComponent(currentHolder || "")}`,
+        headers: { Authorization: `token ${apiToken}` },
+        onload: function (res) {
+          let lastDate = "";
+          let matched = true;
+          let availableAccounts = [];
+          try {
+            const data = JSON.parse(res.responseText);
+            const msg = data.message || {};
+            lastDate = msg.last_date || "";
+            if (typeof msg.matched === "boolean") matched = msg.matched;
+            if (Array.isArray(msg.available_accounts)) availableAccounts = msg.available_accounts;
+          } catch (e) {}
+          if (!matched) {
+            if (retried >= 2) {
+              btn.disabled = false;
+              btn.textContent = "Account not matched";
+              return;
+            }
+            const chosen = promptForAccountHolder(customerId, currentHolder, availableAccounts);
+            if (!chosen) {
+              btn.disabled = false;
+              btn.textContent = "Sync cancelled";
+              return;
+            }
+            checkLastDateAndSync(chosen, retried + 1);
+            return;
+          }
+          scrollUntilDate(lastDate, (allTxs) => {
+            const filtered = lastDate
+              ? allTxs.filter((t) => t.tx_date >= lastDate)
+              : allTxs;
+            finishPaySync(filtered, lastDate);
+          });
+        },
+        onerror: function () {
+          finishPaySync(transactions, "");
+        },
+      });
+    };
+
+    checkLastDateAndSync(account_holder, 0);
   }
 
   function injectButton() {
