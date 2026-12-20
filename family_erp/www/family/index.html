@@ -2836,85 +2836,7 @@
       const q = (inp.value || '').trim().toLowerCase();
       const list = _getStmtRuleAccountList();
       const matches = q ? list.filter(it => it.value.toLowerCase().includes(q) || it.label.toLowerCase().includes(q)) : list;
-      const isCompact = (document.getElementById('tneb-compact') || {}).checked;
       let html = '';
-
-      if (isCompact) {
-        html += `<div style="overflow-x:auto;border:1px solid #cbd5e1;border-radius:6px;">
-          <table style="width:100%;border-collapse:collapse;font-size:0.74rem;line-height:1.25;">
-            <thead>
-              <tr style="background:#1e3a8a;color:#fff;">
-                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Property</th>
-                <th rowspan="2" style="padding:4px 6px;text-align:left;border:1px solid #334155;">Service No</th>`;
-        for (const pk of periods) {
-          html += `<th colspan="3" style="padding:3px 6px;text-align:center;border:1px solid #334155;">${fmtPeriod(pk)}</th>`;
-        }
-        html += `</tr><tr style="background:#e2e8f0;color:#0f172a;">`;
-        for (const pk of periods) {
-          html += `<th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Units</th>
-                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Amt</th>
-                   <th style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">Avg</th>`;
-        }
-        html += `</tr></thead><tbody>`;
-
-        for (const [propName, grp] of Object.entries(groups).sort((a, b) => a[0].localeCompare(b[0]))) {
-          const meterEntries = Object.entries(grp.meters).sort((a, b) => a[0].localeCompare(b[0]));
-          const propTotals = {};
-          for (const pk of periods) propTotals[pk] = { units: 0, amt: 0 };
-
-          meterEntries.forEach(([svc, mData], idx) => {
-            html += `<tr style="border-bottom:1px solid #e2e8f0;">`;
-            if (idx === 0) {
-              html += `<td rowspan="${meterEntries.length + 1}" style="padding:3px 6px;font-weight:600;vertical-align:middle;border:1px solid #cbd5e1;background:#f8fafc;">${propName}</td>`;
-            }
-            html += `<td style="padding:2px 6px;white-space:nowrap;border:1px solid #e2e8f0;">${svc}</td>`;
-            for (const pk of periods) {
-              const rec = mData.byPeriod[pk];
-              if (rec) {
-                const u = Number(rec.units_consumed || 0);
-                const a = Number(rec.amount_to_be_paid || 0);
-                const avg = u > 0 ? (a / u).toFixed(2) : '0.00';
-                propTotals[pk].units += u;
-                propTotals[pk].amt += a;
-                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${u}</td>
-                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${a.toLocaleString('en-IN')}</td>
-                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${avg}</td>`;
-              } else {
-                html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
-                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
-                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>`;
-              }
-            }
-            html += `</tr>`;
-          });
-
-          html += `<tr style="background:#bbf7d0;font-weight:700;">
-            <td style="padding:2px 6px;border:1px solid #cbd5e1;">Total</td>`;
-          for (const pk of periods) {
-            const t = propTotals[pk];
-            grossByPeriod[pk].units += t.units;
-            grossByPeriod[pk].amt += t.amt;
-            const avg = t.units > 0 ? (t.amt / t.units).toFixed(2) : '0.00';
-            html += `<td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.units.toLocaleString('en-IN')}</td>
-                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${t.amt.toLocaleString('en-IN')}</td>
-                     <td style="padding:2px 4px;text-align:right;border:1px solid #cbd5e1;">${avg}</td>`;
-          }
-          html += `</tr>`;
-        }
-
-        html += `<tr style="background:#e2e8f0;font-weight:700;">
-          <td colspan="2" style="padding:4px 6px;border:1px solid #94a3b8;">Gross Total</td>`;
-        for (const pk of periods) {
-          const g = grossByPeriod[pk];
-          const avg = g.units > 0 ? (g.amt / g.units).toFixed(2) : '0.00';
-          html += `<td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${g.units.toLocaleString('en-IN')}</td>
-                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">₹${g.amt.toLocaleString('en-IN')}</td>
-                   <td style="padding:4px;text-align:right;border:1px solid #94a3b8;">${avg}</td>`;
-        }
-        html += `</tr></tbody></table></div>`;
-        el.innerHTML = html;
-        return;
-      }
       if (!matches.length) {
         html = '<div style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
@@ -6295,7 +6217,7 @@ function _hasRuleForLog(log) {
       if (!matches.length) {
         menu.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
-        menu.innerHTML = matches.slice(0, 60).map((it, i) => '<div class="stmt-acct-combo-item' + (i === 0 && q ? ' is-active' : '') + ' data-val="' + escHtml(it.value) + '" onmousedown="pickModalAcctSearch(event, &#39;' + fieldId + '&#39;, &#39;' + escHtml(it.value).replace(/&quot;/g, '&amp;quot;') + '&#39;)">' + escHtml(it.label) + '</div>').join('');
+        menu.innerHTML = matches.slice(0, 60).map((it, i) => '<div class="stmt-acct-combo-item' + (i === 0 && q ? ' is-active' : '') + '" data-val="' + escHtml(it.value) + '" onmousedown="pickModalAcctSearch(event, &#39;' + fieldId + '&#39;, &#39;' + escHtml(it.value).replace(/&quot;/g, '&amp;quot;') + '&#39;)">' + escHtml(it.label) + '</div>').join('');
       }
       menu.style.display = 'block';
     }
