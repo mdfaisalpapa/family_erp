@@ -1688,37 +1688,68 @@ def _create_ledger_entry_for_row(log_doc, row):
 
     counter_acc = row.suggested_account
     tags = []
-    payload = {
-        "transaction_type": tx_type,
-        "description": desc,
-        "amount": amt,
-        "source_account": (counter_acc or "") if (tx_type == "Income" or is_inflow_transfer) else target_account,
-        "destination_account": target_account if (tx_type == "Income" or is_inflow_transfer) else (counter_acc or ""),
-        "notes": desc,
-        "tags": tags,
-    }
-    rule_res = evaluate_rules(payload, company=company)
-    if rule_res.get("skipped"):
-        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
-        return "Skipped", f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
-    mut = rule_res.get("payload") or payload
-    tx_type = mut.get("transaction_type") or tx_type
-    amt = flt(mut.get("amount") or amt)
-    desc = (mut.get("description") or desc).strip()
-    tags = mut.get("tags") or []
-    if tx_type == "Income":
-        if mut.get("source_account"):
-            counter_acc = mut["source_account"]
-    elif tx_type == "Transfer":
-        src = mut.get("source_account") or ""
-        dst = mut.get("destination_account") or ""
-        counter_acc = (src if dst == target_account else dst) or counter_acc
-    else:
-        if mut.get("destination_account"):
-            counter_acc = mut["destination_account"]
+    row_notes_str = str(getattr(row, "notes", None) or "")
+    is_linked_refund = (
+        (orig_tx_type == "Income" or tx_type == "Income")
+        and bool(ref_no)
+        and (
+            "Refund for " in row_notes_str
+            or "Partial refund for " in row_notes_str
+        )
+    )
+    if not is_linked_refund and (orig_tx_type == "Income" or tx_type == "Income") and ref_no:
+        xref_import = _resolve_cross_log_refund(
+            ref_no,
+            target_account,
+            company,
+            amt,
+            exclude_log=log_doc.name,
+            mark_pending_contra=False,
+        )
+        if xref_import and xref_import.get("suggested_account"):
+            is_linked_refund = True
+            if not counter_acc:
+                counter_acc = xref_import["suggested_account"]
+            if xref_import.get("family_company"):
+                tx_type = "Family"
+                if not getattr(row, "family_company", None):
+                    row.family_company = xref_import["family_company"]
+                if not getattr(row, "family_tx_type", None):
+                    row.family_tx_type = xref_import.get("family_tx_type") or "Refund on Behalf"
+
+    mut = {}
+    if not is_linked_refund:
+        payload = {
+            "transaction_type": tx_type,
+            "description": desc,
+            "amount": amt,
+            "source_account": (counter_acc or "") if (tx_type == "Income" or is_inflow_transfer) else target_account,
+            "destination_account": target_account if (tx_type == "Income" or is_inflow_transfer) else (counter_acc or ""),
+            "notes": desc,
+            "tags": tags,
+        }
+        rule_res = evaluate_rules(payload, company=company)
+        if rule_res.get("skipped"):
+            matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+            return "Skipped", f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+        mut = rule_res.get("payload") or payload
+        tx_type = mut.get("transaction_type") or tx_type
+        amt = flt(mut.get("amount") or amt)
+        desc = (mut.get("description") or desc).strip()
+        tags = mut.get("tags") or []
+        if tx_type == "Income":
+            if mut.get("source_account"):
+                counter_acc = mut["source_account"]
+        elif tx_type == "Transfer":
+            src = mut.get("source_account") or ""
+            dst = mut.get("destination_account") or ""
+            counter_acc = (src if dst == target_account else dst) or counter_acc
+        else:
+            if mut.get("destination_account"):
+                counter_acc = mut["destination_account"]
 
     fam_map = _resolve_family_mapping_for_account(company, counter_acc)
-    fam_company = (getattr(row, "family_company", None) or "").strip()
+    fam_company = (getattr(row, "family_company", None) or "").strip() if (tx_type == "Family" or fam_map) else ""
     fam_tx_type = (getattr(row, "family_tx_type", None) or "").strip()
     if fam_map:
         if not fam_company:
