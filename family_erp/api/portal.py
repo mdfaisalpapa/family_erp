@@ -4175,6 +4175,15 @@ from family_erp.api.tier3 import (  # noqa: F401
 	send_monthly_snapshot_now,
 )
 
+from family_erp.api.extras import (  # noqa: F401
+	get_financial_ratios,
+	import_holdings_csv,
+	get_email_digest_status,
+	get_gyftr_config,
+	save_gyftr_config,
+	preview_gyftr_email_parse,
+)
+
 from family_erp.api.insights import (  # noqa: F401
 	get_upcoming_due,
 	get_net_worth_and_savings_trend,

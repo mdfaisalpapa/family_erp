@@ -468,8 +468,8 @@
         if (defBank) window.setModalAccountValue('tx-from-account', defBank, true);
         window.setModalAccountValue('tx-to-account', acct, true);
       }
-      const amtEl = document.getElementById('tx-amount');
-      if (amtEl && owed > 0) amtEl.value = String(Math.round(owed * 100) / 100);
+      const amtEl = document.getElementById('tx-amount-expr') || document.getElementById('tx-amount');
+      if (amtEl && owed > 0) { amtEl.value = String(Math.round(owed * 100) / 100); if (typeof updateAmountPreview === 'function') updateAmountPreview(); }
       const descEl = document.getElementById('tx-description');
       if (descEl) descEl.value = `Credit card bill payment - ${acct.split(' - ')[0]}`;
     }, 180);

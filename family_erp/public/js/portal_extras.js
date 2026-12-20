@@ -2131,8 +2131,8 @@
   window.applyLastPayeeTx = function () {
     const d = _lastPayeeData;
     if (!d) return;
-    const amtEl = document.getElementById('tx-amount');
-    if (amtEl && !amtEl.value) amtEl.value = String(d.amount || '');
+    const amtEl = document.getElementById('tx-amount-expr') || document.getElementById('tx-amount');
+    if (amtEl && !amtEl.value) { amtEl.value = String(d.amount || ''); if (typeof updateAmountPreview === 'function') updateAmountPreview(); }
     if (typeof window.setModalAccountValue === 'function') {
       if (d.from_account) window.setModalAccountValue('tx-from-account', d.from_account, true);
       if (d.to_account) window.setModalAccountValue('tx-to-account', d.to_account, true);

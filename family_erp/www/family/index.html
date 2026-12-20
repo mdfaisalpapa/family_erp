@@ -346,6 +346,7 @@
             </div>
             {% if can_write %}
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.openHoldingsCsvModal) openHoldingsCsvModal()">Import CSV</button>
               <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.refreshMfNavsUI) refreshMfNavsUI()">Refresh MF NAVs</button>
               <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openHoldingModal()">+ Add Holding</button>
             </div>
@@ -883,6 +884,7 @@
           </div>
         </div>
         <div id="fam-cons-strip" class="aging-strip"></div>
+        <div id="financial-ratios-strip" class="aging-strip" style="display:none;"></div>
         <div id="fam-cons-table-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open All Family to load consolidated snapshot...</div>
       </div>
       <div class="panel-card">
@@ -1296,7 +1298,8 @@
           <div class="panel-card">
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <h3 class="panel-title">Statement Email Rules</h3>
-              <div style="display:flex;gap:0.4rem;align-items:center;">
+              <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="if(window.openGyftrConfigModal) openGyftrConfigModal()">GyFTR Setup</button>
                 <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
                 {% if can_write %}
                 <button type="button" id="stmt-rule-toggle-btn" class="btn btn-primary" style="padding:0.3rem 0.7rem;font-size:0.78rem;" onclick="toggleStatementRuleForm()">+ New Email Rule</button>
@@ -1821,6 +1824,12 @@
             <button type="button" class="chip-btn" onclick="addQuickAmount(1000)">+1000</button>
             <button type="button" class="chip-btn" onclick="addQuickAmount(2000)">+2000</button>
             <button type="button" class="chip-btn" onclick="addQuickAmount(5000)">+5000</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;margin-top:0.35rem;font-size:0.74rem;color:var(--text-muted);">
+            <span>FX:</span>
+            <input type="number" id="tx-fx-amt" step="0.01" min="0" placeholder="Amt" class="form-control" style="width:82px;padding:0.16rem 0.35rem;font-size:0.74rem;height:auto;">
+            <select id="tx-fx-cur" class="company-select" style="padding:0.16rem 0.35rem;font-size:0.74rem;height:auto;"><option value="USD">USD</option><option value="AED">AED</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="SGD">SGD</option></select>
+            <button type="button" class="btn btn-outline" style="padding:0.16rem 0.48rem;font-size:0.72rem;" onclick="if(window.applyInlineTxFxUI) applyInlineTxFxUI()">&rarr; INR</button>
           </div>
         </div>
 
@@ -4176,6 +4185,7 @@ function _hasRuleForLog(log) {
         window.loadLoansTab();
       } else if (subTabId === 'family-consolidated' && typeof window.loadConsolidatedFamily === 'function') {
         window.loadConsolidatedFamily();
+        if (typeof window.loadFinancialRatios === 'function') window.loadFinancialRatios();
       }
       _savePortalNavState({ tab: parentTabId, subTab: subTabId });
     }
@@ -9840,11 +9850,12 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=16"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=17"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=6"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_tier3.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=1"></script>
 </body>
 </html>

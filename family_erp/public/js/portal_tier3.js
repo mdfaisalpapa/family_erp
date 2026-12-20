@@ -113,8 +113,8 @@
         }
         const filled = [];
         if (m.amount) {
-          const amtEl = document.getElementById('tx-amount');
-          if (amtEl) { amtEl.value = String(m.amount); filled.push(`₹${m.amount}`); }
+          const amtEl = document.getElementById('tx-amount-expr') || document.getElementById('tx-amount');
+          if (amtEl) { amtEl.value = String(m.amount); if (typeof updateAmountPreview === 'function') updateAmountPreview(); filled.push(`₹${m.amount}`); }
         }
         if (m.date) {
           const dtEl = document.getElementById('tx-date');
@@ -243,12 +243,14 @@
     m.innerHTML = `<div class="modal-dialog" style="max-width:660px;width:96%;">
       <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Monthly Household Snapshot</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('monthly-snapshot-modal').classList.remove('open')">&times;</button></div>
       <div id="monthly-snapshot-body" style="max-height:65vh;overflow-y:auto;padding:0.5rem;border:1px solid var(--border-color);border-radius:8px;background:#fff;color:#1e293b;">Loading preview...</div>
-      <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.75rem;">
+      <div id="monthly-snapshot-smtp-status" style="margin-top:0.55rem;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.55rem;">
         <button type="button" class="btn btn-outline" onclick="document.getElementById('monthly-snapshot-modal').classList.remove('open')">Close</button>
         <button type="button" class="btn btn-primary" onclick="sendMonthlySnapshotNowUI()">Send Email Now</button>
       </div>
     </div>`;
     m.classList.add('open');
+    if (typeof window.checkEmailDigestStatusInto === 'function') window.checkEmailDigestStatusInto('monthly-snapshot-smtp-status');
     const r = await fetch('/api/method/family_erp.api.portal.preview_monthly_snapshot', { credentials: 'same-origin' });
     const j = await r.json();
     const body = document.getElementById('monthly-snapshot-body');
