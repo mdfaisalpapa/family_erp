@@ -2187,7 +2187,10 @@
           ? ` · <strong style="color:var(--success-text);">&#10003; Reconciled (Diff: &#8377;0.00)</strong>`
           : ` · <strong style="color:var(--danger-text);">Diff: ${esc(inr(m.diff))}</strong>`;
       }
-      out.innerHTML = `Book Bal (${esc(m.as_of_date)}): <strong>${esc(inr(m.book_balance))}</strong>${diffHtml} <span style="color:var(--text-muted);">· Pending: ${esc(inr(m.pending_total))}</span>`;
+      const projVal = (m.projected_closing !== null && m.projected_closing !== undefined) ? m.projected_closing : m.book_balance;
+      const netVal = Number(m.pending_net || 0);
+      const netStr = `${netVal >= 0 ? '+' : ''}${inr(netVal)}`;
+      out.innerHTML = `Book: <strong>${esc(inr(m.book_balance))}</strong> · Pending Net: <strong>${esc(netStr)}</strong> · Projected: <strong>${esc(inr(projVal))}</strong>${diffHtml}`;
     } catch (_) {
       out.innerHTML = '<span style="color:var(--danger-text);">Error checking balance.</span>';
     }

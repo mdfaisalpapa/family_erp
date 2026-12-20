@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Amazon Pay to Family ERP Sync
 // @namespace    http://family.local/
-// @version      1.1.0
+// @version      1.2.2
 // @description  Scrape Amazon Pay transactions and stage them in family.local (family_erp)
 // @author       Family ERP
 // @match        https://www.amazon.in/pay/history*
@@ -239,10 +239,27 @@
   function extractRefFromUrl(rawUrl) {
     const url = String(rawUrl || "").replace(/&amp;/g, "&");
     if (!url) return "";
-    // 1. Order ID (retail orders & refunds)
+    // 1. Order ID (retail orders & refunds — keep all comma-separated IDs within 140 chars)
     const oidMatch = url.match(/[?&]orderId=([^&]+)/i);
     if (oidMatch) {
-      return decodeURIComponent(oidMatch[1]).split(",")[0].trim();
+      const ids = [];
+      const seen = new Set();
+      for (const part of decodeURIComponent(oidMatch[1]).split(",")) {
+        const id = part.trim();
+        if (id && !seen.has(id)) {
+          seen.add(id);
+          ids.push(id);
+        }
+      }
+      if (ids.length) {
+        let joined = "";
+        for (const id of ids) {
+          const next = joined ? `${joined},${id}` : id;
+          if (next.length > 140) break;
+          joined = next;
+        }
+        return joined || ids[0];
+      }
     }
     // 2. idempotencyId (APV_CLAIM_6014..., GC_CLAIM_6014..., GC_REFUND_6014..., REWARD_1213...)
     const idempMatch = url.match(/[?&]idempotencyId=([^&]+)/i);
@@ -257,6 +274,46 @@
       const anyNumM = idemp.match(/(\d{12,24})/);
       if (anyNumM) return anyNumM[1];
     }
+    return "";
+  }
+
+  function lookupOrdersForRef(referenceNo, ordersMap) {
+    if (!referenceNo || !ordersMap) return null;
+    const ids = String(referenceNo)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const items = [];
+    const seenItems = new Set();
+    const ships = [];
+    const seenShips = new Set();
+    for (const id of ids) {
+      const o = ordersMap[id];
+      if (!o) continue;
+      const it = String(o.items || "").trim();
+      if (it && !seenItems.has(it)) {
+        seenItems.add(it);
+        items.push(it);
+      }
+      const sh = String(o.ship_to || "").trim();
+      if (sh && !seenShips.has(sh)) {
+        seenShips.add(sh);
+        ships.push(sh);
+      }
+    }
+    if (!items.length && !ships.length) return null;
+    return {
+      items: items.join("; "),
+      ship_to: ships.join(", "),
+      matchedCount: items.length || ships.length,
+    };
+  }
+
+  function preserveCreditTag(rawText, txType) {
+    if (txType !== "Income") return "";
+    const txt = String(rawText || "");
+    if (/\[cashback\]|cashback|reward/i.test(txt)) return "[Cashback] ";
+    if (/\[refund\]|refund/i.test(txt)) return "[Refund] ";
     return "";
   }
 
@@ -292,8 +349,13 @@
         const reference_no = extractRefFromUrl(url);
 
         let narration = [modeRaw, d.authenticator].filter(Boolean).join(" - ") || "Amazon Pay Transaction";
-        if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
-          narration = `${modeRaw || "Amazon Pay"} - ${ordersMap[reference_no].items} (${reference_no})`;
+        const ordInfo = lookupOrdersForRef(reference_no, ordersMap);
+        if (ordInfo && ordInfo.items) {
+          const creditTag = preserveCreditTag(d.authenticator || narration, tx_type);
+          const suffix = ` (${reference_no})`;
+          const prefix = `${modeRaw || "Amazon Pay"} - ${creditTag}`;
+          const maxItems = Math.max(0, 140 - prefix.length - suffix.length);
+          narration = `${prefix}${ordInfo.items.slice(0, maxItems)}${suffix}`;
         }
 
         out.push({
@@ -361,8 +423,13 @@
             reference_no = extractRefFromUrl(linkEl.href);
           }
           let narration = (lines.slice(0, 2).join(" - ") || "Amazon Pay Transaction");
-          if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
-            narration = `${lines[0] || "Amazon Pay"} - ${ordersMap[reference_no].items} (${reference_no})`;
+          const ordInfo = lookupOrdersForRef(reference_no, ordersMap);
+          if (ordInfo && ordInfo.items) {
+            const creditTag = preserveCreditTag(narration, tx_type);
+            const suffix = ` (${reference_no})`;
+            const prefix = `${lines[0] || "Amazon Pay"} - ${creditTag}`;
+            const maxItems = Math.max(0, 140 - prefix.length - suffix.length);
+            narration = `${prefix}${ordInfo.items.slice(0, maxItems)}${suffix}`;
           }
           rows.push({ tx_date, amount, tx_type, payment_mode, narration: narration.slice(0, 140), reference_no, detail_url });
         }
@@ -472,29 +539,100 @@
       return "";
     };
 
+    const parseBillDetailsFromReceiptHtml = (html) => {
+      if (!html) return null;
+      const m =
+        String(html).match(/<payui-transaction-receipt[^>]*\bdata="([^"]+)"/i) ||
+        String(html).match(/<payui-transaction-receipt[^>]*\bdata='([^']+)'/i);
+      if (!m) return null;
+      try {
+        const decoded = m[1]
+          .replace(/&quot;/g, '"')
+          .replace(/&#34;/g, '"')
+          .replace(/&#39;/g, "'")
+          .replace(/&lt;/g, "<")
+          .replace(/&gt;/g, ">")
+          .replace(/&amp;/g, "&");
+        const data = JSON.parse(decoded);
+        const rec = data && data.paymentEntityDetails && data.paymentEntityDetails.recipientDetails;
+        const rawOne = String((rec && rec.recipientAuthenticator) || "").trim();
+        const rawTwo = String((rec && rec.recipientAuthenticatorTwo) || "").trim();
+        const rawThree = String((rec && rec.recipientAuthenticatorThree) || "").trim();
+
+        let consumerNo = rawTwo || (/\d{5,}/.test(rawOne) ? rawOne : "");
+        if (!consumerNo && Array.isArray(data && data.identifierEntities)) {
+          for (const ent of data.identifierEntities) {
+            const key = String(ent.identifierKey || ent.identifierId || "").toLowerCase();
+            if (/order|date|time|bbps|reference|transaction/.test(key)) continue;
+            if (/mobile|phone|number|account|consumer|subscriber|vehicle|fastag|service|ca\s*no|landline|broadband/.test(key)) {
+              const vals = ent.identifierValues || [];
+              const v = vals[0] && String(vals[0].ctaTitle || "").trim();
+              if (v) {
+                consumerNo = v;
+                break;
+              }
+            }
+          }
+        }
+        let billerName = [rawThree, rawOne].find((v) => v && v !== consumerNo && !/^[\d\s+\-()]{6,}$/.test(v)) || "";
+        if (!consumerNo && !billerName) return null;
+        return { consumerNo, billerName };
+      } catch (e) {
+        return null;
+      }
+    };
+
     const enrichMissingReferenceIds = async (txs) => {
-      const targets = txs.filter(
+      const refTargets = txs.filter(
         (t) =>
           !t.reference_no &&
           t.detail_url &&
           t.tx_type === "Income" &&
           /voucher|gift\s*card|added|refund/i.test(t.narration || "")
       );
-      if (!targets.length) return txs;
+      const billNarrationRe =
+        /water\s*bill|water\s*tax|municipal\s*tax|property\s*tax|electricity|tneb|tangedco|tnpdcl|mobile\s*(?:prepaid|postpaid|recharge|bill)|(?:prepaid|postpaid)\s*(?:mobile|recharge|bill)|broadband|landline|dth|cable\s*tv|piped\s*gas|gas\s*bill|lpg|cylinder|fastag|insurance\s*(?:bill|premium)|bill\s*payment|recharge/i;
+      const billUseCaseRe = /[?&]useCase=(?:hfc_|recharge|bill)/i;
+      const billTargets = txs.filter(
+        (t) =>
+          t.detail_url &&
+          t.tx_type === "Expense" &&
+          !/[?&]useCase=retail(?:&|$)/i.test(t.detail_url || "") &&
+          (billUseCaseRe.test(t.detail_url || "") || billNarrationRe.test(t.narration || "")) &&
+          !/\[Ref:|Consumer:/i.test(t.narration || "")
+      );
+      const allTargets = Array.from(new Set([...refTargets, ...billTargets]));
+      if (!allTargets.length) return txs;
       let done = 0;
-      for (const tx of targets) {
+      for (const tx of allTargets) {
         done++;
-        btn.textContent = `Fetching ref IDs (${done}/${targets.length})...`;
+        btn.textContent = `Fetching details (${done}/${allTargets.length})...`;
         try {
           const absUrl = new URL(tx.detail_url, window.location.origin).href;
           const resp = await fetch(absUrl, { credentials: "include" });
           if (resp.ok) {
             const html = await resp.text();
-            const foundRef = extractRefFromDetailHtml(html);
-            if (foundRef) tx.reference_no = foundRef;
+            if (!tx.reference_no) {
+              const foundRef = extractRefFromDetailHtml(html);
+              if (foundRef) tx.reference_no = foundRef;
+            }
+            if (billTargets.includes(tx)) {
+              const bill = parseBillDetailsFromReceiptHtml(html);
+              if (bill && bill.consumerNo) {
+                const billerShort = bill.billerName ? ` - ${bill.billerName.slice(0, 32)}` : "";
+                const tag = `[Consumer: ${bill.consumerNo}${billerShort}]`;
+                const suffix = tx.reference_no ? ` (${tx.reference_no})` : "";
+                const base = String(tx.narration || "")
+                  .replace(suffix, "")
+                  .replace(/\s*\[Consumer:[^\]]*\]/i, "")
+                  .trim();
+                const maxBase = Math.max(0, 140 - tag.length - suffix.length - 1);
+                tx.narration = `${base.slice(0, maxBase)} ${tag}${suffix}`.trim().slice(0, 140);
+              }
+            }
           }
         } catch (e) {}
-        if (done < targets.length) {
+        if (done < allTargets.length) {
           await new Promise((r) => setTimeout(r, 250));
         }
       }
@@ -600,13 +738,16 @@
           const ordersMap = GM_getValue("amazon_orders_cache", {});
           const linked = pendingTxs.map((tx) => {
             const { detail_url, ...cleanTx } = tx;
-            if (cleanTx.reference_no && ordersMap[cleanTx.reference_no]) {
-              const o = ordersMap[cleanTx.reference_no];
-              const shipPart = o.ship_to ? `[${o.ship_to}] ` : "";
-              const suffix = ` (${cleanTx.reference_no})`;
-              const prefix = `${cleanTx.payment_mode || "Amazon Pay"} - ${shipPart}`;
+            const ordInfo = lookupOrdersForRef(cleanTx.reference_no, ordersMap);
+            if (cleanTx.reference_no && ordInfo) {
+              const creditTag = preserveCreditTag(cleanTx.narration, cleanTx.tx_type);
+              const consumerMatch = String(cleanTx.narration || "").match(/\[Consumer:[^\]]*\]/i);
+              const consumerTag = consumerMatch ? ` ${consumerMatch[0]}` : "";
+              const shipPart = ordInfo.ship_to ? `[${ordInfo.ship_to}] ` : "";
+              const suffix = `${consumerTag} (${cleanTx.reference_no})`;
+              const prefix = `${cleanTx.payment_mode || "Amazon Pay"} - ${creditTag}${shipPart}`;
               const maxItems = Math.max(0, 140 - prefix.length - suffix.length);
-              const itemsText = String(o.items || "Order").slice(0, maxItems);
+              const itemsText = String(ordInfo.items || "Order").slice(0, maxItems);
               return {
                 ...cleanTx,
                 narration: `${prefix}${itemsText}${suffix}`.slice(0, 140),

@@ -42,7 +42,11 @@ def get_amazon_last_tx_date(account_holder=None):
 @frappe.whitelist(methods=["POST"])
 def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None, live_balances=None):
 	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
-	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
+	from family_erp.tasks.email_statements import (
+		_compute_row_hash,
+		_duplicate_reason,
+		_reparse_existing_staged_rows,
+	)
 	from family_erp.utils.rules_engine import evaluate_rules
 
 	if isinstance(transactions, str):
@@ -232,6 +236,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		)
 		log_doc.flags.ignore_permissions = True
 		log_doc.insert()
+		_reparse_existing_staged_rows(log_doc)
 		log_names.append(log_doc.name)
 
 		bal_val = live_balances.get("voucher_balance") if mode == "Voucher" else live_balances.get("pay_balance")

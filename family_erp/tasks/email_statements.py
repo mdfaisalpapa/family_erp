@@ -335,15 +335,33 @@ def _merge_row_note(existing_note, new_note):
     return " | ".join(kept)[:250]
 
 
+def _split_ref_tokens(ref_no):
+    """Return unique non-empty reference tokens from a single or comma-separated ref_no."""
+    out = []
+    seen = set()
+    for part in re.split(r"[,;\s]+", str(ref_no or "")):
+        tok = part.strip()
+        if tok and tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
 def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclude_log=None):
-    """Find an original Expense matching ref_no across other staged logs or submitted Journal Entries."""
-    clean_ref = (ref_no or "").strip()
+    """Find an original Expense matching ref_no (including multi-order comma-separated refs) across other logs or submitted JEs."""
+    ref_tokens = _split_ref_tokens(ref_no)
+    clean_ref = ref_tokens[0] if ref_tokens else ""
     amt = round(abs(flt(amount or 0)), 2)
-    if not clean_ref or amt <= 0:
+    if not ref_tokens or amt <= 0:
         return None
 
     # 1. Other Email Statement Logs (Pending or Imported Expense row)
-    params = [clean_ref]
+    token_clauses = []
+    params = []
+    for tok in ref_tokens:
+        token_clauses.append("(r.reference_no = %s OR r.reference_no LIKE %s)")
+        params.extend([tok, f"%{tok}%"])
+    ref_where = " OR ".join(token_clauses)
     acct_sql = ""
     if target_account:
         acct_sql = " AND (r.target_account = %s OR COALESCE(r.target_account, '') = '')"
@@ -358,23 +376,28 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
         params.append(company)
 
     staged = frappe.db.sql(
-        f"""SELECT r.name, r.parent AS log_name, r.amount, r.suggested_account,
+        f"""SELECT r.name, r.parent AS log_name, r.amount, r.reference_no, r.suggested_account,
                    r.family_company, r.family_tx_type, r.stage_status, r.tx_type, r.imported_reference
             FROM `tabStatement Staged Row` r
             INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
-            WHERE r.reference_no = %s
+            WHERE ({ref_where})
               AND COALESCE(NULLIF(r.orig_tx_type, ''), r.tx_type) = 'Expense'
               AND r.stage_status IN ('Pending', 'Imported')
               {acct_sql}
               {excl_sql}
               {comp_sql}
             ORDER BY (CASE WHEN ABS(r.amount - %s) < 0.01 THEN 0 ELSE 1 END) ASC, r.tx_date DESC, r.creation DESC
-            LIMIT 1""",
+            LIMIT 10""",
         tuple(params + [amt]),
         as_dict=True,
     )
-    if staged:
-        sr = staged[0]
+    ref_token_set = set(ref_tokens)
+    staged_hit = next(
+        (sr for sr in staged if ref_token_set.intersection(_split_ref_tokens(sr.reference_no))),
+        None,
+    )
+    if staged_hit:
+        sr = staged_hit
         orig_amt = round(abs(flt(sr.amount or 0)), 2)
         suggested = (sr.suggested_account or "").strip()
         fam_company = (sr.family_company or "").strip() if sr.tx_type == "Family" else ""
@@ -394,8 +417,13 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
             "family_tx_type": "Refund on Behalf" if fam_company else "",
         }
 
-    # 2. Submitted Journal Entries (cheque_no = clean_ref)
-    je_params = [clean_ref]
+    # 2. Submitted Journal Entries (exact or comma-separated cheque_no)
+    je_clauses = []
+    je_params = []
+    for tok in ref_tokens:
+        je_clauses.append("(je.cheque_no = %s OR je.cheque_no LIKE %s)")
+        je_params.extend([tok, f"%{tok}%"])
+    je_ref_where = " OR ".join(je_clauses)
     je_comp_sql = ""
     if company:
         je_comp_sql = " AND je.company = %s"
@@ -406,22 +434,26 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
         je_params.append(target_account)
 
     jes = frappe.db.sql(
-        f"""SELECT je.name, jea.credit_in_account_currency AS cr_amt
+        f"""SELECT je.name, je.cheque_no, jea.credit_in_account_currency AS cr_amt
             FROM `tabJournal Entry` je
             INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
             WHERE je.docstatus = 1
-              AND je.cheque_no = %s
+              AND ({je_ref_where})
               AND jea.credit_in_account_currency > 0
               {je_comp_sql}
               {je_acct_sql}
             ORDER BY (CASE WHEN ABS(jea.credit_in_account_currency - %s) < 0.01 THEN 0 ELSE 1 END) ASC, je.posting_date DESC, je.creation DESC
-            LIMIT 1""",
+            LIMIT 10""",
         tuple(je_params + [amt]),
         as_dict=True,
     )
-    if jes:
-        je_name = jes[0].name
-        orig_amt = round(abs(flt(jes[0].cr_amt or 0)), 2)
+    je_hit = next(
+        (j for j in jes if ref_token_set.intersection(_split_ref_tokens(j.cheque_no))),
+        None,
+    )
+    if je_hit:
+        je_name = je_hit.name
+        orig_amt = round(abs(flt(je_hit.cr_amt or 0)), 2)
         debit_legs = frappe.db.sql(
             """SELECT account, debit_in_account_currency AS dr_amt
                FROM `tabJournal Entry Account`
@@ -531,19 +563,85 @@ def _mark_contra_staged_rows(staged_rows):
             inc_row.notes = _merge_row_note(inc_row.notes, note)
 
 
+def _link_same_log_partial_refunds(staged_rows):
+    """Annotate/link Pending Income rows that share any order ref token with a larger same-log Expense."""
+    expenses_by_ref = {}
+    for row in staged_rows or []:
+        if row.stage_status in ("Duplicate", "Skipped"):
+            continue
+        ref_tokens = _split_ref_tokens(row.reference_no)
+        if not ref_tokens:
+            continue
+        if (row.orig_tx_type or row.tx_type) != "Expense":
+            continue
+        for tok in ref_tokens:
+            expenses_by_ref.setdefault(tok, []).append(row)
+
+    for row in staged_rows or []:
+        if row.stage_status != "Pending":
+            continue
+        if (row.orig_tx_type or row.tx_type) != "Income":
+            continue
+        inc_tokens = _split_ref_tokens(row.reference_no)
+        if not inc_tokens:
+            continue
+        matched_ref = next((tok for tok in inc_tokens if tok in expenses_by_ref), "")
+        if not matched_ref:
+            continue
+        existing_note = (row.notes or "").strip()
+        if any(k in existing_note for k in ("Contra /", "Refund for ", "Partial refund for ", "Cashback for order ", "GyFTR")):
+            continue
+        inc_amt = round(abs(flt(row.amount)), 2)
+        candidates = [
+            e for e in expenses_by_ref[matched_ref]
+            if round(abs(flt(e.amount)), 2) > inc_amt + 0.01
+        ]
+        if not candidates:
+            continue
+        exp_row = sorted(candidates, key=lambda e: abs(flt(e.amount) - inc_amt))[0]
+        exp_amt = round(abs(flt(exp_row.amount)), 2)
+        diff = round(exp_amt - inc_amt, 2)
+        ref_no = matched_ref
+        is_cashback = bool(re.search(r"cashback|reward", (row.narration or ""), re.I))
+
+        if (exp_row.suggested_account or "").strip():
+            # Inherit original order account for both partial refunds and order-linked cashbacks
+            row.suggested_account = exp_row.suggested_account
+            if (exp_row.family_company or "").strip():
+                row.tx_type = "Family"
+                row.family_company = exp_row.family_company
+                row.family_tx_type = "Refund on Behalf"
+            else:
+                row.tx_type = "Income"
+                row.family_company = ""
+
+        if is_cashback:
+            if (exp_row.suggested_account or "").strip():
+                note = f"Cashback for order {ref_no} (Orig ₹{exp_amt:.2f})"
+            else:
+                note = f"Cashback for order {ref_no} (Orig ₹{exp_amt:.2f}) — map original expense first"
+        elif (exp_row.suggested_account or "").strip():
+            note = f"Partial refund for order {ref_no} (Orig ₹{exp_amt:.2f}, diff ₹{diff:.2f})"
+        else:
+            note = f"Partial refund for order {ref_no} (Orig ₹{exp_amt:.2f}, diff ₹{diff:.2f}) — map original expense first"
+        if note not in existing_note:
+            row.notes = _merge_row_note(existing_note, f"{existing_note} | {note}" if existing_note else note)
+
+
 def _norm_assess_no(val):
     return re.sub(r"[^A-Za-z0-9]", "", str(val or "")).upper()
 
 
 def _pick_utility_expense_account(company, kind):
-    """Pick the best existing Expense account in `company` for 'tneb' or 'tax'."""
+    """Pick the best existing Expense account in `company` for 'tneb', 'water', or 'tax'."""
     if not company:
         return ""
-    patterns = (
-        ["%Electricity%", "%TNEB%", "%Utility Expenses%", "%Water & Utility%"]
-        if kind == "tneb"
-        else ["%Property & Municipal Tax%", "%Municipal%", "%Taxes%", "%Tax Expense%"]
-    )
+    if kind == "tneb":
+        patterns = ["%Electricity%", "%TNEB%", "%Utility Expenses%", "%Water & Utility%"]
+    elif kind == "water":
+        patterns = ["%Water & Utility%", "%Water%", "%Property & Municipal Tax%", "%Utility Expenses%", "%Taxes%"]
+    else:
+        patterns = ["%Property & Municipal Tax%", "%Municipal%", "%Taxes%", "%Tax Expense%"]
     for pat in patterns:
         acc = frappe.db.get_value(
             "Account",
@@ -585,7 +683,8 @@ def _resolve_property_utility_row(narration, tx_date, amount, orig_tx_type, prim
     combined_text = f"{narr} {(reference_no or '').strip()}"
 
     is_tneb = any(kw in narr_low for kw in ("electricity", "tneb", "tangedco", "eb bill", "power bill"))
-    is_tax = any(kw in narr_low for kw in ("municipal tax", "property tax", "water tax", "greater chennai", "cmwssb"))
+    is_water = any(kw in narr_low for kw in ("water bill", "water tax", "cmwssb", "chennai metropolitan water"))
+    is_tax = is_water or any(kw in narr_low for kw in ("municipal tax", "property tax", "greater chennai"))
     if not is_tneb and not is_tax:
         return None
 
@@ -672,35 +771,41 @@ def _resolve_property_utility_row(narration, tx_date, amount, orig_tx_type, prim
                     "note": note,
                 }
 
-    # 2. Municipal / Property / Water Tax (always mapped to owner_company)
+    # 2. Municipal / Property / Water Tax & Water Bill (always mapped to owner_company)
     if is_tax and frappe.db.exists("DocType", "Property"):
         norm_text = _norm_assess_no(combined_text)
         props = frappe.get_all(
             "Property",
-            fields=["name", "owner_company", "cost_center", "property_tax_assessment_no", "water_tax_assessment_no"],
+            fields=["name", "owner_company", "cost_center", "property_tax_assessment_no", "water_tax_assessment_no", "water_consumer_no"],
         )
         matched_prop = None
         matched_assess = ""
         for p in props:
-            for fld in ("property_tax_assessment_no", "water_tax_assessment_no"):
-                raw_a = (p.get(fld) or "").strip()
-                norm_a = _norm_assess_no(raw_a)
-                if len(norm_a) >= 8 and norm_a in norm_text:
-                    matched_prop = p
-                    matched_assess = raw_a
+            for fld in ("water_consumer_no", "water_tax_assessment_no", "property_tax_assessment_no"):
+                raw_field = (p.get(fld) or "").strip()
+                for part in re.split(r"[,;/]+", raw_field):
+                    raw_a = part.strip()
+                    norm_a = _norm_assess_no(raw_a)
+                    if len(norm_a) >= 8 and norm_a in norm_text:
+                        matched_prop = p
+                        matched_assess = raw_a
+                        break
+                if matched_prop:
                     break
             if matched_prop:
                 break
         if matched_prop:
             owner_co = matched_prop.owner_company or primary_company
             cc = matched_prop.cost_center or ""
-            note = f"Property: {matched_prop.name} | Tax: {matched_assess} (Owner: {owner_co})"
+            util_kind = "water" if is_water else "tax"
+            lbl = "Water" if is_water else "Tax"
+            note = f"Property: {matched_prop.name} | {lbl}: {matched_assess} (Owner: {owner_co})"
             if owner_co == primary_company:
-                exp_acct = _pick_utility_expense_account(primary_company, "tax")
+                exp_acct = _pick_utility_expense_account(primary_company, util_kind)
                 if not exp_acct:
                     return None
                 return {
-                    "kind": "tax",
+                    "kind": util_kind,
                     "property": matched_prop.name,
                     "reading_name": "",
                     "service_no": matched_assess,
@@ -714,9 +819,9 @@ def _resolve_property_utility_row(narration, tx_date, amount, orig_tx_type, prim
                 }
             fam_map = _resolve_family_mapping_for_company(primary_company, owner_co)
             if fam_map:
-                cp_acct = _pick_utility_expense_account(owner_co, "tax") or fam_map.default_expense_account or ""
+                cp_acct = _pick_utility_expense_account(owner_co, util_kind) or fam_map.default_expense_account or ""
                 return {
-                    "kind": "tax",
+                    "kind": util_kind,
                     "property": matched_prop.name,
                     "reading_name": "",
                     "service_no": matched_assess,
@@ -751,7 +856,7 @@ def _append_property_to_narration(narration, util_match):
         return narr
     prop = (util_match.get("property") or "").strip()
     svc = (util_match.get("service_no") or "").strip()
-    kind_lbl = "TNEB" if util_match.get("kind") == "tneb" else "Tax"
+    kind_lbl = "TNEB" if util_match.get("kind") == "tneb" else ("Water" if util_match.get("kind") == "water" else "Tax")
     tag = f"[{prop} | {kind_lbl}: {svc}]" if prop and svc else (f"[{prop}]" if prop else (f"[{kind_lbl}: {svc}]" if svc else ""))
     if not tag or tag in narr:
         return narr
@@ -992,6 +1097,7 @@ def _reparse_existing_staged_rows(log_doc):
             rule_note = f"Rule: {matched_titles}" if matched_titles else ""
             row.notes = _merge_row_note(row.notes, " | ".join(x for x in (rule_note, soft_dup) if x))
     _mark_contra_staged_rows(log_doc.staged_rows)
+    _link_same_log_partial_refunds(log_doc.staged_rows)
     log_doc.rows_parsed = len(log_doc.staged_rows)
     log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
     log_doc.status = "Parsed"
@@ -1157,6 +1263,7 @@ def parse_statement_log(log_name):
                 "notes": notes
             })
         _mark_contra_staged_rows(log_doc.staged_rows)
+        _link_same_log_partial_refunds(log_doc.staged_rows)
         log_doc.rows_parsed = len(log_doc.staged_rows)
         log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
         log_doc.status = "Parsed"
@@ -2145,6 +2252,7 @@ def _create_ledger_entry_for_row(log_doc, row):
         and (
             "Refund for " in row_notes_str
             or "Partial refund for " in row_notes_str
+            or "Cashback for order " in row_notes_str
         )
     )
     if not is_linked_refund and (orig_tx_type == "Income" or tx_type == "Income") and ref_no:

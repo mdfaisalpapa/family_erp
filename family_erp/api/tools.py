@@ -698,7 +698,7 @@ def get_statement_balance_check(log_name, closing_balance=None):
 	rows = frappe.get_all(
 		"Statement Staged Row",
 		filters={"parent": log.name},
-		fields=["tx_date", "tx_type", "amount", "stage_status", "target_account"],
+		fields=["tx_date", "tx_type", "orig_tx_type", "amount", "stage_status", "target_account"],
 		ignore_permissions=True,
 	)
 	target_account = log.target_account or next((r.target_account for r in rows if r.target_account), None)
@@ -709,31 +709,46 @@ def get_statement_balance_check(log_name, closing_balance=None):
 	as_of_date = max(dates) if dates else today()
 
 	acc_root = frappe.db.get_value("Account", target_account, "root_type")
+	# Use the current account balance in family.local (all active GL entries) as the base for projected closing
 	gl_res = frappe.db.sql(
 		"""SELECT COALESCE(SUM(debit - credit), 0) AS net
 		   FROM `tabGL Entry`
-		   WHERE company = %s AND account = %s AND is_cancelled = 0 AND posting_date <= %s""",
-		(company, target_account, as_of_date),
+		   WHERE company = %s AND account = %s AND is_cancelled = 0""",
+		(company, target_account),
 		as_dict=True,
 	)
 	raw_net = flt(gl_res[0].net) if gl_res else 0.0
+	is_liability = acc_root == "Liability"
 	# For liabilities (credit cards), a positive balance owed is credit - debit
-	book_balance = round(-raw_net if acc_root == "Liability" else raw_net, 2)
+	book_balance = round(-raw_net if is_liability else raw_net, 2)
+
+	def _signed_delta(r):
+		amt = flt(r.amount)
+		eff = (getattr(r, "orig_tx_type", None) or r.tx_type or "Expense")
+		if is_liability:
+			return -amt if eff == "Income" else amt
+		return amt if eff == "Income" else -amt
 
 	imported_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Imported"), 2)
+	pending_net = round(sum(_signed_delta(r) for r in rows if r.stage_status == "Pending"), 2)
 	pending_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Pending"), 2)
 	skipped_total = round(sum(flt(r.amount) for r in rows if r.stage_status in ("Skipped", "Duplicate")), 2)
+	projected_closing = round(book_balance + pending_net, 2)
 
 	expected = flt(closing_balance) if closing_balance not in (None, "") else None
-	diff = round(book_balance - expected, 2) if expected is not None else None
+	diff = round(projected_closing - expected, 2) if expected is not None else None
+	book_diff = round(book_balance - expected, 2) if expected is not None else None
 	return {
 		"ok": True,
 		"account": target_account,
 		"root_type": acc_root,
 		"as_of_date": as_of_date,
 		"book_balance": book_balance,
+		"pending_net": pending_net,
+		"projected_closing": projected_closing,
 		"expected_closing": expected,
 		"diff": diff,
+		"book_diff": book_diff,
 		"imported_total": imported_total,
 		"pending_total": pending_total,
 		"skipped_total": skipped_total,
