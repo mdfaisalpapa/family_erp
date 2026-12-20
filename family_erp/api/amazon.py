@@ -177,21 +177,34 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 			}
 		)
 
-	# Clear any previous unimported Amazon Tampermonkey logs for this company before staging fresh ones
-	old_logs = frappe.get_all(
-		"Email Statement Log",
-		filters={"company": company, "from_address": "tampermonkey@amazon.in", "status": ["!=", "Imported"]},
-		pluck="name",
-	)
-	for old_name in old_logs:
-		frappe.delete_doc("Email Statement Log", old_name, ignore_permissions=True)
-
 	total_added = sum(len(v) for v in streams.values())
 	if not total_added:
 		frappe.db.commit()
 		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
 
+	# Clear only previous unimported Amazon Tampermonkey logs for the exact target account(s) being replaced
+	replace_accounts = [
+		(voucher_account if mode == "Voucher" else pay_account)
+		for mode, rows in streams.items()
+		if rows and (voucher_account if mode == "Voucher" else pay_account)
+	]
+	if replace_accounts:
+		old_logs = frappe.get_all(
+			"Email Statement Log",
+			filters={
+				"company": company,
+				"from_address": "tampermonkey@amazon.in",
+				"target_account": ["in", replace_accounts],
+				"status": ["!=", "Imported"],
+				"rows_imported": 0,
+			},
+			pluck="name",
+		)
+		for old_name in old_logs:
+			frappe.delete_doc("Email Statement Log", old_name, ignore_permissions=True)
+
 	log_names = []
+	holder_suffix = f" - {account_holder.strip()}" if (account_holder or "").strip() else ""
 	for mode, rows in streams.items():
 		if not rows:
 			continue
@@ -203,7 +216,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 				"received_on": frappe.utils.now_datetime(),
 				"status": "Parsed",
 				"from_address": "tampermonkey@amazon.in",
-				"subject": f"Amazon {mode} Sync ({len(rows)} transactions)",
+				"subject": f"Amazon {mode} Sync{holder_suffix} ({len(rows)} transactions)",
 				"company": company,
 				"target_account": acct,
 				"rows_parsed": len(rows),
