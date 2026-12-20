@@ -278,6 +278,7 @@
           <button type="button" class="sub-pill" data-subtab="accounts-cards" onclick="showSubTab('accounts', 'accounts-cards', this)">Credit Cards</button>
           <button type="button" class="sub-pill" data-subtab="accounts-brs" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
           <button type="button" class="sub-pill" data-subtab="accounts-holdings" onclick="showSubTab('accounts', 'accounts-holdings', this)">Holdings &amp; Net Worth</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-loans" onclick="showSubTab('accounts', 'accounts-loans', this)">Loans &amp; EMI</button>
         </div>
       </div>
 
@@ -345,12 +346,31 @@
               <div style="font-size:0.75rem;color:var(--text-muted);">Track FD, Mutual Funds, Stocks, Gold, PPF, NPS &amp; Real Estate alongside your ledger Net Worth</div>
             </div>
             {% if can_write %}
-            <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openHoldingModal()">+ Add Holding</button>
+            <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.refreshMfNavsUI) refreshMfNavsUI()">Refresh MF NAVs</button>
+              <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openHoldingModal()">+ Add Holding</button>
+            </div>
             {% endif %}
           </div>
           <div id="holdings-summary-strip" class="aging-strip"></div>
           <div id="holdings-alloc-wrap"></div>
           <div id="holdings-list-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Holdings to load your portfolio...</div>
+        </div>
+      </div>
+
+      <div id="tab-accounts-loans" class="sub-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              <h3 class="panel-title">Loans &amp; EMI Amortization</h3>
+              <div style="font-size:0.75rem;color:var(--text-muted);">Track remaining tenure, Principal vs Interest split, Section 24(b) estimate &amp; prepayment savings</div>
+            </div>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openLoanModal()">+ Add Loan</button>
+            {% endif %}
+          </div>
+          <div id="loans-summary-strip" class="aging-strip"></div>
+          <div id="loans-list-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Loans &amp; EMI to view amortization...</div>
         </div>
       </div>
     </div>
@@ -399,6 +419,7 @@
           <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow Forecast</button>
           <button type="button" class="sub-pill" data-subtab="merchants-bills" onclick="showSubTab('reports', 'merchants-bills', this)">Merchants &amp; Bills</button>
           <button type="button" class="sub-pill" data-subtab="tax-pack" onclick="showSubTab('reports', 'tax-pack', this)">Tax Pack &amp; CA Export</button>
+          <button type="button" class="sub-pill" data-subtab="family-consolidated" onclick="showSubTab('reports', 'family-consolidated', this)">All Family</button>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
           <button type="button" class="btn btn-outline" style="padding:0.38rem 0.72rem;font-size:0.78rem;" onclick="openFinanceToolsModal('tax')">FY Tax &amp; Dues Tools</button>
@@ -686,6 +707,7 @@
         </div>
         <div id="cf-summary-strip" class="aging-strip"></div>
         <div id="cf-chart-wrap" style="margin:0.5rem 0 0.9rem;"></div>
+        <div id="cf-calendar-wrap" style="margin-bottom:0.9rem;"></div>
         <div id="cf-events-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading forecast...</div>
       </div>
     </div>
@@ -726,6 +748,36 @@
           </div>
         </div>
         <div id="tax-pack-body" style="font-size:0.82rem;color:var(--text-muted);">Open Tax Pack to compute FY schedule...</div>
+      </div>
+    </div>
+
+    <!-- Sub-tab: Consolidated All-Family View & FX Converter -->
+    <div id="tab-family-consolidated" class="sub-panel">
+      <div class="panel-card" style="margin-bottom:1rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div>
+            <h3 class="panel-title">All-Family Consolidated Overview (Read-Only)</h3>
+            <div style="font-size:0.75rem;color:var(--text-muted);">Combined Cash, Credit Card Dues, Net Worth, Holdings &amp; FY Rent across accessible family companies</div>
+          </div>
+          <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.78rem;" onclick="loadConsolidatedFamily()">Refresh</button>
+        </div>
+        <div id="fam-cons-strip" class="aging-strip"></div>
+        <div id="fam-cons-table-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open All Family to load consolidated snapshot...</div>
+      </div>
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title">Multi-Currency FX Converter (to &#8377;)</h3>
+          <button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.76rem;" onclick="loadFxRates(1)">Refresh Live Rates</button>
+        </div>
+        <div id="fx-rates-strip" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.65rem;"></div>
+        <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;font-size:0.84rem;">
+          <input type="number" id="fx-amount-input" class="form-control" value="100" step="0.01" style="width:120px;" oninput="convertFxUI()">
+          <select id="fx-cur-select" class="company-select" onchange="convertFxUI()">
+            <option value="USD">USD</option><option value="AED">AED</option><option value="EUR">EUR</option><option value="GBP">GBP</option><option value="SGD">SGD</option>
+          </select>
+          <span>=</span>
+          <strong id="fx-result-val" style="font-size:1.05rem;color:var(--primary);">-</strong>
+        </div>
       </div>
     </div>
     </div>
@@ -4061,6 +4113,10 @@ function _hasRuleForLog(log) {
         window.loadManualHoldings();
       } else if (subTabId === 'tax-pack' && typeof window.loadTaxPack === 'function') {
         window.loadTaxPack();
+      } else if (subTabId === 'accounts-loans' && typeof window.loadLoansTab === 'function') {
+        window.loadLoansTab();
+      } else if (subTabId === 'family-consolidated' && typeof window.loadConsolidatedFamily === 'function') {
+        window.loadConsolidatedFamily();
       }
       _savePortalNavState({ tab: parentTabId, subTab: subTabId });
     }
@@ -9720,8 +9776,9 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=1"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_tier2.js?v=1"></script>
 </body>
 </html>

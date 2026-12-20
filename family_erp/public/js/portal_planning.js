@@ -256,6 +256,9 @@
         </svg>`;
       }
       const events = m.events || [];
+      if (typeof window.renderCashflowCalendarGrid === 'function') {
+        window.renderCashflowCalendarGrid(events);
+      }
       if (!events.length) {
         evWrap.innerHTML = '<div style="color:var(--text-muted);">No upcoming recurring rules, planned transactions, or active leases in this window.</div>';
         return;

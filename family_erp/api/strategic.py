@@ -398,6 +398,8 @@ def save_manual_holding(holding_json):
 		"current_value": cur_val,
 		"updated_on": str(data.get("updated_on") or today()),
 		"notes": str(data.get("notes") or "")[:200],
+		"scheme_code": str(data.get("scheme_code") or "")[:20],
+		"units": round(max(0.0, flt(data.get("units"))), 4),
 	}
 	items = _read_holdings(company)
 	replaced = False

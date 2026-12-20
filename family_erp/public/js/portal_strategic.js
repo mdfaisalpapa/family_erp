@@ -161,6 +161,10 @@
           <div class="form-field"><label>Cost Basis (&#8377;)</label><input id="hd-cost" type="number" step="0.01" min="0" class="form-control" value="${existing ? existing.cost_basis : 0}"></div>
           <div class="form-field"><label>Current Value (&#8377;)</label><input id="hd-val" type="number" step="0.01" min="0" class="form-control" required value="${existing ? existing.current_value : ''}"></div>
         </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+          <div class="form-field"><label>AMFI Scheme Code (MF)</label><input id="hd-scheme" class="form-control" value="${esc(existing && existing.scheme_code ? existing.scheme_code : '')}" placeholder="e.g. 122639"></div>
+          <div class="form-field"><label>Units (for live NAV)</label><input id="hd-units" type="number" step="0.0001" min="0" class="form-control" value="${existing && existing.units ? existing.units : ''}" placeholder="e.g. 120.5"></div>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('holding-modal').classList.remove('open')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save</button>
@@ -179,6 +183,8 @@
       institution: document.getElementById('hd-inst').value,
       cost_basis: document.getElementById('hd-cost').value || 0,
       current_value: document.getElementById('hd-val').value || 0,
+      scheme_code: (document.getElementById('hd-scheme') || {}).value || '',
+      units: (document.getElementById('hd-units') || {}).value || 0,
     };
     const r = await fetch('/api/method/family_erp.api.portal.save_manual_holding', {
       method: 'POST',
