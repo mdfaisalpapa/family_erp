@@ -226,99 +226,171 @@ def get_credit_card_cycles():
 	}
 
 
-# ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
-def _step_date(dt, frequency, interval=1):
-	iv = max(1, cint(interval or 1))
-	f = str(frequency or "Monthly").strip().lower()
-	if f == "daily":
-		return add_days(dt, iv)
-	if f == "weekly":
-		return add_days(dt, 7 * iv)
-	if f == "bi-weekly":
-		return add_days(dt, 14 * iv)
-	if f == "quarterly":
-		return add_months(dt, 3 * iv)
-	if f == "yearly":
-		return add_months(dt, 12 * iv)
-	return add_months(dt, iv)
+# ---------- 3. Unified Liquid Cash Flow / Fund Flow Event Builder ----------
+def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, inflation=0.0):
+	"""
+	Single source of truth for short-term Cash Flow Forecast AND long-term Fund Flow Runway.
+	Combines:
+	  1. Active Bank + Cash opening balance as of today()
+	  2. Future-dated submitted Journal Entries affecting liquid accounts
+	  3. Active Family Recurring Rules (using advance_run_date, honoring day_of_month & max_occurrences)
+	  4. Open Planned Transactions (Planned/Pending/Overdue, clamping past-due to today())
+	  5. Active Lease Agreement expected rent inflows (5th of each upcoming month)
+	  6. Optional assumed monthly expenditure with annual inflation %
+	"""
+	import calendar
+	import datetime
+	from family_erp.recurring import advance_run_date
 
+	today_str = today()
+	today_d = getdate(today_str)
+	end_d = getdate(forecast_end_d)
+	end_str = str(end_d)
+	monthly_exp = abs(flt(monthly_expense))
+	infl_rate = max(flt(inflation), 0.0)
 
-@frappe.whitelist()
-def get_cashflow_forecast(days=60):
-	"""Project daily liquid balance across 30/60/90 days using recurring rules, planned tx, and active leases."""
-	company, _can_write = _resolve_portal_company()
-	horizon = max(7, min(120, cint(days or 60)))
-	start_dt = getdate(today())
-	end_dt = add_days(start_dt, horizon)
-
-	# Starting liquid Bank + Cash balance
-	liq = frappe.db.sql(
-		"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0) AS bal
-		   FROM `tabGL Entry` gle
-		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-		   WHERE gle.company = %s AND gle.is_cancelled = 0
-		     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
-		(company,),
-		as_dict=True,
+	liquid_accounts = set(
+		frappe.get_all(
+			"Account",
+			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			pluck="name",
+		)
 	)
-	starting_balance = round(flt(liq[0].bal if liq else 0), 2)
+
+	opening_bal = 0.0
+	if liquid_accounts:
+		opening_bal = flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
+				   FROM `tabGL Entry` gle
+				   WHERE gle.company = %s AND gle.is_cancelled = 0
+				     AND gle.posting_date <= %s AND gle.account IN %s""",
+				(company, today_str, tuple(liquid_accounts)),
+			)[0][0],
+			2,
+		)
 
 	events = []
 
-	# 1) Recurring Rules
+	# 1. Future-dated submitted Journal Entries affecting liquid accounts
+	if liquid_accounts:
+		future_jes = frappe.db.sql(
+			"""SELECT je.name, je.posting_date,
+			          COALESCE(NULLIF(je.user_remark, ''), je.remark, je.name) AS description,
+			          ROUND(COALESCE(SUM(jea.debit - jea.credit), 0), 2) AS net_impact
+			   FROM `tabJournal Entry` je
+			   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			   WHERE je.company = %s AND je.docstatus = 1
+			     AND je.posting_date > %s AND je.posting_date <= %s
+			     AND jea.account IN %s
+			   GROUP BY je.name, je.posting_date, description
+			   HAVING ABS(net_impact) >= 0.01
+			   ORDER BY je.posting_date ASC""",
+			(company, today_str, end_str, tuple(liquid_accounts)),
+			as_dict=True,
+		)
+		for j in future_jes:
+			events.append({
+				"date": str(j.posting_date),
+				"title": (j.description or j.name)[:120],
+				"source": "Scheduled",
+				"amount": round(flt(j.net_impact), 2),
+				"sort_priority": 1,
+			})
+
+	# 2. Active Family Recurring Rules (liquid impact check + day_of_month / max_occurrences)
 	rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1},
-		fields=["name", "rule_name", "tx_type", "amount", "frequency", "repeat_interval", "next_run_date", "start_date", "end_date"],
+		fields=[
+			"name", "rule_name", "tx_type", "amount", "from_account", "to_account",
+			"frequency", "repeat_interval", "day_of_month", "max_occurrences", "repetitions_done",
+			"start_date", "end_date", "next_run_date",
+		],
 		ignore_permissions=True,
 	)
 	for r in rules:
-		amt = flt(r.amount)
-		if amt <= 0 or r.tx_type == "Transfer":
+		from_liq = r.from_account in liquid_accounts
+		to_liq = (r.to_account in liquid_accounts) if r.to_account else False
+		if from_liq and to_liq:
 			continue
-		cur = getdate(r.next_run_date or r.start_date or start_dt)
-		rule_end = getdate(r.end_date) if r.end_date else end_dt
-		safety = 0
-		while cur < start_dt and safety < 60:
-			cur = _step_date(cur, r.frequency, r.repeat_interval)
-			safety += 1
-		while cur <= end_dt and cur <= rule_end and safety < 120:
-			delta = amt if r.tx_type == "Income" else -amt
+		if not from_liq and not to_liq:
+			continue
+		impact = round(flt(r.amount) if to_liq else -flt(r.amount), 2)
+		if abs(impact) < 0.01:
+			continue
+
+		cur = getdate(r.next_run_date or r.start_date or today_d)
+		guard_past = 0
+		while cur <= today_d and guard_past < 500:
+			guard_past += 1
+			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
+
+		done = cint(r.repetitions_done)
+		max_occ = cint(r.max_occurrences)
+		rule_end = getdate(r.end_date) if r.end_date else None
+		guard = 0
+		while cur <= end_d and guard < 4000:
+			guard += 1
+			if rule_end and cur > rule_end:
+				break
+			if max_occ > 0 and done >= max_occ:
+				break
 			events.append({
 				"date": str(cur),
-				"title": r.rule_name or r.name,
+				"title": f"{r.rule_name or r.name} ({r.frequency})",
 				"source": "Recurring",
-				"kind": "inflow" if delta > 0 else "outflow",
-				"amount": round(delta, 2),
+				"amount": impact,
+				"sort_priority": 2,
 			})
-			cur = _step_date(cur, r.frequency, r.repeat_interval)
-			safety += 1
+			done += 1
+			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
 
-	# 2) Planned Transactions
-	planned = frappe.get_all(
+	# 3. Open Planned Transactions (Planned / Pending / Overdue)
+	planned_txs = frappe.get_all(
 		"Planned Transaction",
-		filters={
-			"company": company,
-			"status": ["in", ["Planned", "Pending", "Overdue"]],
-			"due_date": ["between", [str(start_dt), str(end_dt)]],
-		},
-		fields=["name", "title", "transaction_type", "amount", "due_date"],
+		filters={"company": company, "status": ["in", ["Planned", "Pending", "Overdue"]]},
+		fields=["name", "title", "transaction_type", "due_date", "amount", "target_account", "preferred_payment_account"],
+		order_by="due_date asc",
 		ignore_permissions=True,
 	)
-	for p in planned:
-		amt = flt(p.amount)
+	for pt in planned_txs:
+		amt = flt(pt.amount, 2)
 		if amt <= 0:
 			continue
-		delta = amt if p.transaction_type == "Income" else -amt
+		tx_tp = (pt.transaction_type or "Expense").strip()
+		pay_acc = pt.preferred_payment_account
+		tgt_acc = pt.target_account
+		impact = None
+		if tx_tp == "Income":
+			if not liquid_accounts or tgt_acc in liquid_accounts or pay_acc in liquid_accounts:
+				impact = amt
+		elif tx_tp == "Expense":
+			if not liquid_accounts or pay_acc in liquid_accounts or tgt_acc in liquid_accounts:
+				impact = -amt
+		else:
+			pay_liq = pay_acc in liquid_accounts if pay_acc else False
+			tgt_liq = tgt_acc in liquid_accounts if tgt_acc else False
+			if pay_liq and not tgt_liq:
+				impact = -amt
+			elif tgt_liq and not pay_liq:
+				impact = amt
+		if impact is None or abs(impact) < 0.01:
+			continue
+		due_d = getdate(pt.due_date) if pt.due_date else today_d
+		if due_d > end_d:
+			continue
+		eff_date_str = today_str if due_d < today_d else str(due_d)
+		due_tag = " [Overdue]" if due_d < today_d else ""
 		events.append({
-			"date": str(p.due_date),
-			"title": p.title or p.name,
+			"date": eff_date_str,
+			"title": f"{pt.title or pt.name}{due_tag}"[:120],
 			"source": "Planned",
-			"kind": "inflow" if delta > 0 else "outflow",
-			"amount": round(delta, 2),
+			"amount": round(impact, 2),
+			"sort_priority": 1,
 		})
 
-	# 3) Active Lease Agreements (expected rent inflow on day 5 of each upcoming month)
+	# 4. Active Lease Agreements (expected rent inflows on day 5 of each upcoming month)
 	leases = frappe.get_all(
 		"Lease Agreement",
 		filters={"owner_company": company, "status": "Active"},
@@ -329,21 +401,72 @@ def get_cashflow_forecast(days=60):
 		rent = flt(l.monthly_rent)
 		if rent <= 0:
 			continue
-		l_end = getdate(l.end_date) if l.end_date else end_dt
-		m_cur = date(start_dt.year, start_dt.month, min(5, 28))
-		if m_cur < start_dt:
+		l_end = getdate(l.end_date) if l.end_date else end_d
+		m_cur = date(today_d.year, today_d.month, min(5, 28))
+		if m_cur <= today_d:
 			m_cur = add_months(m_cur, 1)
-		while m_cur <= end_dt and m_cur <= l_end:
+		while m_cur <= end_d and m_cur <= l_end:
 			events.append({
 				"date": str(m_cur),
 				"title": f"Rent: {l.property} ({l.tenant})",
 				"source": "Lease",
-				"kind": "inflow",
 				"amount": round(rent, 2),
+				"sort_priority": 2,
 			})
 			m_cur = add_months(m_cur, 1)
 
-	events.sort(key=lambda e: (e["date"], e["source"], e["title"]))
+	# 5. Optional Assumed Monthly Expenditure (with annual inflation %)
+	if monthly_exp > 0:
+		m_year, m_month = today_d.year, today_d.month
+		while True:
+			last_day = calendar.monthrange(m_year, m_month)[1]
+			occ_d = datetime.date(m_year, m_month, last_day)
+			if occ_d > end_d:
+				break
+			if occ_d > today_d:
+				yrs_elapsed = (occ_d - today_d).days / 365.25
+				adj_exp = round(monthly_exp * ((1.0 + infl_rate / 100.0) ** yrs_elapsed), 2)
+				events.append({
+					"date": str(occ_d),
+					"title": "Assumed Monthly Expenditure",
+					"source": "Budget",
+					"amount": -adj_exp,
+					"sort_priority": 3,
+				})
+			m_month += 1
+			if m_month > 12:
+				m_month = 1
+				m_year += 1
+
+	events.sort(key=lambda e: (e["date"], e["sort_priority"], e["title"]))
+	return {
+		"from_date": today_str,
+		"to_date": end_str,
+		"opening_balance": round(opening_bal, 2),
+		"events": events,
+	}
+
+
+@frappe.whitelist()
+def get_cashflow_forecast(days=60):
+	"""Project daily liquid balance across 30/60/90 days using the shared cash flow event builder."""
+	company, _can_write = _resolve_portal_company()
+	horizon = max(7, min(120, cint(days or 60)))
+	start_dt = getdate(today())
+	end_dt = add_days(start_dt, horizon)
+
+	built = build_liquid_cashflow_events(company, end_dt)
+	starting_balance = built["opening_balance"]
+	events = [
+		{
+			"date": e["date"],
+			"title": e["title"],
+			"source": e["source"],
+			"kind": "inflow" if e["amount"] > 0 else "outflow",
+			"amount": e["amount"],
+		}
+		for e in built["events"]
+	]
 
 	by_date = {}
 	for ev in events:

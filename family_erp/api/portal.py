@@ -2987,49 +2987,31 @@ def delete_recurring_rule(name):
 @frappe.whitelist()
 def get_fund_flow(monthly_expense=50000, inflation=0, years=2):
 	"""
-	Projects liquid (Bank + Cash) funds availability over the requested horizon,
-	combining current liquid balance, future-dated submitted JEs, active Family Recurring Rules,
-	and an optional assumed monthly expenditure (with optional annual inflation).
+	Projects liquid (Bank + Cash) funds availability over the requested horizon
+	using the shared `build_liquid_cashflow_events` engine (exact parity with Cash Flow Forecast).
 	"""
 	import calendar
 	import datetime
-	from family_erp.recurring import advance_run_date
+	from family_erp.api.planning import build_liquid_cashflow_events
 
-	company, can_write = _resolve_portal_company()
-	monthly_exp = abs(flt(monthly_expense))
-	infl_rate = max(flt(inflation), 0.0)
+	company, _can_write = _resolve_portal_company()
 	horizon_years = min(max(cint(years) or 2, 1), 10)
-
-	today_str = today()
-	today_d = getdate(today_str)
-	forecast_end_d = datetime.date(today_d.year + horizon_years, today_d.month, min(today_d.day, calendar.monthrange(today_d.year + horizon_years, today_d.month)[1]))
-	forecast_end_str = str(forecast_end_d)
-
-	liquid_accounts = set(
-		frappe.get_all(
-			"Account",
-			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-			pluck="name",
-		)
+	today_d = getdate(today())
+	forecast_end_d = datetime.date(
+		today_d.year + horizon_years,
+		today_d.month,
+		min(today_d.day, calendar.monthrange(today_d.year + horizon_years, today_d.month)[1]),
 	)
 
-	# 1. Opening Liquid Balance as of today()
-	opening_bal = 0.0
-	if liquid_accounts:
-		opening_bal = flt(
-			frappe.db.sql(
-				"""
-				SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
-				FROM `tabGL Entry` gle
-				WHERE gle.company = %(company)s
-					AND gle.is_cancelled = 0
-					AND gle.posting_date <= %(today)s
-					AND gle.account IN %(accounts)s
-				""",
-				{"company": company, "today": today_str, "accounts": tuple(liquid_accounts)},
-			)[0][0],
-			2,
-		)
+	built = build_liquid_cashflow_events(
+		company,
+		forecast_end_d,
+		monthly_expense=monthly_expense,
+		inflation=inflation,
+	)
+	opening_bal = built["opening_balance"]
+	today_str = built["from_date"]
+	forecast_end_str = built["to_date"]
 
 	rows = [
 		{
@@ -3040,162 +3022,17 @@ def get_fund_flow(monthly_expense=50000, inflation=0, years=2):
 			"sort_priority": 0,
 		}
 	]
-
-	# 2. Future-dated submitted Journal Entries affecting liquid accounts
-	if liquid_accounts:
-		future_jes = frappe.db.sql(
-			"""
-			SELECT
-				je.name,
-				je.posting_date,
-				COALESCE(NULLIF(je.user_remark, ''), je.remark, je.name) AS description,
-				ROUND(COALESCE(SUM(jea.debit - jea.credit), 0), 2) AS net_impact
-			FROM `tabJournal Entry` je
-			INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-			WHERE je.company = %(company)s
-				AND je.docstatus = 1
-				AND je.posting_date > %(today)s
-				AND je.posting_date <= %(end_date)s
-				AND jea.account IN %(accounts)s
-			GROUP BY je.name, je.posting_date, description
-			HAVING ABS(net_impact) >= 0.01
-			ORDER BY je.posting_date ASC
-			""",
-			{"company": company, "today": today_str, "end_date": forecast_end_str, "accounts": tuple(liquid_accounts)},
-			as_dict=True,
-		)
-		for j in future_jes:
-			rows.append(
-				{
-					"date": str(j.posting_date),
-					"description": j.description[:120],
-					"source": "Scheduled",
-					"net_impact": flt(j.net_impact, 2),
-					"sort_priority": 1,
-				}
-			)
-
-	# 3. Active Family Recurring Rules forecast
-	rules = frappe.get_all(
-		"Family Recurring Rule",
-		filters={"company": company, "is_active": 1},
-		fields=[
-			"name", "rule_name", "tx_type", "amount", "from_account", "to_account",
-			"frequency", "repeat_interval", "day_of_month", "max_occurrences", "repetitions_done",
-			"start_date", "end_date", "next_run_date",
-		],
-	)
-	for r in rules:
-		from_liq = r.from_account in liquid_accounts
-		to_liq = (r.to_account in liquid_accounts) if r.to_account else False
-		if from_liq and to_liq:
-			continue
-		if not from_liq and not to_liq:
-			continue
-		impact = flt(r.amount, 2) if to_liq else -flt(r.amount, 2)
-		if abs(impact) < 0.01:
-			continue
-
-		cur = getdate(r.next_run_date or r.start_date or today_d)
-		while cur <= today_d:
-			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
-
-		done = cint(r.repetitions_done)
-		max_occ = cint(r.max_occurrences)
-		guard = 0
-		while cur <= forecast_end_d and guard < 4000:
-			guard += 1
-			if r.end_date and cur > getdate(r.end_date):
-				break
-			if max_occ > 0 and done >= max_occ:
-				break
-			rows.append(
-				{
-					"date": str(cur),
-					"description": f"{r.rule_name} ({r.frequency})",
-					"source": "Recurring",
-					"net_impact": impact,
-					"sort_priority": 2,
-				}
-			)
-			done += 1
-			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
-
-	# 3b. Planned Transactions (all open Planned items, whether due_date is past or future)
-	planned_txs = frappe.get_all(
-		"Planned Transaction",
-		filters={"company": company, "status": "Planned"},
-		fields=[
-			"name", "title", "transaction_type", "due_date", "amount",
-			"target_account", "preferred_payment_account",
-		],
-		order_by="due_date asc",
-	)
-	for pt in planned_txs:
-		amt = flt(pt.amount, 2)
-		if amt <= 0:
-			continue
-		tx_tp = (pt.transaction_type or "Expense").strip()
-		pay_acc = pt.preferred_payment_account
-		tgt_acc = pt.target_account
-		impact = None
-		if tx_tp == "Income":
-			if tgt_acc in liquid_accounts or pay_acc in liquid_accounts:
-				impact = amt
-		elif tx_tp == "Expense":
-			if pay_acc in liquid_accounts or tgt_acc in liquid_accounts:
-				impact = -amt
-		else:
-			pay_liq = pay_acc in liquid_accounts if pay_acc else False
-			tgt_liq = tgt_acc in liquid_accounts if tgt_acc else False
-			if pay_liq and not tgt_liq:
-				impact = -amt
-			elif tgt_liq and not pay_liq:
-				impact = amt
-		if impact is None or abs(impact) < 0.01:
-			continue
-		due_d = getdate(pt.due_date) if pt.due_date else today_d
-		if due_d > forecast_end_d:
-			continue
-		eff_date_str = today_str if due_d < today_d else str(due_d)
-		due_tag = " [Overdue]" if due_d < today_d else ""
+	for ev in built["events"]:
 		rows.append(
 			{
-				"date": eff_date_str,
-				"description": f"{pt.title or pt.name}{due_tag}"[:120],
-				"source": "Planned",
-				"net_impact": impact,
-				"sort_priority": 1,
+				"date": ev["date"],
+				"description": ev["title"],
+				"source": ev["source"],
+				"net_impact": ev["amount"],
+				"sort_priority": ev["sort_priority"],
 			}
 		)
 
-	# 4. Assumed Monthly Expenditure (with optional annual inflation)
-	if monthly_exp > 0:
-		m_year, m_month = today_d.year, today_d.month
-		while True:
-			last_day = calendar.monthrange(m_year, m_month)[1]
-			occ_d = datetime.date(m_year, m_month, last_day)
-			if occ_d > forecast_end_d:
-				break
-			if occ_d > today_d:
-				yrs_elapsed = (occ_d - today_d).days / 365.25
-				adj_exp = round(monthly_exp * ((1.0 + infl_rate / 100.0) ** yrs_elapsed), 2)
-				rows.append(
-					{
-						"date": str(occ_d),
-						"description": "Assumed Monthly Expenditure",
-						"source": "Budget",
-						"net_impact": -adj_exp,
-						"sort_priority": 3,
-					}
-				)
-			m_month += 1
-			if m_month > 12:
-				m_month = 1
-				m_year += 1
-
-	# 5. Sort & compute running balance
-	rows.sort(key=lambda x: (x["date"], x["sort_priority"], x["description"]))
 	running = 0.0
 	min_bal = None
 	min_date = today_str
