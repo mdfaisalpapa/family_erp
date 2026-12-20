@@ -205,6 +205,7 @@ def get_pending_possible_matches(limit=30):
 		as_dict=True,
 	)
 	matches = []
+	dismissed = _read_dismissed_matches(company)
 	for r in rows:
 		if len(matches) >= cint(limit or 30):
 			break
@@ -227,6 +228,8 @@ def get_pending_possible_matches(limit=30):
 		)
 		if candidates:
 			je = candidates[0]
+			if f"{r.name}::{je.voucher_no}" in dismissed:
+				continue
 			matches.append({
 				"row_name": r.name,
 				"log_name": r.log_name,
@@ -340,3 +343,101 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None):
 	frappe.db.set_default(_cc_settings_key(company), json.dumps(data))
 	frappe.db.commit()
 	return {"ok": True, "account": account, "setting": entry}
+
+
+# ---------- 5. Tier-1 Polish APIs: Bulk Review, Dismiss Match, Family Notes (Comments) ----------
+def _dismissed_matches_key(company):
+	return f"family_dismissed_matches::{company}"
+
+
+def _read_dismissed_matches(company):
+	raw = frappe.db.get_default(_dismissed_matches_key(company)) or "[]"
+	try:
+		items = json.loads(raw)
+		return set(items) if isinstance(items, list) else set()
+	except Exception:
+		return set()
+
+
+@frappe.whitelist(methods=["POST"])
+def dismiss_pending_match(row_name, je_name):
+	"""Persist a dismissed (false-positive) Pending Inbox match pair so it stops appearing."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	dis = _read_dismissed_matches(company)
+	dis.add(f"{row_name}::{je_name}")
+	frappe.db.set_default(_dismissed_matches_key(company), json.dumps(sorted(dis)[-1000:]))
+	frappe.db.commit()
+	return {"ok": True}
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_all_jes_reviewed(voucher_nos):
+	"""Bulk-mark a list of Journal Entry voucher names as Reviewed for the locked company."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if isinstance(voucher_nos, str):
+		voucher_nos = json.loads(voucher_nos)
+	if not isinstance(voucher_nos, list) or not voucher_nos:
+		return {"ok": True, "count": 0}
+	valid = frappe.get_all(
+		"Journal Entry",
+		filters={"name": ["in", [str(v) for v in voucher_nos if v]], "company": company, "docstatus": 1},
+		pluck="name",
+	)
+	rev_set = _read_reviewed_set(company)
+	rev_set.update(valid)
+	_write_reviewed_set(company, rev_set)
+	return {"ok": True, "count": len(valid)}
+
+
+@frappe.whitelist()
+def get_tx_comments(voucher_no):
+	"""Return family note/comment thread stored in Frappe's built-in Comment table."""
+	company, _can_write = _resolve_portal_company()
+	je_company = frappe.db.get_value("Journal Entry", voucher_no, "company")
+	if not je_company or je_company != company:
+		frappe.throw(_("Journal Entry does not belong to your company."), frappe.PermissionError)
+	rows = frappe.get_all(
+		"Comment",
+		filters={"reference_doctype": "Journal Entry", "reference_name": voucher_no, "comment_type": "Comment"},
+		fields=["name", "owner", "creation", "content"],
+		order_by="creation asc",
+		limit_page_length=50,
+		ignore_permissions=True,
+	)
+	return {
+		"ok": True,
+		"comments": [
+			{"name": r.name, "by": r.owner, "at": str(r.creation), "content": frappe.utils.strip_html(r.content or "")}
+			for r in rows
+		],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def add_tx_comment(voucher_no, comment):
+	"""Add a family note/comment to a Journal Entry using Frappe's built-in Comment doctype."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	text = str(comment or "").strip()
+	if not text:
+		frappe.throw(_("Comment cannot be empty."))
+	je_company = frappe.db.get_value("Journal Entry", voucher_no, "company")
+	if not je_company or je_company != company:
+		frappe.throw(_("Journal Entry does not belong to your company."), frappe.PermissionError)
+	c = frappe.get_doc({
+		"doctype": "Comment",
+		"comment_type": "Comment",
+		"reference_doctype": "Journal Entry",
+		"reference_name": voucher_no,
+		"content": frappe.utils.escape_html(text[:500]),
+		"comment_email": frappe.session.user,
+	})
+	c.flags.ignore_permissions = True
+	c.insert()
+	frappe.db.commit()
+	return {"ok": True, "name": c.name, "by": c.owner, "at": str(c.creation), "content": text[:500]}

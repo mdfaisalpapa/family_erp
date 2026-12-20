@@ -4310,6 +4310,10 @@ from family_erp.api.tier1 import (  # noqa: F401
 	link_pending_row_to_je,
 	get_cc_settings,
 	save_cc_setting,
+	dismiss_pending_match,
+	mark_all_jes_reviewed,
+	get_tx_comments,
+	add_tx_comment,
 )
 
 from family_erp.api.insights import (  # noqa: F401

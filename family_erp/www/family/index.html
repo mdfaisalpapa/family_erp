@@ -241,6 +241,10 @@
               <div id="tx-tag-dropdown" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40; max-height: 220px; overflow-y: auto; background: white; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12); padding: 0.3rem;"></div>
             </div>
             <input type="search" id="tx-search" class="date-input" placeholder="Search description, account, JV..." oninput="debouncedLoadTransactions()" style="min-width: 190px;">
+            <button type="button" id="tx-needs-review-btn" class="btn btn-outline" style="padding:0.35rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="if(window.toggleNeedsReviewFilter) toggleNeedsReviewFilter()">Needs Review</button>
+            {% if can_write %}
+            <button type="button" id="tx-mark-all-reviewed-btn" class="btn btn-primary" style="display:none;padding:0.35rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="if(window.markVisibleTxAllReviewed) markVisibleTxAllReviewed()">Mark All Reviewed</button>
+            {% endif %}
             <button type="button" class="btn btn-outline" style="padding:0.35rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="exportTransactionsCsvUI()">Export CSV</button>
           </div>
         </div>
@@ -2159,6 +2163,16 @@
               </label>
             </div>
             <div id="txd-attachments" style="margin-top:0.35rem;font-size:0.82rem;color:var(--text-muted);">Loading...</div>
+          </div>
+          <div class="tx-detail-cell" style="grid-column: 1 / -1;">
+            <div class="tx-detail-lbl">Family Notes / Comments</div>
+            <div id="txd-comments-list" style="display:grid;gap:0.3rem;margin-bottom:0.4rem;"></div>
+            {% if can_write %}
+            <div style="display:flex;gap:0.35rem;">
+              <input type="text" id="txd-comment-input" class="form-control" placeholder="Add a quick note for family review..." style="font-size:0.78rem;padding:0.25rem 0.5rem;" onkeydown="if(event.key==='Enter'){event.preventDefault();if(window.postTxCommentUI) postTxCommentUI();}">
+              <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.76rem;white-space:nowrap;" onclick="if(window.postTxCommentUI) postTxCommentUI()">Post</button>
+            </div>
+            {% endif %}
           </div>
         </div>
 
@@ -7987,8 +8001,9 @@ function _hasRuleForLog(log) {
             </div>
             <span class="pie-period-badge">${g.pct}%</span>
           </div>
-          <div style="height:8px;background:#e2e8f0;border-radius:999px;overflow:hidden;">
+          <div style="position:relative;height:8px;background:#e2e8f0;border-radius:999px;overflow:visible;">
             <div style="height:100%;width:${Math.min(100, g.pct)}%;background:${barColor};border-radius:999px;"></div>
+            ${typeof window.computeGoalPacePct === 'function' && window.computeGoalPacePct(g) !== null ? `<div class="cat-pace-marker" style="left:${window.computeGoalPacePct(g)}%;" title="Calendar pace toward target date"></div>` : ''}
           </div>
           <div style="display:flex;justify-content:space-between;font-size:0.76rem;font-variant-numeric:tabular-nums;">
             <span><strong>${escHtml(fmtInr(g.current_amount))}</strong> saved</span>
@@ -9707,6 +9722,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=1"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
 </body>
 </html>

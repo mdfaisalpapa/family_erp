@@ -1,4 +1,4 @@
-/* Tier-1 bundle UI: Safe to Spend, Reviewed toggle, Since Last Run due banner, Side-by-side Pending Match card, Goal Sinking-Fund target, CC Due Dates & Pay Card */
+/* Tier-1 bundle UI (Complete): Safe to Spend, Reviewed workflow + bulk + Notes thread, Since Last Run modal + dismiss, Side-by-side Pending Match + Dismiss, Goal Sinking-Fund + pace marker, CC Cycle Progress + Due Dates + Pay Card */
 (function () {
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -14,8 +14,10 @@
     if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
   }
 
-  // ---------- 1. Home: Safe to Spend Strip + Since Last Run Due Banner ----------
   let _reviewedSet = new Set();
+  let _lastDueData = { due_rules: [], unbilled_leases: [], current_month: '' };
+  let _needsReviewFilterOn = false;
+
   async function _refreshReviewedCache() {
     try {
       const r = await fetch('/api/method/family_erp.api.portal.get_reviewed_jes', { credentials: 'same-origin' });
@@ -23,6 +25,142 @@
       _reviewedSet = new Set((j.message && j.message.reviewed) || []);
     } catch (_) {}
   }
+
+  // ---------- 1. Home: Safe to Spend Strip + Since Last Run Due Banner ----------
+  window.openNeedsReviewTransactions = function () {
+    _needsReviewFilterOn = true;
+    if (typeof window.showTab === 'function') window.showTab('transactions');
+    setTimeout(() => {
+      _syncNeedsReviewFilterBtn();
+      applyNeedsReviewDomFilter();
+    }, 220);
+  };
+
+  window.toggleNeedsReviewFilter = function () {
+    _needsReviewFilterOn = !_needsReviewFilterOn;
+    _syncNeedsReviewFilterBtn();
+    applyNeedsReviewDomFilter();
+  };
+
+  function _syncNeedsReviewFilterBtn() {
+    const btn = document.getElementById('tx-needs-review-btn');
+    const markAll = document.getElementById('tx-mark-all-reviewed-btn');
+    if (btn) {
+      btn.classList.toggle('btn-primary', _needsReviewFilterOn);
+      btn.classList.toggle('btn-outline', !_needsReviewFilterOn);
+      btn.textContent = _needsReviewFilterOn ? 'Needs Review ✓' : 'Needs Review';
+    }
+    if (markAll) {
+      markAll.style.display = _needsReviewFilterOn ? 'inline-flex' : 'none';
+    }
+  }
+
+  window.applyNeedsReviewDomFilter = function () {
+    const rows = document.querySelectorAll('#tab-transactions .clickable-tx-row, #tx-list-container [data-voucher]');
+    rows.forEach((row) => {
+      const v = row.dataset.voucher || (row.getAttribute('onclick') || '').match(/openTxDetailModal\('([^']+)'\)/)?.[1] || '';
+      if (!v) return;
+      row.style.display = (_needsReviewFilterOn && _reviewedSet.has(v)) ? 'none' : '';
+    });
+  };
+
+  window.markVisibleTxAllReviewed = async function () {
+    const vouchers = [];
+    document.querySelectorAll('#tab-transactions .clickable-tx-row, #tx-list-container [data-voucher]').forEach((row) => {
+      if (row.style.display === 'none') return;
+      const v = row.dataset.voucher || (row.getAttribute('onclick') || '').match(/openTxDetailModal\('([^']+)'\)/)?.[1] || '';
+      if (v && !_reviewedSet.has(v)) vouchers.push(v);
+    });
+    if (!vouchers.length) { toast('No unreviewed visible transactions.', 'info'); return; }
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.mark_all_jes_reviewed', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ voucher_nos: JSON.stringify(vouchers) }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to mark all reviewed', 'error'); return; }
+      vouchers.forEach((v) => _reviewedSet.add(v));
+      toast(`Marked ${vouchers.length} transaction(s) reviewed`, 'success');
+      applyNeedsReviewDomFilter();
+      window.loadHomeTier1Widgets();
+    } catch (_) {
+      toast('Network error marking reviewed', 'error');
+    }
+  };
+
+  window.dismissDueBannerSession = function () {
+    try { sessionStorage.setItem('family_due_banner_dismissed', '1'); } catch (_) {}
+    const el = document.getElementById('home-due-review-banner');
+    if (el) el.style.display = 'none';
+  };
+
+  window.openSinceLastRunModal = function () {
+    let m = document.getElementById('due-review-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'due-review-modal';
+      m.className = 'modal-backdrop';
+      m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
+      document.body.appendChild(m);
+    }
+    const rules = _lastDueData.due_rules || [];
+    const leases = _lastDueData.unbilled_leases || [];
+    const rulesHtml = rules.length
+      ? `<div style="margin-bottom:0.85rem;">
+          <div style="font-size:0.78rem;font-weight:700;margin-bottom:0.35rem;">Due Recurring Rules (${rules.length})</div>
+          <div style="display:grid;gap:0.35rem;">${rules.map((r) => `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.4rem 0.55rem;border:1px solid var(--border-color);border-radius:8px;font-size:0.78rem;cursor:pointer;">
+            <input type="checkbox" class="due-rule-chk" value="${esc(r.name)}" checked>
+            <span style="flex:1;"><strong>${esc(r.rule_name || r.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(r.frequency)} · Due ${esc(r.next_run_date)}</div></span>
+            <strong>${esc(inr(r.amount))}</strong>
+          </label>`).join('')}</div>
+          <div style="display:flex;justify-content:flex-end;margin-top:0.5rem;">
+            <button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="postSelectedDueRules()">Post Selected Rules</button>
+          </div>
+        </div>`
+      : '';
+    const leasesHtml = leases.length
+      ? `<div>
+          <div style="font-size:0.78rem;font-weight:700;margin-bottom:0.35rem;">Unbilled Leases for ${esc(_lastDueData.current_month)} (${leases.length})</div>
+          <div style="display:grid;gap:0.3rem;margin-bottom:0.5rem;">${leases.map((l) => `<div style="display:flex;justify-content:space-between;align-items:center;padding:0.38rem 0.55rem;border:1px solid var(--border-color);border-radius:8px;font-size:0.77rem;">
+            <span><strong>${esc(l.property)}</strong> (${esc(l.tenant)})</span>
+            <strong>${esc(inr(l.monthly_rent))}</strong>
+          </div>`).join('')}</div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="document.getElementById('due-review-modal').classList.remove('open');showTab('properties')">Open Properties &rarr;</button>
+          </div>
+        </div>`
+      : '';
+    m.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+      <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Since Last Run — Due Items</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('due-review-modal').classList.remove('open')">&times;</button></div>
+      ${rulesHtml}${leasesHtml}
+      ${(!rules.length && !leases.length) ? '<div style="font-size:0.82rem;color:var(--text-muted);">All caught up!</div>' : ''}
+    </div>`;
+    m.classList.add('open');
+  };
+
+  window.postSelectedDueRules = async function () {
+    const names = Array.from(document.querySelectorAll('.due-rule-chk:checked')).map((c) => c.value);
+    if (!names.length) { toast('Select at least one rule.', 'warning'); return; }
+    let ok = 0;
+    for (const nm of names) {
+      try {
+        const r = await fetch('/api/method/family_erp.api.portal.run_recurring_rule_now', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+          credentials: 'same-origin',
+          body: JSON.stringify({ name: nm }),
+        });
+        if (r.ok) ok++;
+      } catch (_) {}
+    }
+    const m = document.getElementById('due-review-modal');
+    if (m) m.classList.remove('open');
+    toast(`Posted ${ok}/${names.length} due recurring rule(s)`, ok === names.length ? 'success' : 'warning');
+    window.loadHomeTier1Widgets();
+    if (typeof window.loadDashboard === 'function') window.loadDashboard();
+  };
 
   window.loadHomeTier1Widgets = async function () {
     const stsEl = document.getElementById('home-safe-to-spend-strip');
@@ -37,7 +175,7 @@
         if (m.ok) {
           const safeColor = m.safe_to_spend < 0 ? 'var(--danger-text)' : 'var(--success-text)';
           const revPill = m.needs_review_count > 0
-            ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;color:var(--warning-text);border-color:rgba(245,158,11,0.45);" onclick="showTab('transactions')">Needs Review (${m.needs_review_count}) &rarr;</button>`
+            ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;color:var(--warning-text);border-color:rgba(245,158,11,0.45);" onclick="openNeedsReviewTransactions()">Needs Review (${m.needs_review_count}) &rarr;</button>`
             : `<span class="pie-period-badge" style="color:var(--success-text);">All Reviewed &#10003;</span>`;
           stsEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.75rem;flex-wrap:wrap;">
             <div>
@@ -53,28 +191,24 @@
     }
 
     if (dueEl) {
+      let dismissed = false;
+      try { dismissed = sessionStorage.getItem('family_due_banner_dismissed') === '1'; } catch (_) {}
+      if (dismissed) { dueEl.style.display = 'none'; return; }
       try {
         const r = await fetch('/api/method/family_erp.api.portal.get_due_review_items', { credentials: 'same-origin' });
         const j = await r.json();
         const m = j.message || {};
+        _lastDueData = m;
         if (m.ok && m.total_due > 0) {
           const parts = [];
-          if ((m.due_rules || []).length) {
-            parts.push(`<strong>${m.due_rules.length}</strong> recurring rule${m.due_rules.length === 1 ? '' : 's'} due`);
-          }
-          if ((m.unbilled_leases || []).length) {
-            parts.push(`<strong>${m.unbilled_leases.length}</strong> rent bill${m.unbilled_leases.length === 1 ? '' : 's'} not generated for ${esc(m.current_month)}`);
-          }
-          const links = [];
-          if ((m.due_rules || []).length) {
-            links.push(`<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.72rem;" onclick="showTab('automation')">Review Recurring &rarr;</button>`);
-          }
-          if ((m.unbilled_leases || []).length) {
-            links.push(`<button type="button" class="btn btn-primary" style="padding:0.18rem 0.5rem;font-size:0.72rem;" onclick="showTab('properties')">Generate Rent Bills &rarr;</button>`);
-          }
+          if ((m.due_rules || []).length) parts.push(`<strong>${m.due_rules.length}</strong> recurring rule${m.due_rules.length === 1 ? '' : 's'} due`);
+          if ((m.unbilled_leases || []).length) parts.push(`<strong>${m.unbilled_leases.length}</strong> rent bill${m.unbilled_leases.length === 1 ? '' : 's'} not generated for ${esc(m.current_month)}`);
           dueEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.79rem;">
             <div>&#9200; <strong>Since Last Run:</strong> ${parts.join(' &middot; ')}</div>
-            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">${links.join('')}</div>
+            <div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary" style="padding:0.18rem 0.55rem;font-size:0.72rem;" onclick="openSinceLastRunModal()">Review &amp; Post (${m.total_due})</button>
+              <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.72rem;" title="Dismiss for this session" onclick="dismissDueBannerSession()">&times;</button>
+            </div>
           </div>`;
           dueEl.style.display = 'block';
         } else {
@@ -84,14 +218,16 @@
     }
   };
 
-  // ---------- 2. Reviewed ✓ Toggle inside Transaction Detail Modal ----------
+  // ---------- 2. Reviewed ✓ Toggle + Family Notes Thread in Transaction Details ----------
   window.syncTxDetailReviewedBtn = function (voucherNo) {
     const btn = document.getElementById('txd-reviewed-btn');
-    if (!btn || !voucherNo) return;
-    const isRev = _reviewedSet.has(voucherNo);
-    btn.textContent = isRev ? 'Reviewed ✓' : 'Mark Reviewed';
-    btn.classList.toggle('btn-primary', isRev);
-    btn.classList.toggle('btn-outline', !isRev);
+    if (btn && voucherNo) {
+      const isRev = _reviewedSet.has(voucherNo);
+      btn.textContent = isRev ? 'Reviewed ✓' : 'Mark Reviewed';
+      btn.classList.toggle('btn-primary', isRev);
+      btn.classList.toggle('btn-outline', !isRev);
+    }
+    if (voucherNo) window.loadTxComments(voucherNo);
   };
 
   window.toggleCurrentTxReviewed = async function () {
@@ -117,7 +253,47 @@
     }
   };
 
-  // ---------- 3. Side-by-Side Possible Match Card in Pending Inbox ----------
+  window.loadTxComments = async function (voucherNo) {
+    const el = document.getElementById('txd-comments-list');
+    if (!el || !voucherNo) return;
+    el.innerHTML = '<span style="color:var(--text-muted);font-size:0.74rem;">Loading notes...</span>';
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.get_tx_comments?voucher_no=${encodeURIComponent(voucherNo)}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const items = (j.message && j.message.comments) || [];
+      el.innerHTML = items.length
+        ? items.map((c) => `<div style="padding:0.28rem 0.45rem;border-left:2px solid var(--primary);background:var(--bg-soft);border-radius:4px;font-size:0.75rem;"><div>${esc(c.content)}</div><div style="font-size:0.67rem;color:var(--text-muted);">${esc(c.by)} &middot; ${esc(String(c.at || '').slice(0, 16))}</div></div>`).join('')
+        : '<span style="color:var(--text-muted);font-size:0.74rem;">No family notes yet.</span>';
+    } catch (_) {
+      el.innerHTML = '';
+    }
+  };
+
+  window.postTxCommentUI = async function () {
+    const voucherNo = (typeof currentDetailVoucher !== 'undefined') ? currentDetailVoucher : '';
+    const inp = document.getElementById('txd-comment-input');
+    const text = inp ? inp.value.trim() : '';
+    if (!voucherNo || !text) return;
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.add_tx_comment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ voucher_no: voucherNo, comment: text }),
+      });
+      if (r.ok) {
+        inp.value = '';
+        window.loadTxComments(voucherNo);
+        toast('Note added', 'success');
+      } else {
+        toast('Failed to add note', 'error');
+      }
+    } catch (_) {
+      toast('Network error adding note', 'error');
+    }
+  };
+
+  // ---------- 3. Side-by-Side Possible Match Card + Dismiss ----------
   window.loadPendingPossibleMatches = async function () {
     const wrap = document.getElementById('pending-possible-matches');
     if (!wrap) return;
@@ -137,7 +313,10 @@
           <div style="min-width:0;"><strong>Statement Row</strong> · ${esc(m.tx_date)} · <strong>${esc(inr(m.amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.narration || '-')} (${esc(m.target_account)})</div></div>
           <div style="font-weight:700;color:var(--primary);">&harr;</div>
           <div style="min-width:0;"><strong><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(m.je_name)}')">${esc(m.je_name)}</button></strong> · ${esc(m.je_date)} · <strong>${esc(inr(m.je_amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.je_remark || '-')}${m.je_ref ? ` · Ref ${esc(m.je_ref)}` : ''}</div></div>
-          <button type="button" class="btn btn-primary" style="padding:0.2rem 0.55rem;font-size:0.72rem;white-space:nowrap;" onclick="linkPendingMatchUI('${esc(m.row_name)}', '${esc(m.je_name)}')">Link</button>
+          <div style="display:flex;gap:0.3rem;white-space:nowrap;">
+            <button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.72rem;" onclick="linkPendingMatchUI('${esc(m.row_name)}', '${esc(m.je_name)}')">Link</button>
+            <button type="button" class="btn btn-outline" style="padding:0.2rem 0.42rem;font-size:0.72rem;" title="Not a match" onclick="dismissPendingMatchUI('${esc(m.row_name)}', '${esc(m.je_name)}')">Dismiss</button>
+          </div>
         </div>`).join('')}</div>
       </details>`;
     } catch (_) {
@@ -162,7 +341,22 @@
     }
   };
 
-  // ---------- 4. Goal Sinking-Fund Monthly Target Calculator ----------
+  window.dismissPendingMatchUI = async function (rowName, jeName) {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.dismiss_pending_match', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ row_name: rowName, je_name: jeName }),
+      });
+      if (r.ok) {
+        toast('Match dismissed', 'info');
+        window.loadPendingPossibleMatches();
+      }
+    } catch (_) {}
+  };
+
+  // ---------- 4. Goal Sinking-Fund Target + Pace Marker ----------
   window.computeGoalSinkingHint = function (g) {
     if (!g || !g.target_date) return '';
     const rem = Number(g.target_amount || 0) - Number(g.current_amount || 0);
@@ -176,7 +370,17 @@
     return `Save <strong>${esc(inr(perMonth))}/mo</strong> (${months} mo left)`;
   };
 
-  // ---------- 5. Server-Persisted Credit Card Settings, Due Dates & 1-Click Pay Card ----------
+  window.computeGoalPacePct = function (g) {
+    if (!g || !g.target_date) return null;
+    const now = new Date();
+    const tgt = new Date(g.target_date + 'T00:00:00');
+    const start = g.creation ? new Date(String(g.creation).slice(0, 10) + 'T00:00:00') : new Date(now.getFullYear(), 0, 1);
+    const span = tgt - start;
+    if (span <= 0) return null;
+    return Math.max(2, Math.min(98, Math.round(((now - start) / span) * 100)));
+  };
+
+  // ---------- 5. Credit Card Cycle Progress + Due Dates + Default-Bank Pay Card ----------
   let _ccSettingsCache = {};
   function _daysUntilDayOfMonth(dayNum) {
     const d = Number(dayNum || 0);
@@ -189,6 +393,16 @@
       candidate.setFullYear(nextMo.getFullYear(), nextMo.getMonth(), Math.min(d, new Date(nextMo.getFullYear(), nextMo.getMonth() + 1, 0).getDate()));
     }
     return Math.ceil((candidate - now) / 86400000);
+  }
+  function _cycleProgress(stmtDay) {
+    const d = Number(stmtDay || 0);
+    if (d < 1 || d > 31) return null;
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+    const curDay = now.getDate();
+    const elapsed = curDay >= d ? (curDay - d) : ((30 - d) + curDay);
+    const dayOfCycle = Math.max(1, Math.min(30, elapsed + 1));
+    return { day: dayOfCycle, pct: Math.round((dayOfCycle / 30) * 100) };
   }
 
   window.openCcSettingModal = function (acct, acctName) {
@@ -247,7 +461,13 @@
     setTimeout(() => {
       const trBtn = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="Transfer"]');
       if (trBtn && typeof window.setModalTxType === 'function') window.setModalTxType('Transfer', trBtn);
-      if (typeof window.setModalAccountValue === 'function') window.setModalAccountValue('tx-to-account', acct, true);
+      if (typeof window.setModalAccountValue === 'function') {
+        // Auto-select default bank account if available
+        const defBank = (typeof portalPrefsCache !== 'undefined' && portalPrefsCache && portalPrefsCache.default_from_account)
+          || ((typeof formOptionsCache !== 'undefined' && formOptionsCache && formOptionsCache.bank_cash && formOptionsCache.bank_cash[0]) ? formOptionsCache.bank_cash[0].name : '');
+        if (defBank) window.setModalAccountValue('tx-from-account', defBank, true);
+        window.setModalAccountValue('tx-to-account', acct, true);
+      }
       const amtEl = document.getElementById('tx-amount');
       if (amtEl && owed > 0) amtEl.value = String(Math.round(owed * 100) / 100);
       const descEl = document.getElementById('tx-description');
@@ -255,7 +475,6 @@
     }, 180);
   };
 
-  // Enhance loadCreditCardCycles to use server-saved settings + Due-in-N-days + Pay Card button
   window.loadCreditCardCycles = async function () {
     const grid = document.getElementById('cc-cycles-grid');
     const badge = document.getElementById('cc-total-owed-badge');
@@ -284,6 +503,7 @@
         const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
         const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
         const dueDays = _daysUntilDayOfMonth(cfg.due_day);
+        const cyc = _cycleProgress(cfg.stmt_day);
         const dueBadge = dueDays !== null
           ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">Due in ${dueDays}d</span>`
           : '';
@@ -299,6 +519,10 @@
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
             <strong style="font-size:1.1rem;font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
           </div>
+          ${cyc ? `<div>
+            <div style="display:flex;justify-content:space-between;font-size:0.7rem;color:var(--text-muted);margin-bottom:0.15rem;"><span>Cycle progress: Day ${cyc.day} of 30</span><span>${cyc.pct}%</span></div>
+            <div class="cat-track" style="height:5px;"><div class="cat-fill" style="width:${cyc.pct}%;background:var(--primary-light);"></div></div>
+          </div>` : ''}
           ${utilPct !== null ? `<div>
             <div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.2rem;"><span>Utilization: ${utilPct}%</span><span>Limit: ${esc(inr(lim))}</span></div>
             <div class="cat-track"><div class="cat-fill ${utilCls}" style="width:${utilPct}%;"></div></div>
@@ -317,7 +541,6 @@
     }
   };
 
-  // Auto-load Home Tier-1 widgets once page is ready
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => setTimeout(() => window.loadHomeTier1Widgets(), 350));
   } else {
