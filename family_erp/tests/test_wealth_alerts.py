@@ -51,6 +51,16 @@ class TestWealthAndAlerts(unittest.TestCase):
 			(datetime.date(2026, 1, 1), 112000.0),
 		]
 		self.assertAlmostEqual(compute_xirr(cfs), 12.0, places=1)
+		# Same-date cashflows should return None rather than a bogus 12.0%
+		self.assertIsNone(compute_xirr([
+			(datetime.date(2025, 1, 1), -100000.0),
+			(datetime.date(2025, 1, 1), 112000.0),
+		]))
+		# Negative return scenario (tests bisection fallback if Newton steps out of bounds)
+		self.assertAlmostEqual(compute_xirr([
+			(datetime.date(2025, 1, 1), -100000.0),
+			(datetime.date(2026, 1, 1), 60000.0),
+		]), -40.0, places=1)
 
 	def test_compute_fifo_gains_stcg_and_ltcg(self):
 		lots = [

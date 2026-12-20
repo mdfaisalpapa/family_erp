@@ -100,10 +100,13 @@ def log_reward_points(card_id, delta, entry_type="earn", note=""):
 	if not card:
 		frappe.throw(_("Reward card not found."), frappe.DoesNotExistError)
 	raw_d = abs(flt(delta))
-	signed = raw_d if entry_type == "earn" else -raw_d
+	etype = str(entry_type or "earn").lower()
+	if etype not in ("earn", "redeem", "expire"):
+		frappe.throw(_("Invalid reward entry type."))
+	signed = raw_d if etype == "earn" else -raw_d
 	card["points"] = round(max(0.0, flt(card.get("points")) + signed), 1)
 	hist = card.setdefault("history", [])
-	hist.insert(0, {"date": str(today()), "type": entry_type, "delta": round(signed, 1), "note": str(note or "")[:80]})
+	hist.insert(0, {"date": str(today()), "type": etype, "delta": round(signed, 1), "note": str(note or "")[:80]})
 	card["history"] = hist[:20]
 	_wr(_rewards_key(company), cards)
 	return {"ok": True, "card": card}
@@ -125,7 +128,7 @@ def _lots_key(company):
 
 
 def compute_xirr(cashflows):
-	"""Compute annualized XIRR % from list of (date_obj, amount) using Newton-Raphson.
+	"""Compute annualized XIRR % from list of (date_obj, amount) using Newton-Raphson with bisection fallback.
 	Negative amounts = buys/outflows; positive = sells/dividends/current valuation.
 	"""
 	if not cashflows or len(cashflows) < 2:
@@ -135,28 +138,53 @@ def compute_xirr(cashflows):
 		return None
 	d0 = cfs[0][0]
 	years = [((d - d0).days / 365.0) for d, _ in cfs]
+	if max(years) <= 0:
+		return None
 	amts = [a for _, a in cfs]
 
+	def _npv(r):
+		return sum(a / ((1.0 + r) ** t) for t, a in zip(years, amts))
+
 	rate = 0.12
+	converged = False
 	for _ in range(80):
 		npv = 0.0
 		dnpv = 0.0
 		for t, a in zip(years, amts):
 			denom = (1.0 + rate) ** t
 			if denom <= 0:
-				return None
+				break
 			npv += a / denom
 			dnpv -= t * a / (denom * (1.0 + rate))
 		if abs(dnpv) < 1e-10:
 			break
 		new_rate = rate - (npv / dnpv)
 		if new_rate <= -0.99 or new_rate > 10.0:
-			return None
+			break
 		if abs(new_rate - rate) < 1e-6:
 			rate = new_rate
+			converged = True
 			break
 		rate = new_rate
-	return round(rate * 100.0, 2)
+
+	if converged and abs(_npv(rate)) < 1e-2:
+		return round(rate * 100.0, 2)
+
+	# Bisection fallback for steep/multi-lot cashflows
+	lo, hi = -0.95, 5.0
+	f_lo, f_hi = _npv(lo), _npv(hi)
+	if f_lo * f_hi > 0:
+		return None
+	for _ in range(100):
+		mid = (lo + hi) / 2.0
+		f_mid = _npv(mid)
+		if abs(f_mid) < 1e-6 or (hi - lo) < 1e-6:
+			return round(mid * 100.0, 2)
+		if f_lo * f_mid <= 0:
+			hi, f_hi = mid, f_mid
+		else:
+			lo, f_lo = mid, f_mid
+	return round(((lo + hi) / 2.0) * 100.0, 2)
 
 
 def compute_fifo_gains(lots):
@@ -245,11 +273,14 @@ def save_investment_lot(lot_json):
 	units = round(max(0.0, flt(d.get("units"))), 4)
 	price = round(max(0.0, flt(d.get("price"))), 4)
 	amt = round(max(0.0, flt(d.get("amount"))) or (units * price), 2)
+	lot_type = str(d.get("lot_type") or "Buy").title()
+	if lot_type not in ("Buy", "Sell", "Dividend"):
+		frappe.throw(_("Invalid lot type."))
 	entry = {
 		"id": str(d.get("id") or "").strip() or uuid.uuid4().hex[:10],
 		"date": str(d.get("date") or today())[:10],
 		"symbol": sym[:60],
-		"lot_type": str(d.get("lot_type") or "Buy").title(),
+		"lot_type": lot_type,
 		"units": units,
 		"price": price,
 		"amount": amt,
@@ -309,9 +340,19 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if not has_cross_company_property_access(frappe.session.user):
+		frappe.throw(_("Cross-company access is required to book inter-company dues."), frappe.PermissionError)
+	settings_primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	if settings_primary and company != settings_primary:
+		frappe.throw(_("Inter-company dues must be booked from the primary company ({0}).").format(settings_primary), frappe.PermissionError)
+	valid_types = ("Expense Paid on Behalf", "Settlement Received", "Advance Given", "Refund on Behalf")
+	if transaction_type not in valid_types:
+		frappe.throw(_("Invalid Family Transaction type."))
 	target_owner = str(owner_company or "").strip()
 	if not target_owner or target_owner == company:
 		frappe.throw(_("Select a different family owner company."))
+	if not frappe.db.exists("Company", target_owner):
+		frappe.throw(_("Company '{0}' does not exist.").format(target_owner))
 	amt = round(flt(amount), 2)
 	if amt <= 0:
 		frappe.throw(_("Amount must be greater than zero."))

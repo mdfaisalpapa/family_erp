@@ -279,7 +279,15 @@
       document.getElementById('on-behalf-modal').classList.remove('open');
       toast(`Booked Family Transaction ${m.family_transaction}`, 'success');
     } else {
-      toast('Failed to book family due (check company mapping).', 'error');
+      let msg = 'Failed to book family due (check company mapping).';
+      try {
+        if (j._server_messages) {
+          const parsed = JSON.parse(j._server_messages);
+          const first = JSON.parse(parsed[0] || '{}');
+          if (first.message) msg = first.message;
+        }
+      } catch (_) {}
+      toast(msg, 'error');
     }
   };
 })();
