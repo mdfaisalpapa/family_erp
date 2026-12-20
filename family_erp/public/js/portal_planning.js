@@ -203,8 +203,97 @@
   // ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
   let _cfDays = 60;
   let _lastPrediction = null;
+  let _predictCtx = { targetInputId: '', reloadFnName: '' };
+  let _openPredictCats = new Set();
+
+  function _renderPredictLogicBody(d) {
+    const body = document.getElementById('cf-predict-logic-body');
+    if (!body) return;
+    if (!d || !d.ok || !d.months_analyzed) {
+      body.innerHTML = 'Not enough completed expense months yet to compute a prediction.';
+      return;
+    }
+    const canW = Boolean(d.can_write);
+    const hasExcl = (d.excluded_accounts_count || 0) > 0 || (d.excluded_vouchers_count || 0) > 0;
+    const rowsHtml = (d.monthly_series || []).map((x) => {
+      const changed = x.raw_total !== undefined && Math.abs(x.raw_total - x.total) > 0.01;
+      return `<tr style="border-bottom:1px solid var(--border-color);">
+        <td style="padding:0.26rem;">${esc(x.month)}</td>
+        <td align="right" style="padding:0.26rem;font-variant-numeric:tabular-nums;font-weight:600;">${esc(inr(x.total))}${changed ? ` <span style="font-size:0.68rem;color:var(--text-muted);text-decoration:line-through;">${esc(inr(x.raw_total))}</span>` : ''}</td>
+      </tr>`;
+    }).join('');
+
+    const catsHtml = (d.categories || []).map((c) => {
+      const isOpen = _openPredictCats.has(c.account);
+      const txsHtml = (c.txs || []).map((tx) => {
+        const disabled = !canW || tx.account_excluded;
+        const checked = !(tx.excluded || tx.account_excluded);
+        const rowStyle = (tx.excluded || tx.account_excluded) ? 'opacity:0.5;text-decoration:line-through;' : '';
+        return `<div style="display:flex;align-items:center;gap:0.45rem;padding:0.22rem 0.3rem;border-bottom:1px solid var(--border-subtle);font-size:0.73rem;${rowStyle}">
+          <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} title="Include in Auto-Predict" onchange="togglePredictExclusionUI('voucher', '${esc(tx.voucher)}', !this.checked)">
+          <span style="white-space:nowrap;color:var(--text-muted);">${esc(tx.date.slice(5))}</span>
+          <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(tx.remark)}">
+            <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openRefOrDesk('${esc(tx.voucher)}')">${esc(tx.voucher)}</button>
+            ${tx.remark ? ` &middot; ${esc(tx.remark)}` : ''}
+          </span>
+          <strong style="white-space:nowrap;font-variant-numeric:tabular-nums;">${esc(inr(tx.amount))}</strong>
+        </div>`;
+      }).join('');
+
+      const catStyle = c.excluded ? 'opacity:0.55;' : '';
+      return `<details ${isOpen ? 'open' : ''} ontoggle="if(this.open){_openPredictCats.add('${esc(c.account)}')}else{_openPredictCats.delete('${esc(c.account)}')}" style="border:1px solid var(--border-color);border-radius:7px;padding:0.32rem 0.5rem;background:var(--bg-soft);${catStyle}">
+        <summary style="cursor:pointer;display:flex;align-items:center;gap:0.45rem;list-style:none;font-size:0.77rem;">
+          <input type="checkbox" ${c.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} title="Include entire category in Auto-Predict" onclick="event.stopPropagation();togglePredictExclusionUI('account', '${esc(c.account)}', !this.checked)">
+          <span style="flex:1;min-width:0;font-weight:600;${c.excluded ? 'text-decoration:line-through;' : ''}">${esc(c.account_name)} <span style="font-weight:400;color:var(--text-muted);font-size:0.7rem;">(${c.count} tx)</span></span>
+          <strong style="font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(c.included_total))}</strong>
+          ${c.included_total !== c.total ? `<span style="font-size:0.68rem;color:var(--text-muted);text-decoration:line-through;white-space:nowrap;">${esc(inr(c.total))}</span>` : ''}
+        </summary>
+        <div style="margin-top:0.35rem;padding-top:0.25rem;border-top:1px dashed var(--border-color);max-height:175px;overflow-y:auto;">${txsHtml}</div>
+      </details>`;
+    }).join('');
+
+    const exclBanner = hasExcl
+      ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;padding:0.38rem 0.6rem;margin-bottom:0.65rem;border:1px solid rgba(245,158,11,0.4);background:var(--warning-bg);color:var(--warning-text);border-radius:7px;font-size:0.74rem;">
+          <span>Excluded <strong>${esc(inr(d.excluded_total))}</strong> (${d.excluded_accounts_count} cat, ${d.excluded_vouchers_count} tx) &middot; Unfiltered median: ${esc(inr(d.unfiltered_median))}</span>
+          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="resetPredictExclusionsUI()">Reset All</button>` : ''}
+        </div>`
+      : '';
+
+    const applyBtn = _predictCtx.targetInputId
+      ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="applyPredictedExpenseFromModal('${esc(_predictCtx.targetInputId)}', '${esc(_predictCtx.reloadFnName || '')}', ${Number(d.recommended || 0)})">Apply ${esc(inr(d.recommended))}/mo</button>`
+      : '';
+
+    body.innerHTML = `
+      <div style="padding:0.5rem 0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);margin-bottom:0.65rem;color:var(--text-main);font-size:0.76rem;">
+        <strong>Formula:</strong> <code>max(0, 6-Mo Median &minus; Recurring Expense Rules/mo)</code>
+        <span style="color:var(--text-muted);display:block;margin-top:0.2rem;">Last ${d.months_analyzed} completed months (excludes current partial month). Uncheck any one-off category or transaction below.</span>
+      </div>
+      ${exclBanner}
+      <div class="aging-strip" style="margin-bottom:0.65rem;">
+        <div class="aging-tile"><span>6-Mo Median</span><strong>${esc(inr(d.median_monthly))}</strong></div>
+        <div class="aging-tile"><span>Less Recurring</span><strong>&minus;${esc(inr(d.recurring_monthly_exp))}</strong></div>
+        <div class="aging-tile"><span>Recommended</span><strong style="color:var(--primary);">${esc(inr(d.recommended))}</strong></div>
+      </div>
+      <div style="font-size:0.72rem;color:var(--text-muted);margin-bottom:0.45rem;">
+        Avg: <strong>${esc(inr(d.avg_monthly))}</strong> &middot; Weighted Recent: <strong>${esc(inr(d.weighted_recent))}</strong>
+      </div>
+      <details style="margin-bottom:0.65rem;">
+        <summary style="cursor:pointer;font-size:0.75rem;color:var(--primary);font-weight:600;">Monthly Totals (${d.months_analyzed} mo)</summary>
+        <table style="width:100%;font-size:0.75rem;border-collapse:collapse;margin-top:0.3rem;">
+          <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.24rem;">Month</th><th align="right" style="padding:0.24rem;">Included Expense</th></tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </details>
+      <div style="font-size:0.78rem;font-weight:700;color:var(--text-main);margin-bottom:0.35rem;">Categories Included (click to drill down &amp; exclude one-offs)</div>
+      <div style="display:grid;gap:0.35rem;max-height:290px;overflow-y:auto;padding-right:2px;margin-bottom:0.75rem;">${catsHtml}</div>
+      <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
+        <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="document.getElementById('cf-predict-logic-modal').classList.remove('open')">Close</button>
+        ${applyBtn}
+      </div>`;
+  }
 
   window.openPredictLogicModal = async function (targetInputId, reloadFnName) {
+    _predictCtx = { targetInputId: targetInputId || '', reloadFnName: reloadFnName || '' };
     let m = document.getElementById('cf-predict-logic-modal');
     if (!m) {
       m = document.createElement('div');
@@ -213,67 +302,62 @@
       m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
       document.body.appendChild(m);
     }
-    m.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+    m.innerHTML = `<div class="modal-dialog" style="max-width:620px;width:96%;">
       <div class="modal-header">
         <h3 style="margin:0;font-size:1rem;">How Auto-Predict Works</h3>
         <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('cf-predict-logic-modal').classList.remove('open')">&times;</button>
       </div>
-      <div id="cf-predict-logic-body" style="font-size:0.81rem;color:var(--text-muted);">Loading live breakdown...</div>
+      <div id="cf-predict-logic-body" style="font-size:0.81rem;color:var(--text-muted);max-height:76vh;overflow-y:auto;">Loading live breakdown...</div>
     </div>`;
     m.classList.add('open');
 
-    let d = _lastPrediction;
-    if (!d) {
-      try {
-        const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
-        const j = await r.json();
-        d = j.message || null;
-        if (d && d.ok) _lastPrediction = d;
-      } catch (_) {}
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+      const j = await r.json();
+      _lastPrediction = j.message || null;
+      _renderPredictLogicBody(_lastPrediction);
+    } catch (_) {
+      const body = document.getElementById('cf-predict-logic-body');
+      if (body) body.innerHTML = 'Failed to load breakdown.';
     }
-    const body = document.getElementById('cf-predict-logic-body');
-    if (!body) return;
-    if (!d || !d.ok || !d.months_analyzed) {
-      body.innerHTML = 'Not enough completed expense months yet to compute a prediction.';
-      return;
-    }
-
-    const rowsHtml = (d.monthly_series || []).map((x) => `
-      <tr style="border-bottom:1px solid var(--border-color);">
-        <td style="padding:0.28rem;">${esc(x.month)}</td>
-        <td align="right" style="padding:0.28rem;font-variant-numeric:tabular-nums;font-weight:600;">${esc(inr(x.total))}</td>
-      </tr>`).join('');
-
-    const applyBtn = targetInputId
-      ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="applyPredictedExpenseFromModal('${esc(targetInputId)}', '${esc(reloadFnName || '')}', ${Number(d.recommended || 0)})">Apply ${esc(inr(d.recommended))}/mo</button>`
-      : '';
-
-    body.innerHTML = `
-      <div style="padding:0.55rem 0.7rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);margin-bottom:0.7rem;color:var(--text-main);">
-        <strong>Formula:</strong> <code>max(0, 6-Mo Median &minus; Recurring Expense Rules/mo)</code>
-        <ul style="margin:0.4rem 0 0 1.1rem;padding:0;font-size:0.76rem;color:var(--text-muted);display:grid;gap:0.2rem;">
-          <li>Uses the last <strong>${d.months_analyzed} completed calendar months</strong> (current partial month is excluded).</li>
-          <li>Uses <strong>Median</strong> instead of average so one-off spikes don&rsquo;t inflate the estimate.</li>
-          <li>Subtracts active <strong>Recurring Expense Rules</strong> (monthly equivalent) to prevent double-counting.</li>
-        </ul>
-      </div>
-      <div class="aging-strip" style="margin-bottom:0.7rem;">
-        <div class="aging-tile"><span>6-Mo Median</span><strong>${esc(inr(d.median_monthly))}</strong></div>
-        <div class="aging-tile"><span>Less Recurring</span><strong>&minus;${esc(inr(d.recurring_monthly_exp))}</strong></div>
-        <div class="aging-tile"><span>Recommended</span><strong style="color:var(--primary);">${esc(inr(d.recommended))}</strong></div>
-      </div>
-      <div style="font-size:0.73rem;color:var(--text-muted);margin-bottom:0.5rem;">
-        For reference — Simple Avg: <strong>${esc(inr(d.avg_monthly))}</strong> &middot; Recency-Weighted Avg: <strong>${esc(inr(d.weighted_recent))}</strong>
-      </div>
-      <table style="width:100%;font-size:0.77rem;border-collapse:collapse;margin-bottom:0.75rem;">
-        <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.28rem;">Month</th><th align="right" style="padding:0.28rem;">Total Expense</th></tr></thead>
-        <tbody>${rowsHtml}</tbody>
-      </table>
-      <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
-        <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="document.getElementById('cf-predict-logic-modal').classList.remove('open')">Close</button>
-        ${applyBtn}
-      </div>`;
   };
+
+  window.togglePredictExclusionUI = async function (kind, refId, excluded) {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.toggle_predict_exclusion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ kind, ref_id: refId, excluded: excluded ? 1 : 0 }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc || !j.message) { toast('Failed to update exclusion', 'error'); return; }
+      _lastPrediction = j.message;
+      _renderPredictLogicBody(_lastPrediction);
+    } catch (_) {
+      toast('Network error updating exclusion', 'error');
+    }
+  };
+
+  window.resetPredictExclusionsUI = async function () {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.toggle_predict_exclusion', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ kind: 'account', ref_id: '', reset: 1 }),
+      });
+      const j = await r.json();
+      if (r.ok && j.message) {
+        _lastPrediction = j.message;
+        _renderPredictLogicBody(_lastPrediction);
+        toast('All exclusions reset', 'info');
+      }
+    } catch (_) {}
+  };
+
+  // Expose _openPredictCats on window for inline ontoggle handlers
+  window._openPredictCats = _openPredictCats;
 
   window.applyPredictedExpenseFromModal = function (targetInputId, reloadFnName, val) {
     const inp = document.getElementById(targetInputId);

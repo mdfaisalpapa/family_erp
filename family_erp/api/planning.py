@@ -447,55 +447,168 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 	}
 
 
+def _predict_excl_key(company):
+	return f"family_predict_exclusions::{company}"
+
+
+def _read_predict_exclusions(company):
+	import json
+	raw = frappe.db.get_default(_predict_excl_key(company)) or "{}"
+	try:
+		d = json.loads(raw)
+		return {
+			"accounts": set(d.get("accounts") or []),
+			"vouchers": set(d.get("vouchers") or []),
+		}
+	except Exception:
+		return {"accounts": set(), "vouchers": set()}
+
+
+def _write_predict_exclusions(company, excl):
+	import json
+	payload = {
+		"accounts": sorted(excl["accounts"])[:500],
+		"vouchers": sorted(excl["vouchers"])[:1000],
+	}
+	frappe.db.set_default(_predict_excl_key(company), json.dumps(payload))
+	frappe.db.commit()
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_predict_exclusion(kind, ref_id, excluded=1, reset=0):
+	"""Include/exclude a category account or one-off voucher from Auto-Predict, and return updated prediction."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if cint(reset):
+		_write_predict_exclusions(company, {"accounts": set(), "vouchers": set()})
+		return predict_monthly_expense(6)
+	kind = str(kind or "").strip()
+	ref_id = str(ref_id or "").strip()
+	if kind not in ("account", "voucher") or not ref_id:
+		frappe.throw(_("Invalid exclusion parameters."))
+	excl = _read_predict_exclusions(company)
+	bucket = "accounts" if kind == "account" else "vouchers"
+	if cint(excluded):
+		excl[bucket].add(ref_id)
+	else:
+		excl[bucket].discard(ref_id)
+	_write_predict_exclusions(company, excl)
+	return predict_monthly_expense(6)
+
+
 @frappe.whitelist()
 def predict_monthly_expense(months=6):
-	"""Predict typical monthly non-recurring expense from historical completed-month Expense GL trends."""
-	company, _can_write = _resolve_portal_company()
+	"""Predict typical monthly non-recurring expense from historical completed-month Expense GL trends, supporting category & one-off voucher exclusions."""
+	company, can_write = _resolve_portal_company()
 	m_count = max(2, min(12, cint(months or 6)))
 	today_d = getdate(today())
 	# Exclude current partial month so averages aren't artificially low
 	cur_month_start = date(today_d.year, today_d.month, 1)
 	start_dt = add_months(cur_month_start, -m_count)
 
-	rows = frappe.db.sql(
-		"""SELECT DATE_FORMAT(gle.posting_date, '%%Y-%%m') AS ym,
-		          ROUND(COALESCE(SUM(gle.debit - gle.credit), 0), 2) AS total
+	excl = _read_predict_exclusions(company)
+	excl_accts = excl["accounts"]
+	excl_vouchers = excl["vouchers"]
+
+	gl_rows = frappe.db.sql(
+		"""SELECT gle.posting_date,
+		          DATE_FORMAT(gle.posting_date, '%%Y-%%m') AS ym,
+		          gle.voucher_no AS voucher,
+		          gle.account,
+		          acc.account_name,
+		          COALESCE(NULLIF(je.user_remark, ''), gle.remarks, '') AS remark,
+		          ROUND(gle.debit - gle.credit, 2) AS amount
 		   FROM `tabGL Entry` gle
 		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+		   LEFT JOIN `tabJournal Entry` je ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
 		     AND acc.root_type = 'Expense'
 		     AND gle.posting_date >= %s AND gle.posting_date < %s
-		   GROUP BY ym
-		   ORDER BY ym ASC""",
+		   ORDER BY gle.posting_date DESC""",
 		(company, str(start_dt), str(cur_month_start)),
 		as_dict=True,
 	)
 
-	totals = [flt(r.total) for r in rows if flt(r.total) > 0]
-	monthly_series = [{"month": r.ym, "total": round(flt(r.total), 2)} for r in rows if flt(r.total) > 0]
-	if not totals:
+	if not gl_rows:
 		return {
 			"ok": True,
+			"can_write": can_write,
 			"months_analyzed": 0,
 			"monthly_series": [],
 			"avg_monthly": 0.0,
 			"median_monthly": 0.0,
+			"unfiltered_median": 0.0,
 			"weighted_recent": 0.0,
 			"recurring_monthly_exp": 0.0,
 			"recommended": 0.0,
 			"raw_recommended": 0.0,
+			"excluded_total": 0.0,
+			"excluded_accounts_count": len(excl_accts),
+			"excluded_vouchers_count": len(excl_vouchers),
+			"categories": [],
 		}
 
-	avg_monthly = round(sum(totals) / len(totals), 2)
-	s_totals = sorted(totals)
-	mid = len(s_totals) // 2
-	median_monthly = round(
-		s_totals[mid] if len(s_totals) % 2 == 1 else (s_totals[mid - 1] + s_totals[mid]) / 2.0,
-		2,
-	)
-	# Linearly weighted average giving higher weight to more recent months
-	weights = list(range(1, len(totals) + 1))
-	weighted_recent = round(sum(v * w for v, w in zip(totals, weights)) / sum(weights), 2)
+	raw_by_month = {}
+	filt_by_month = {}
+	cats = {}
+	excluded_total = 0.0
+
+	for r in gl_rows:
+		amt = flt(r.amount)
+		if amt == 0:
+			continue
+		ym = r.ym
+		raw_by_month[ym] = raw_by_month.get(ym, 0.0) + amt
+
+		acct_excl = r.account in excl_accts
+		vch_excl = r.voucher in excl_vouchers
+		is_excl = acct_excl or vch_excl
+		if is_excl:
+			excluded_total += amt
+		else:
+			filt_by_month[ym] = filt_by_month.get(ym, 0.0) + amt
+
+		c = cats.setdefault(r.account, {
+			"account": r.account,
+			"account_name": r.account_name or r.account,
+			"total": 0.0,
+			"included_total": 0.0,
+			"count": 0,
+			"excluded": acct_excl,
+			"txs": [],
+		})
+		c["total"] += amt
+		if not is_excl:
+			c["included_total"] += amt
+		c["count"] += 1
+		c["txs"].append({
+			"voucher": r.voucher,
+			"date": str(r.posting_date),
+			"remark": (r.remark or "")[:90],
+			"amount": round(amt, 2),
+			"excluded": vch_excl,
+			"account_excluded": acct_excl,
+		})
+
+	def _median(vals):
+		if not vals:
+			return 0.0
+		sv = sorted(vals)
+		mid = len(sv) // 2
+		return sv[mid] if len(sv) % 2 == 1 else (sv[mid - 1] + sv[mid]) / 2.0
+
+	# Preserve all months that had raw expense activity (so fully-excluded months stay visible as 0 or positive)
+	all_months = sorted(raw_by_month.keys())
+	raw_totals = [max(0.0, raw_by_month[m]) for m in all_months]
+	filt_totals = [max(0.0, filt_by_month.get(m, 0.0)) for m in all_months]
+	monthly_series = [{"month": m, "total": round(max(0.0, filt_by_month.get(m, 0.0)), 2), "raw_total": round(max(0.0, raw_by_month[m]), 2)} for m in all_months]
+
+	avg_monthly = round(sum(filt_totals) / len(filt_totals), 2) if filt_totals else 0.0
+	median_monthly = round(_median(filt_totals), 2)
+	unfiltered_median = round(_median(raw_totals), 2)
+	weights = list(range(1, len(filt_totals) + 1))
+	weighted_recent = round(sum(v * w for v, w in zip(filt_totals, weights)) / sum(weights), 2) if filt_totals else 0.0
 
 	# Subtract monthly equivalent of active recurring expense rules to prevent double-counting
 	rec_rules = frappe.get_all(
@@ -523,18 +636,39 @@ def predict_monthly_expense(months=6):
 			rec_monthly += amt / iv
 	rec_monthly = round(rec_monthly, 2)
 
+	cat_list = []
+	for c in cats.values():
+		# Sort transactions largest-first so one-off spikes surface at the top!
+		c_txs = sorted(c["txs"], key=lambda x: -abs(x["amount"]))[:30]
+		cat_list.append({
+			"account": c["account"],
+			"account_name": c["account_name"],
+			"total": round(c["total"], 2),
+			"included_total": round(c["included_total"], 2),
+			"count": c["count"],
+			"excluded": c["excluded"],
+			"txs": c_txs,
+		})
+	cat_list.sort(key=lambda x: -abs(x["total"]))
+
 	raw_rec = round(median_monthly, 0)
 	net_rec = round(max(0.0, median_monthly - rec_monthly), 0)
 	return {
 		"ok": True,
-		"months_analyzed": len(totals),
+		"can_write": can_write,
+		"months_analyzed": len(all_months),
 		"monthly_series": monthly_series,
 		"avg_monthly": avg_monthly,
 		"median_monthly": median_monthly,
+		"unfiltered_median": unfiltered_median,
 		"weighted_recent": weighted_recent,
 		"recurring_monthly_exp": rec_monthly,
 		"raw_recommended": raw_rec,
 		"recommended": net_rec,
+		"excluded_total": round(excluded_total, 2),
+		"excluded_accounts_count": len(excl_accts),
+		"excluded_vouchers_count": len(excl_vouchers),
+		"categories": cat_list,
 	}
 
 
