@@ -202,6 +202,88 @@
 
   // ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
   let _cfDays = 60;
+  let _lastPrediction = null;
+
+  window.openPredictLogicModal = async function (targetInputId, reloadFnName) {
+    let m = document.getElementById('cf-predict-logic-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'cf-predict-logic-modal';
+      m.className = 'modal-backdrop';
+      m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
+      document.body.appendChild(m);
+    }
+    m.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;font-size:1rem;">How Auto-Predict Works</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('cf-predict-logic-modal').classList.remove('open')">&times;</button>
+      </div>
+      <div id="cf-predict-logic-body" style="font-size:0.81rem;color:var(--text-muted);">Loading live breakdown...</div>
+    </div>`;
+    m.classList.add('open');
+
+    let d = _lastPrediction;
+    if (!d) {
+      try {
+        const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+        const j = await r.json();
+        d = j.message || null;
+        if (d && d.ok) _lastPrediction = d;
+      } catch (_) {}
+    }
+    const body = document.getElementById('cf-predict-logic-body');
+    if (!body) return;
+    if (!d || !d.ok || !d.months_analyzed) {
+      body.innerHTML = 'Not enough completed expense months yet to compute a prediction.';
+      return;
+    }
+
+    const rowsHtml = (d.monthly_series || []).map((x) => `
+      <tr style="border-bottom:1px solid var(--border-color);">
+        <td style="padding:0.28rem;">${esc(x.month)}</td>
+        <td align="right" style="padding:0.28rem;font-variant-numeric:tabular-nums;font-weight:600;">${esc(inr(x.total))}</td>
+      </tr>`).join('');
+
+    const applyBtn = targetInputId
+      ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="applyPredictedExpenseFromModal('${esc(targetInputId)}', '${esc(reloadFnName || '')}', ${Number(d.recommended || 0)})">Apply ${esc(inr(d.recommended))}/mo</button>`
+      : '';
+
+    body.innerHTML = `
+      <div style="padding:0.55rem 0.7rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);margin-bottom:0.7rem;color:var(--text-main);">
+        <strong>Formula:</strong> <code>max(0, 6-Mo Median &minus; Recurring Expense Rules/mo)</code>
+        <ul style="margin:0.4rem 0 0 1.1rem;padding:0;font-size:0.76rem;color:var(--text-muted);display:grid;gap:0.2rem;">
+          <li>Uses the last <strong>${d.months_analyzed} completed calendar months</strong> (current partial month is excluded).</li>
+          <li>Uses <strong>Median</strong> instead of average so one-off spikes don&rsquo;t inflate the estimate.</li>
+          <li>Subtracts active <strong>Recurring Expense Rules</strong> (monthly equivalent) to prevent double-counting.</li>
+        </ul>
+      </div>
+      <div class="aging-strip" style="margin-bottom:0.7rem;">
+        <div class="aging-tile"><span>6-Mo Median</span><strong>${esc(inr(d.median_monthly))}</strong></div>
+        <div class="aging-tile"><span>Less Recurring</span><strong>&minus;${esc(inr(d.recurring_monthly_exp))}</strong></div>
+        <div class="aging-tile"><span>Recommended</span><strong style="color:var(--primary);">${esc(inr(d.recommended))}</strong></div>
+      </div>
+      <div style="font-size:0.73rem;color:var(--text-muted);margin-bottom:0.5rem;">
+        For reference — Simple Avg: <strong>${esc(inr(d.avg_monthly))}</strong> &middot; Recency-Weighted Avg: <strong>${esc(inr(d.weighted_recent))}</strong>
+      </div>
+      <table style="width:100%;font-size:0.77rem;border-collapse:collapse;margin-bottom:0.75rem;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.28rem;">Month</th><th align="right" style="padding:0.28rem;">Total Expense</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
+        <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="document.getElementById('cf-predict-logic-modal').classList.remove('open')">Close</button>
+        ${applyBtn}
+      </div>`;
+  };
+
+  window.applyPredictedExpenseFromModal = function (targetInputId, reloadFnName, val) {
+    const inp = document.getElementById(targetInputId);
+    if (inp) inp.value = String(Math.round(Number(val || 0)));
+    const m = document.getElementById('cf-predict-logic-modal');
+    if (m) m.classList.remove('open');
+    toast(`Applied monthly expense: ${inr(val)}`, 'success');
+    if (reloadFnName && typeof window[reloadFnName] === 'function') window[reloadFnName]();
+  };
+
   window.autoPredictMonthlyExpense = async function (targetInputId, hintElId, reloadFnName) {
     const inp = document.getElementById(targetInputId);
     const hint = document.getElementById(hintElId);
@@ -214,10 +296,10 @@
         if (hint) hint.textContent = 'Not enough completed expense months yet to predict.';
         return;
       }
+      _lastPrediction = m;
       if (inp) inp.value = String(Math.round(m.recommended || 0));
       if (hint) {
-        const seriesTxt = (m.monthly_series || []).map((x) => `${x.month}: ${inr(x.total)}`).join(' · ');
-        hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> (non-recurring) · Median ${esc(inr(m.median_monthly))} &minus; Recurring ${esc(inr(m.recurring_monthly_exp))} · Avg ${esc(inr(m.avg_monthly))} · Weighted ${esc(inr(m.weighted_recent))} <span title="${esc(seriesTxt)}">(${m.months_analyzed} mo)</span>`;
+        hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openPredictLogicModal('${esc(targetInputId)}','${esc(reloadFnName || '')}')">How it&rsquo;s calculated</button>`;
       }
       toast(`Predicted monthly expense: ${inr(m.recommended)}`, 'success');
       if (reloadFnName && typeof window[reloadFnName] === 'function') window[reloadFnName]();

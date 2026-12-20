@@ -716,6 +716,7 @@
             <label for="cf-monthly-expense" style="color:var(--text-muted);font-weight:600;white-space:nowrap;">Monthly Expense (&#8377;):</label>
             <input type="number" id="cf-monthly-expense" class="form-control" value="0" min="0" step="100" style="width:125px;padding:0.22rem 0.45rem;font-size:0.78rem;height:auto;" onchange="loadCashflowForecast()">
             <button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.74rem;white-space:nowrap;" onclick="if(window.autoPredictMonthlyExpense) autoPredictMonthlyExpense('cf-monthly-expense','cf-predict-hint','loadCashflowForecast')">Auto-Predict</button>
+            <button type="button" class="acct-link-btn" style="font-size:0.72rem;white-space:nowrap;" onclick="if(window.openPredictLogicModal) openPredictLogicModal('cf-monthly-expense','loadCashflowForecast')">How it&rsquo;s calculated</button>
             <span id="cf-predict-hint" style="font-size:0.72rem;color:var(--text-muted);"></span>
           </div>
           <div id="cf-summary-strip" class="aging-strip"></div>
@@ -746,7 +747,7 @@
                 <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="100">
                 <button type="button" class="btn btn-outline" style="padding:0.42rem 0.6rem;font-size:0.74rem;white-space:nowrap;" onclick="if(window.autoPredictMonthlyExpense) autoPredictMonthlyExpense('ff-monthly-expense','ff-predict-hint','loadFundFlow')">Auto-Predict</button>
               </div>
-              <div id="ff-predict-hint" style="font-size:0.7rem;color:var(--text-muted);margin-top:0.2rem;"></div>
+              <div id="ff-predict-hint" style="font-size:0.7rem;color:var(--text-muted);margin-top:0.2rem;"><button type="button" class="acct-link-btn" style="font-size:0.7rem;" onclick="if(window.openPredictLogicModal) openPredictLogicModal('ff-monthly-expense','loadFundFlow')">How it&rsquo;s calculated</button></div>
             </div>
             <div class="form-field" style="margin: 0; flex: 1 1 130px;">
               <label for="ff-inflation">Inflation (% p.a.)</label>
@@ -9817,7 +9818,7 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=16"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=4"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=5"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
