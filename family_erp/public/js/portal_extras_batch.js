@@ -327,7 +327,7 @@
         </div>
         ${ownersHtml}
         <div class="stmt-rows-table-wrap"><table class="statement-table">
-          <thead><tr><th>Property</th><th>Owner</th><th class="num">Annual Rent</th><th class="num">Tax / Maint</th><th class="num">TNEB (FY)</th><th class="num">Net Inc</th><th class="num">Yield</th></tr></thead>
+          <thead><tr><th>Property</th><th>Owner</th><th class="num">Annual Rent</th><th class="num">Tax / Maint</th><th class="num">TNEB (FY)</th><th class="num">Net Inc</th><th class="num">Yield</th><th class="num">Due</th></tr></thead>
           <tbody>${rows.map((p) => `<tr>
             <td><strong>${esc(p.property)}</strong></td>
             <td style="font-size:0.74rem;color:var(--text-muted);">${esc(p.owner_company)}</td>
@@ -336,6 +336,7 @@
             <td class="num">${esc(inr(p.tneb_amount))}<div style="font-size:0.68rem;color:var(--text-muted);">${p.tneb_units}u</div></td>
             <td class="num" style="font-weight:700;">${esc(inr(p.net_income))}</td>
             <td class="num">${p.yield_pct !== null ? `<strong>${p.yield_pct}%</strong>` : '<span style="color:var(--text-muted);font-size:0.72rem;">Add in Holdings</span>'}</td>
+            <td class="num"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.68rem;white-space:nowrap;" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal(${JSON.stringify(p.owner_company || '').replace(/"/g, '&quot;')}, 0, ${JSON.stringify('Maintenance - ' + (p.property || '')).replace(/"/g, '&quot;')})">On Behalf</button></td>
           </tr>`).join('')}</tbody>
         </table></div>
         <div class="stmt-rows-mobile-cards">${rows.map((p) => `<div class="acct-row" style="justify-content:space-between;gap:0.4rem;">

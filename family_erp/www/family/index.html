@@ -278,6 +278,7 @@
           <button type="button" class="sub-pill" data-subtab="accounts-brs" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
           <button type="button" class="sub-pill" data-subtab="accounts-holdings" onclick="showSubTab('accounts', 'accounts-holdings', this)">Holdings &amp; Net Worth</button>
           <button type="button" class="sub-pill" data-subtab="accounts-loans" onclick="showSubTab('accounts', 'accounts-loans', this)">Loans &amp; EMI</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-rewards" onclick="showSubTab('accounts', 'accounts-rewards', this)">Rewards</button>
         </div>
       </div>
 
@@ -355,6 +356,15 @@
           <div id="holdings-summary-strip" class="aging-strip"></div>
           <div id="holdings-alloc-wrap"></div>
           <div id="holdings-list-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Holdings to load your portfolio...</div>
+          <div style="border-top:1px solid var(--border-color);margin-top:0.9rem;padding-top:0.75rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.5rem;flex-wrap:wrap;gap:0.4rem;">
+              <strong style="font-size:0.9rem;">Investment Lots, XIRR &amp; Capital Gains (STCG / LTCG)</strong>
+              {% if can_write %}
+              <button type="button" class="btn btn-outline" style="padding:0.24rem 0.6rem;font-size:0.75rem;" onclick="if(window.openInvestmentLotModal) openInvestmentLotModal()">+ Log Lot</button>
+              {% endif %}
+            </div>
+            <div id="inv-lots-analytics-body" style="font-size:0.8rem;color:var(--text-muted);">Loading lots...</div>
+          </div>
         </div>
       </div>
 
@@ -371,6 +381,22 @@
           </div>
           <div id="loans-summary-strip" class="aging-strip"></div>
           <div id="loans-list-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Loans &amp; EMI to view amortization...</div>
+        </div>
+      </div>
+
+      <div id="tab-accounts-rewards" class="sub-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              <h3 class="panel-title">Credit Card Reward Points</h3>
+              <div style="font-size:0.75rem;color:var(--text-muted);">Track points balance, &#8377;/pt valuation, expiry dates &amp; earn/redeem log</div>
+            </div>
+            {% if can_write %}
+            <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.openRewardCardModal) openRewardCardModal()">+ Add Card Points</button>
+            {% endif %}
+          </div>
+          <div id="rewards-summary-strip" class="aging-strip"></div>
+          <div id="rewards-grid-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open Rewards to load balances...</div>
         </div>
       </div>
     </div>
@@ -1371,6 +1397,7 @@
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <h3 class="panel-title">Statement Email Rules</h3>
               <div style="display:flex;gap:0.4rem;align-items:center;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="if(window.openAlertTesterModal) openAlertTesterModal()">Alert Tester</button>
                 <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="if(window.openGyftrConfigModal) openGyftrConfigModal()">GyFTR Setup</button>
                 <button type="button" class="btn btn-outline" style="padding:0.3rem 0.65rem;font-size:0.78rem;" onclick="loadStatementData()">Refresh</button>
                 {% if can_write %}
@@ -4253,6 +4280,9 @@ function _hasRuleForLog(log) {
         window.initBrsTab();
       } else if (subTabId === 'accounts-holdings' && typeof window.loadManualHoldings === 'function') {
         window.loadManualHoldings();
+        if (typeof window.loadPortfolioAnalyticsUI === 'function') window.loadPortfolioAnalyticsUI();
+      } else if (subTabId === 'accounts-rewards' && typeof window.loadRewardCardsUI === 'function') {
+        window.loadRewardCardsUI();
       } else if (subTabId === 'tax-pack' && typeof window.loadTaxPack === 'function') {
         window.loadTaxPack();
       } else if (subTabId === 'yoy-variance' && typeof window.loadYoyVariance === 'function') {
@@ -9935,7 +9965,8 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_tier1.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=4"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=1"></script>
 </body>
 </html>

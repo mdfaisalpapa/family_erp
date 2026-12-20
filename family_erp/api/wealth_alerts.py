@@ -1,0 +1,347 @@
+# Copyright (c) 2026, Mohammed Faisal and contributors
+# For license information, please see license.txt
+
+"""Upgrades 1-4 APIs:
+1. Reward Points Tracker (per-card balance, INR value, expiry, earn/redeem/expire log)
+2. Lot-level Investment Tracking (Buy/Sell/Dividend lots, FIFO STCG/LTCG, XIRR)
+3. Instant Email Alert Parser preview & Alert-vs-Statement dedup stats
+4. 1-Click "On Behalf of Owner" paired Family Transaction booking
+"""
+
+import json
+import uuid
+
+import frappe
+from frappe import _
+from frappe.utils import flt, getdate, today
+
+from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.setup.permissions import has_cross_company_property_access
+
+
+def _rd(key, default):
+	raw = frappe.db.get_default(key)
+	if not raw:
+		return default
+	try:
+		v = json.loads(raw)
+		return v if isinstance(v, type(default)) else default
+	except Exception:
+		return default
+
+
+def _wr(key, val):
+	frappe.db.set_default(key, json.dumps(val))
+	frappe.db.commit()
+
+
+# ---------- 1. Credit Card Reward Points Tracker ----------
+def _rewards_key(company):
+	return f"family_reward_cards::{company}"
+
+
+@frappe.whitelist()
+def get_reward_cards():
+	company, can_write = _resolve_portal_company()
+	cards = _rd(_rewards_key(company), [])
+	tot_pts = 0.0
+	tot_val = 0.0
+	for c in cards:
+		pts = flt(c.get("points"))
+		vpp = flt(c.get("value_per_point") or 0.25)
+		c["est_value_inr"] = round(pts * vpp, 2)
+		tot_pts += pts
+		tot_val += c["est_value_inr"]
+	return {
+		"ok": True,
+		"can_write": can_write,
+		"cards": sorted(cards, key=lambda x: -flt(x.get("est_value_inr"))),
+		"total_points": round(tot_pts, 1),
+		"total_value_inr": round(tot_val, 2),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_reward_card(card_json):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	d = json.loads(card_json) if isinstance(card_json, str) else (card_json or {})
+	name = str(d.get("name") or "").strip()
+	if not name:
+		frappe.throw(_("Card name is required."))
+	cid = str(d.get("id") or "").strip() or uuid.uuid4().hex[:10]
+	cards = _rd(_rewards_key(company), [])
+	existing = next((x for x in cards if x.get("id") == cid), None)
+	entry = {
+		"id": cid,
+		"name": name[:60],
+		"program": str(d.get("program") or "Reward Points")[:40],
+		"points": round(max(0.0, flt(d.get("points"))), 1),
+		"value_per_point": round(max(0.01, flt(d.get("value_per_point") or 0.25)), 4),
+		"expiry_date": str(d.get("expiry_date") or "")[:10],
+		"history": (existing.get("history") if existing else []) or [],
+	}
+	if existing:
+		cards[cards.index(existing)] = entry
+	else:
+		cards.append(entry)
+	_wr(_rewards_key(company), cards)
+	return {"ok": True, "card": entry}
+
+
+@frappe.whitelist(methods=["POST"])
+def log_reward_points(card_id, delta, entry_type="earn", note=""):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	cards = _rd(_rewards_key(company), [])
+	card = next((x for x in cards if x.get("id") == str(card_id or "").strip()), None)
+	if not card:
+		frappe.throw(_("Reward card not found."), frappe.DoesNotExistError)
+	raw_d = abs(flt(delta))
+	signed = raw_d if entry_type == "earn" else -raw_d
+	card["points"] = round(max(0.0, flt(card.get("points")) + signed), 1)
+	hist = card.setdefault("history", [])
+	hist.insert(0, {"date": str(today()), "type": entry_type, "delta": round(signed, 1), "note": str(note or "")[:80]})
+	card["history"] = hist[:20]
+	_wr(_rewards_key(company), cards)
+	return {"ok": True, "card": card}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_reward_card(card_id):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	cards = [x for x in _rd(_rewards_key(company), []) if x.get("id") != str(card_id or "").strip()]
+	_wr(_rewards_key(company), cards)
+	return {"ok": True}
+
+
+# ---------- 2. Lot-Level Investment Tracking, FIFO STCG/LTCG & XIRR ----------
+def _lots_key(company):
+	return f"family_investment_lots::{company}"
+
+
+def compute_xirr(cashflows):
+	"""Compute annualized XIRR % from list of (date_obj, amount) using Newton-Raphson.
+	Negative amounts = buys/outflows; positive = sells/dividends/current valuation.
+	"""
+	if not cashflows or len(cashflows) < 2:
+		return None
+	cfs = sorted(cashflows, key=lambda x: x[0])
+	if not (any(a < 0 for _, a in cfs) and any(a > 0 for _, a in cfs)):
+		return None
+	d0 = cfs[0][0]
+	years = [((d - d0).days / 365.0) for d, _ in cfs]
+	amts = [a for _, a in cfs]
+
+	rate = 0.12
+	for _ in range(80):
+		npv = 0.0
+		dnpv = 0.0
+		for t, a in zip(years, amts):
+			denom = (1.0 + rate) ** t
+			if denom <= 0:
+				return None
+			npv += a / denom
+			dnpv -= t * a / (denom * (1.0 + rate))
+		if abs(dnpv) < 1e-10:
+			break
+		new_rate = rate - (npv / dnpv)
+		if new_rate <= -0.99 or new_rate > 10.0:
+			return None
+		if abs(new_rate - rate) < 1e-6:
+			rate = new_rate
+			break
+		rate = new_rate
+	return round(rate * 100.0, 2)
+
+
+def compute_fifo_gains(lots):
+	"""Compute FIFO realized STCG (<=365d) vs LTCG (>365d) and total dividends from lots."""
+	ordered = sorted(lots, key=lambda x: str(x.get("date") or ""))
+	buy_queues = {}
+	stcg = 0.0
+	ltcg = 0.0
+	dividends = 0.0
+	for l in ordered:
+		sym = str(l.get("symbol") or "").strip().upper()
+		tp = str(l.get("lot_type") or "Buy").title()
+		qty = max(0.0, flt(l.get("units")))
+		price = max(0.0, flt(l.get("price")))
+		amt = flt(l.get("amount")) or (qty * price)
+		dt = getdate(l.get("date") or today())
+		if tp == "Dividend":
+			dividends += amt
+		elif tp == "Buy":
+			buy_queues.setdefault(sym, []).append([qty, price, dt])
+		elif tp == "Sell":
+			rem = qty
+			q = buy_queues.get(sym, [])
+			while rem > 1e-6 and q:
+				b_qty, b_price, b_dt = q[0]
+				take = min(rem, b_qty)
+				gain = take * (price - b_price)
+				held_days = (dt - b_dt).days
+				if held_days > 365:
+					ltcg += gain
+				else:
+					stcg += gain
+				rem -= take
+				if b_qty - take <= 1e-6:
+					q.pop(0)
+				else:
+					q[0][0] = b_qty - take
+	return {
+		"stcg": round(stcg, 2),
+		"ltcg": round(ltcg, 2),
+		"total_realized": round(stcg + ltcg, 2),
+		"dividends": round(dividends, 2),
+	}
+
+
+@frappe.whitelist()
+def get_portfolio_analytics():
+	company, can_write = _resolve_portal_company()
+	lots = _rd(_lots_key(company), [])
+	holdings = _rd(f"family_holdings::{company}", [])
+	cur_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
+	fifo = compute_fifo_gains(lots)
+
+	cfs = []
+	for l in lots:
+		tp = str(l.get("lot_type") or "Buy").title()
+		amt = flt(l.get("amount")) or (flt(l.get("units")) * flt(l.get("price")))
+		dt = getdate(l.get("date") or today())
+		if tp == "Buy":
+			cfs.append((dt, -abs(amt)))
+		else:
+			cfs.append((dt, abs(amt)))
+	if cur_val > 0 and cfs:
+		cfs.append((getdate(today()), cur_val))
+	xirr_pct = compute_xirr(cfs)
+
+	return {
+		"ok": True,
+		"can_write": can_write,
+		"lots": sorted(lots, key=lambda x: str(x.get("date") or ""), reverse=True)[:100],
+		"current_holdings_value": round(cur_val, 2),
+		"xirr_pct": xirr_pct,
+		**fifo,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_investment_lot(lot_json):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	d = json.loads(lot_json) if isinstance(lot_json, str) else (lot_json or {})
+	sym = str(d.get("symbol") or "").strip()
+	if not sym:
+		frappe.throw(_("Security / Scheme name is required."))
+	units = round(max(0.0, flt(d.get("units"))), 4)
+	price = round(max(0.0, flt(d.get("price"))), 4)
+	amt = round(max(0.0, flt(d.get("amount"))) or (units * price), 2)
+	entry = {
+		"id": str(d.get("id") or "").strip() or uuid.uuid4().hex[:10],
+		"date": str(d.get("date") or today())[:10],
+		"symbol": sym[:60],
+		"lot_type": str(d.get("lot_type") or "Buy").title(),
+		"units": units,
+		"price": price,
+		"amount": amt,
+		"notes": str(d.get("notes") or "")[:120],
+	}
+	lots = _rd(_lots_key(company), [])
+	lots.append(entry)
+	_wr(_lots_key(company), lots)
+	return {"ok": True, "lot": entry}
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_investment_lot(lot_id):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	lots = [x for x in _rd(_lots_key(company), []) if x.get("id") != str(lot_id or "").strip()]
+	_wr(_lots_key(company), lots)
+	return {"ok": True}
+
+
+# ---------- 3. Alert Parser Tester & Alert-vs-Statement Dedup Stats ----------
+@frappe.whitelist()
+def preview_tx_alert_parse(subject="", body="", from_address=""):
+	from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
+	parsed = parse_tx_alert_email(subject=subject, body=body, from_address=from_address, received_on=str(today()))
+	if not parsed:
+		return {"ok": False, "message": "Email did not look like a debit/credit/UPI transaction alert."}
+	ref_exists_in_logs = False
+	if parsed.get("reference_no"):
+		ref_exists_in_logs = bool(frappe.db.exists("Statement Staged Row", {"reference_no": parsed["reference_no"]}))
+	return {"ok": True, "parsed": parsed, "ref_exists_in_logs": ref_exists_in_logs}
+
+
+@frappe.whitelist()
+def get_alert_vs_statement_stats():
+	company, _can_write = _resolve_portal_company()
+	alert_rows = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabStatement Staged Row` sr
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+		   WHERE l.company = %s AND COALESCE(sr.notes, '') LIKE 'Alert:%%'""",
+		(company,),
+	)[0][0]
+	dedup_by_alert = frappe.db.sql(
+		"""SELECT COUNT(*) FROM `tabStatement Staged Row` sr
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+		   WHERE l.company = %s AND COALESCE(sr.notes, '') LIKE 'Already captured by email alert%%'""",
+		(company,),
+	)[0][0]
+	return {"ok": True, "alert_rows": int(alert_rows or 0), "stmt_deduped_by_alert": int(dedup_by_alert or 0)}
+
+
+# ---------- 4. 1-Click "On Behalf of Owner" Paired Family Transaction ----------
+@frappe.whitelist(methods=["POST"])
+def record_on_behalf_family_due(owner_company, amount, description, transaction_type="Expense Paid on Behalf", posting_date=None):
+	"""Book a paired inter-company Family Transaction between the primary company and another family owner."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	target_owner = str(owner_company or "").strip()
+	if not target_owner or target_owner == company:
+		frappe.throw(_("Select a different family owner company."))
+	amt = round(flt(amount), 2)
+	if amt <= 0:
+		frappe.throw(_("Amount must be greater than zero."))
+
+	# Find default Bank/Cash funding account for primary company
+	funding_acct = frappe.db.get_value(
+		"Account",
+		{"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+		"name",
+	)
+	if not funding_acct:
+		frappe.throw(_("No Bank/Cash funding account found for {0}.").format(company))
+
+	prev_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		ft = frappe.get_doc({
+			"doctype": "Family Transaction",
+			"posting_date": str(posting_date or today())[:10],
+			"transaction_type": transaction_type,
+			"primary_company": company,
+			"funding_account": funding_acct,
+			"family_company": target_owner,
+			"amount": amt,
+			"description": str(description or f"On behalf of {target_owner}")[:140],
+		})
+		ft.flags.ignore_permissions = True
+		ft.insert()
+		ft.submit()
+		frappe.db.commit()
+		return {"ok": True, "family_transaction": ft.name, "amount": amt, "owner_company": target_owner}
+	finally:
+		frappe.set_user(prev_user)

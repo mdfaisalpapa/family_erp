@@ -1,0 +1,117 @@
+# Copyright (c) 2026, Mohammed Faisal and contributors
+# For license information, please see license.txt
+
+"""Parser for instant Indian bank, credit card, and UPI transaction alert emails.
+
+Extracts: tx_date, tx_type ('Expense'|'Income'), amount, reference_no (UTR/RRN/Ref#),
+account_suffix (last 4 digits), merchant, and narration.
+"""
+
+import re
+
+from frappe.utils import flt
+
+_ALERT_HINT_RE = re.compile(
+	r"\b(debited|credited|spent|transaction\s+alert|upi\s+txn|payment\s+of|withdrawn|deposited|pos\s+txn|card\s+ending|a/c\s+ending|ending\s+\d{4}|inr\s*[\d,]+|rs\.?\s*[\d,]+|₹\s*[\d,]+)\b",
+	re.I,
+)
+_IGNORE_RE = re.compile(
+	r"\b(otp|one[\s-]?time\s+password|verification\s+code|statement\s+(?:is\s+)?(?:ready|generated|attached)|e-?statement|login\s+alert|security\s+alert)\b",
+	re.I,
+)
+
+_AMT_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
+_REF_RE = re.compile(
+	r"(?:UPI\s*(?:transaction\s*)?(?:Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|UTR)|UTR\s*(?:Number|No\.?|#)?|RRN|Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|Txn\s*(?:ID|No\.?|#)|IMPS\s*Ref(?:\s*No\.?)?)\s*(?:is\b|[:#\-])?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,32})",
+	re.I,
+)
+_SUFFIX_RE = re.compile(
+	r"(?:ending\s*(?:with|in)?|a/c|account|card|xx|\*{2,})\s*[:\-]?\s*(?:x|\*)*(\d{4})\b",
+	re.I,
+)
+_MERCHANT_RE = re.compile(
+	r"(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you|\.|,|$))",
+	re.I,
+)
+_DATE_DMY_RE = re.compile(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b")
+_DATE_ISO_RE = re.compile(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b")
+
+
+def _strip_html(text):
+	clean = re.sub(r"<style[^>]*>.*?</style>", " ", text or "", flags=re.S | re.I)
+	clean = re.sub(r"<script[^>]*>.*?</script>", " ", clean, flags=re.S | re.I)
+	clean = re.sub(r"<[^>]+>", " ", clean)
+	return re.sub(r"\s+", " ", clean).strip()
+
+
+def _parse_alert_date(text, fallback=""):
+	m_iso = _DATE_ISO_RE.search(text or "")
+	if m_iso:
+		return f"{m_iso.group(1)}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+	m_dmy = _DATE_DMY_RE.search(text or "")
+	if m_dmy:
+		yr = int(m_dmy.group(3))
+		if yr < 100:
+			yr += 2000
+		return f"{yr}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
+	return str(fallback or "")[:10]
+
+
+def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
+	"""Return structured alert dict if email looks like a single-tx bank/card/UPI alert, else None."""
+	subj = str(subject or "").strip()
+	clean_body = _strip_html(body or "")
+	combined = f"{subj}\n{clean_body}".strip()
+	if not combined:
+		return None
+	if _IGNORE_RE.search(subj):
+		return None
+	if not _ALERT_HINT_RE.search(combined):
+		return None
+
+	# Determine direction
+	is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I))
+	is_debit = bool(re.search(r"\b(debited|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
+	if not is_credit and not is_debit:
+		return None
+	tx_type = "Income" if (is_credit and not is_debit) else "Expense"
+
+	# Extract amount (skip "Avl Bal / Available limit" figures)
+	scrubbed = re.sub(
+		r"(?:avl\.?|avail(?:able)?|closing|total)?\s*(?:bal(?:ance)?|limit)\s*(?:is|:)?\s*(?:₹|Rs\.?|INR)?\s*[\d,]+(?:\.\d{1,2})?",
+		" ",
+		combined,
+		flags=re.I,
+	)
+	amts = [round(flt(x.replace(",", "")), 2) for x in _AMT_RE.findall(scrubbed)]
+	amts = [a for a in amts if a > 0]
+	if not amts:
+		return None
+	amount = amts[0]
+
+	ref_m = _REF_RE.search(combined)
+	ref_no = ref_m.group(1).strip().upper() if ref_m else ""
+
+	suf_m = _SUFFIX_RE.search(combined)
+	acct_suffix = suf_m.group(1) if suf_m else ""
+
+	merch_m = _MERCHANT_RE.search(clean_body or subj)
+	merchant = re.sub(r"\s+", " ", merch_m.group(1)).strip(" -_.,:") if merch_m else ""
+	if merchant.lower() in ("your", "the", "inr", "rs", "upi"):
+		merchant = ""
+
+	tx_date = _parse_alert_date(combined, fallback=received_on)
+	narration = merchant or subj[:80] or f"Bank Alert {tx_type}"
+	if acct_suffix and f"XX{acct_suffix}" not in narration.upper():
+		narration = f"{narration} (XX{acct_suffix})"
+
+	return {
+		"tx_date": tx_date,
+		"tx_type": tx_type,
+		"amount": amount,
+		"reference_no": ref_no,
+		"account_suffix": acct_suffix,
+		"merchant": merchant,
+		"narration": narration[:140],
+		"source_kind": "alert",
+	}

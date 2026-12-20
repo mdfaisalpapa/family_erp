@@ -95,7 +95,7 @@ def poll_and_import_statements(company=None):
             "name", "priority", "company", "target_account",
             "from_pattern", "subject_pattern", "filename_pattern",
             "parser_key", "date_format", "debit_tx_type", "credit_tx_type",
-            "default_counter_account", "auto_import"
+            "default_counter_account", "auto_import", "account_mappings"
         ],
         order_by="priority asc, name asc"
     )
@@ -175,6 +175,61 @@ def poll_and_import_statements(company=None):
                             }],
                         })
                         g_log.insert(ignore_permissions=True)
+                        processed += 1
+                        continue
+
+                # Auto-stage instant bank/card/UPI single-transaction email alerts (no PDF attachment)
+                if sender_trusted and (not matched) and not (msg.get("attachments") or []):
+                    from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
+                    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
+                    a_parsed = parse_tx_alert_email(
+                        subject=subj_txt,
+                        body=body_txt,
+                        from_address=outer_email,
+                        received_on=str(msg.get("received_on") or "")[:10],
+                    )
+                    if a_parsed:
+                        target_acct = None
+                        suf = a_parsed.get("account_suffix") or ""
+                        if suf:
+                            for rl in rules:
+                                mappings = rl.get("account_mappings") or ""
+                                for ml in str(mappings).splitlines():
+                                    if "=" in ml:
+                                        lhs, rhs = ml.split("=", 1)
+                                        if lhs.strip().endswith(suf):
+                                            target_acct = rhs.split("|")[0].strip()
+                                            break
+                                if target_acct:
+                                    break
+                        if not target_acct and rules:
+                            target_acct = rules[0].get("target_account")
+                        rh = _compute_row_hash(target_acct or "", a_parsed, occurrence=1)
+                        dup_why = _duplicate_reason(target_acct or "", a_parsed, rh, occurrence=1)
+                        a_log = frappe.get_doc({
+                            "doctype": "Email Statement Log",
+                            "message_id": mid,
+                            "received_on": msg.get("received_on"),
+                            "from_address": (msg.get("from_address") or "").strip(),
+                            "subject": subj_txt,
+                            "company": inbox_company,
+                            "target_account": target_acct,
+                            "status": "Parsed",
+                            "rows_parsed": 1,
+                            "rows_skipped": 1 if dup_why else 0,
+                            "staged_rows": [{
+                                "tx_date": a_parsed["tx_date"],
+                                "tx_type": a_parsed["tx_type"],
+                                "amount": a_parsed["amount"],
+                                "narration": a_parsed["narration"],
+                                "target_account": target_acct,
+                                "reference_no": a_parsed["reference_no"],
+                                "row_hash": rh,
+                                "stage_status": "Duplicate" if dup_why else "Pending",
+                                "notes": dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else ""),
+                            }],
+                        })
+                        a_log.insert(ignore_permissions=True)
                         processed += 1
                         continue
                 log_doc = frappe.get_doc({
@@ -774,10 +829,67 @@ def _ref_duplicate_reason(account, ref_no, tx_type, amount, exclude_log=None, oc
     return ""
 
 
+def _alert_duplicate_reason(account, item, exclude_log=None):
+    """If an incoming statement row was already captured by an instant Email Alert, return duplicate reason."""
+    ref_no = (item.get("reference_no") or "").strip()
+    tx_dt = item.get("tx_date")
+    tx_tp = item.get("tx_type")
+    amt = round(flt(item.get("amount") or 0), 2)
+    if ref_no:
+        params = [ref_no]
+        tp_sql = ""
+        if tx_tp:
+            tp_sql = " AND tx_type = %s"
+            params.append(tx_tp)
+        excl_sql = ""
+        if exclude_log:
+            excl_sql = " AND parent != %s"
+            params.append(exclude_log)
+        hit = frappe.db.sql(
+            f"""SELECT parent, stage_status FROM `tabStatement Staged Row`
+                WHERE reference_no = %s{tp_sql} AND stage_status IN ('Pending', 'Imported')
+                  AND COALESCE(notes, '') LIKE 'Alert:%%'{excl_sql}
+                LIMIT 1""",
+            tuple(params),
+            as_dict=True,
+        )
+        if hit:
+            return f"Already captured by email alert ({hit[0].parent}, Ref {ref_no})"
+    if tx_dt and amt > 0:
+        from frappe.utils import add_days, getdate
+        d_lo = str(add_days(getdate(tx_dt), -2))
+        d_hi = str(add_days(getdate(tx_dt), 2))
+        params = [d_lo, d_hi, tx_tp or "Expense", amt]
+        excl_sql = ""
+        if exclude_log:
+            excl_sql = " AND parent != %s"
+            params.append(exclude_log)
+        acct_sql = ""
+        if account:
+            acct_sql = " AND (target_account = %s OR COALESCE(target_account, '') = '')"
+            params.append(account)
+        hit = frappe.db.sql(
+            f"""SELECT parent FROM `tabStatement Staged Row`
+                WHERE tx_date BETWEEN %s AND %s AND tx_type = %s
+                  AND ABS(amount - %s) < 0.01
+                  AND stage_status IN ('Pending', 'Imported')
+                  AND COALESCE(notes, '') LIKE 'Alert:%%'{excl_sql}{acct_sql}
+                LIMIT 1""",
+            tuple(params),
+            as_dict=True,
+        )
+        if hit:
+            return f"Already captured by email alert ({hit[0].parent})"
+    return ""
+
+
 def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1):
     staged_dup = _staged_duplicate_reason(row_hash, exclude_log=exclude_log)
     if staged_dup:
         return staged_dup
+    alert_dup = _alert_duplicate_reason(account, item, exclude_log=exclude_log)
+    if alert_dup:
+        return alert_dup
     tx_dt = item.get("tx_date")
     tx_tp = item.get("tx_type")
     amt = round(flt(item.get("amount") or 0), 2)

@@ -45,7 +45,7 @@
             <td style="white-space:nowrap;">${esc(c.due_date)}</td>
             <td><span class="tx-badge ${stCls}">${esc(stTxt)}</span></td>
             <td class="num">${esc(inr(c.amount))}</td>
-            ${canW ? `<td class="num" style="white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="advanceComplianceUI('${esc(c.id)}')">Paid &rarr;</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openComplianceModal('${esc(c.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="deleteComplianceUI('${esc(c.id)}')">Del</button></td>` : ''}
+            ${canW ? `<td class="num" style="white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="advanceComplianceUI('${esc(c.id)}')">Paid &rarr;</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" title="Book Family Due on behalf of property owner" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal('', ${Number(c.amount || 0)}, ${JSON.stringify((c.title || '') + (c.property ? ' - ' + c.property : '')).replace(/"/g, '&quot;')})">On Behalf</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openComplianceModal('${esc(c.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="deleteComplianceUI('${esc(c.id)}')">Del</button></td>` : ''}
           </tr>`;
         }).join('')}</tbody></table></div>`;
     } catch (_) {

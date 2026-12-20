@@ -3875,6 +3875,19 @@ from family_erp.api.household_ops import (  # noqa: F401
 	global_deep_search,
 )
 
+from family_erp.api.wealth_alerts import (  # noqa: F401
+	get_reward_cards,
+	save_reward_card,
+	log_reward_points,
+	delete_reward_card,
+	get_portfolio_analytics,
+	save_investment_lot,
+	delete_investment_lot,
+	preview_tx_alert_parse,
+	get_alert_vs_statement_stats,
+	record_on_behalf_family_due,
+)
+
 from family_erp.api.insights import (  # noqa: F401
 	get_upcoming_due,
 	get_net_worth_and_savings_trend,
