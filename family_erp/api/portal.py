@@ -2894,7 +2894,7 @@ def _serialize_statement_log(log_doc) -> dict:
 			"target_account": getattr(r, "target_account", None) or log_doc.target_account or "",
 			"suggested_account": r.suggested_account or "",
 			"family_company": getattr(r, "family_company", None) or "",
-			"family_tx_type": getattr(r, "family_tx_type", None) or "Expense Paid on Behalf",
+			"family_tx_type": getattr(r, "family_tx_type", None) or ("Refund on Behalf" if (getattr(r, "orig_tx_type", None) or r.tx_type) == "Income" else "Expense Paid on Behalf"),
 			"stage_status": r.stage_status or "Pending",
 			"imported_reference": r.imported_reference or "",
 			"notes": r.notes or "",
@@ -3723,19 +3723,24 @@ def update_staged_row_fields(
 		if clean_narr:
 			target_row.narration = clean_narr
 
+	orig_type = (getattr(target_row, "orig_tx_type", None) or prev_type).strip()
+	is_income_row = orig_type == "Income"
+	valid_fam_types = (
+		"Expense Paid on Behalf",
+		"Settlement Received",
+		"Advance Given",
+		"Refund on Behalf",
+	)
+	req_fam_type = str(family_tx_type or "").strip() if family_tx_type else ""
+
 	fam_map = _resolve_family_mapping_for_account(company, new_acct)
 	if fam_map:
 		target_row.tx_type = "Family"
 		target_row.family_company = fam_map.family_company
-		if family_tx_type and str(family_tx_type).strip() in (
-			"Expense Paid on Behalf",
-			"Settlement Received",
-			"Advance Given",
-			"Refund on Behalf",
-		):
-			target_row.family_tx_type = str(family_tx_type).strip()
-		elif new_acct != old_acct or not getattr(target_row, "family_tx_type", None):
-			target_row.family_tx_type = "Settlement Received" if prev_type == "Income" else "Expense Paid on Behalf"
+		if req_fam_type in valid_fam_types and not (is_income_row and prev_type != "Family" and req_fam_type == "Expense Paid on Behalf"):
+			target_row.family_tx_type = req_fam_type
+		elif new_acct != old_acct or prev_type != "Family" or not getattr(target_row, "family_tx_type", None) or (is_income_row and target_row.family_tx_type == "Expense Paid on Behalf"):
+			target_row.family_tx_type = "Refund on Behalf" if is_income_row else "Expense Paid on Behalf"
 	elif new_acct and new_acct != old_acct and acc_doc:
 		root = (acc_doc.root_type or "").strip()
 		if root == "Expense":
@@ -3762,15 +3767,10 @@ def update_staged_row_fields(
 				target_row.family_company = matched.family_company
 				if matched.primary_clearing_account:
 					target_row.suggested_account = matched.primary_clearing_account
-			if family_tx_type and str(family_tx_type).strip() in (
-				"Expense Paid on Behalf",
-				"Settlement Received",
-				"Advance Given",
-				"Refund on Behalf",
-			):
-				target_row.family_tx_type = str(family_tx_type).strip()
-			elif not getattr(target_row, "family_tx_type", None):
-				target_row.family_tx_type = "Settlement Received" if prev_type == "Income" else "Expense Paid on Behalf"
+			if req_fam_type in valid_fam_types and not (is_income_row and prev_type != "Family" and req_fam_type == "Expense Paid on Behalf"):
+				target_row.family_tx_type = req_fam_type
+			elif prev_type != "Family" or not getattr(target_row, "family_tx_type", None) or (is_income_row and target_row.family_tx_type == "Expense Paid on Behalf"):
+				target_row.family_tx_type = "Refund on Behalf" if is_income_row else "Expense Paid on Behalf"
 		else:
 			target_row.family_company = ""
 

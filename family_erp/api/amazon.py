@@ -10,23 +10,37 @@ from frappe.utils import flt
 from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
 
 
+def _pick_amazon_account(company, stream_label, holder=None):
+	"""Pick the live Amazon Pay / Amazon Voucher leaf account, skipping reconciliation/initial balance accounts."""
+	accts = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 0, "account_name": ["like", f"%{stream_label}%"]},
+		fields=["name", "account_name"],
+	)
+	valid = [
+		a
+		for a in accts
+		if not any(bad in (a.account_name or "").lower() for bad in ("reconciliation", "initial balance"))
+	]
+	if not valid:
+		return None
+	h = str(holder or "").strip().lower()
+	if h:
+		exact_prefix = f"{stream_label.lower()} - {h}"
+		for a in valid:
+			if (a.account_name or "").strip().lower() == exact_prefix:
+				return a.name
+		for a in valid:
+			if h in (a.account_name or "").strip().lower():
+				return a.name
+	return sorted(valid, key=lambda a: (len(a.account_name or ""), a.name))[0].name
+
+
 @frappe.whitelist()
 def get_amazon_last_tx_date(account_holder=None):
 	"""Return the latest posting_date for the matching Amazon Pay account in the locked company."""
 	company, _can_write = _resolve_portal_company()
-	holder = str(account_holder or "").strip()
-	acct = (
-		holder
-		and frappe.db.get_value(
-			"Account",
-			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
-			"name",
-		)
-	) or frappe.db.get_value(
-		"Account",
-		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
-		"name",
-	)
+	acct = _pick_amazon_account(company, "Amazon Pay", account_holder)
 	if not acct:
 		return {"last_date": None, "account": None}
 
@@ -73,37 +87,10 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 			frappe.throw(_("Target account belongs to another company."), frappe.PermissionError)
 
 	holder = str(account_holder or "").strip()
-	pay_account = target_account or (
-		holder
-		and frappe.db.get_value(
-			"Account",
-			{"company": company, "account_name": ["like", f"%Amazon Pay%{holder}%"], "is_group": 0},
-			"name",
-		)
-	) or frappe.db.get_value(
-		"Account",
-		{"company": company, "account_name": ["like", "%Amazon Pay%"], "is_group": 0},
-		"name",
-	)
+	pay_account = target_account or _pick_amazon_account(company, "Amazon Pay", holder)
 	voucher_account = (
-		(
-			holder
-			and frappe.db.get_value(
-				"Account",
-				{"company": company, "account_name": ["like", f"%Amazon Voucher%{holder}%"], "is_group": 0},
-				"name",
-			)
-		)
-		or frappe.db.get_value(
-			"Account",
-			{"company": company, "account_name": ["like", "%Amazon Voucher%"], "is_group": 0},
-			"name",
-		)
-		or frappe.db.get_value(
-			"Account",
-			{"company": company, "account_name": ["like", "%Gift%"], "is_group": 0},
-			"name",
-		)
+		_pick_amazon_account(company, "Amazon Voucher", holder)
+		or _pick_amazon_account(company, "Gift", holder)
 		or pay_account
 	)
 

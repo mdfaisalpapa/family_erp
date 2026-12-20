@@ -347,13 +347,49 @@ def _split_ref_tokens(ref_no):
     return out
 
 
+def _related_refund_accounts(target_account, company):
+    """Return target_account plus sibling Amazon Pay/Voucher accounts for the same holder (cross-stream refunds/cashbacks)."""
+    if not target_account:
+        return []
+    out = [target_account]
+    if not company:
+        return out
+    low = target_account.lower()
+    sibling_prefix = None
+    if "amazon pay" in low:
+        sibling_prefix = "Amazon Voucher"
+    elif "amazon voucher" in low:
+        sibling_prefix = "Amazon Pay"
+    if not sibling_prefix:
+        return out
+    # Extract holder segment from "Amazon Pay - <Holder> - <ABBR>"
+    m = re.search(r"Amazon\s+(?:Pay|Voucher)\s*-\s*(.+?)\s*-\s*[A-Za-z0-9]+$", target_account, re.I)
+    holder = m.group(1).strip().lower() if m else ""
+    candidates = frappe.get_all(
+        "Account",
+        filters={"company": company, "is_group": 0, "account_name": ["like", f"%{sibling_prefix}%"]},
+        fields=["name", "account_name"],
+    )
+    for a in candidates:
+        aname_low = (a.account_name or "").lower()
+        if any(bad in aname_low for bad in ("reconciliation", "initial balance")):
+            continue
+        if holder and holder not in aname_low:
+            continue
+        if a.name not in out:
+            out.append(a.name)
+    return out
+
+
 def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclude_log=None):
-    """Find an original Expense matching ref_no (including multi-order comma-separated refs) across other logs or submitted JEs."""
+    """Find an original Expense matching ref_no (including multi-order comma-separated refs & Amazon Pay/Voucher siblings) across other logs or submitted JEs."""
     ref_tokens = _split_ref_tokens(ref_no)
     clean_ref = ref_tokens[0] if ref_tokens else ""
     amt = round(abs(flt(amount or 0)), 2)
     if not ref_tokens or amt <= 0:
         return None
+
+    rel_accounts = _related_refund_accounts(target_account, company)
 
     # 1. Other Email Statement Logs (Pending or Imported Expense row)
     token_clauses = []
@@ -363,9 +399,12 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
         params.extend([tok, f"%{tok}%"])
     ref_where = " OR ".join(token_clauses)
     acct_sql = ""
-    if target_account:
-        acct_sql = " AND (r.target_account = %s OR COALESCE(r.target_account, '') = '')"
-        params.append(target_account)
+    order_acct_sql = ""
+    if rel_accounts:
+        ph = ", ".join(["%s"] * len(rel_accounts))
+        acct_sql = f" AND (r.target_account IN ({ph}) OR COALESCE(r.target_account, '') = '')"
+        params.extend(rel_accounts)
+        order_acct_sql = "(CASE WHEN r.target_account = %s THEN 0 ELSE 1 END) ASC, "
     excl_sql = ""
     if exclude_log:
         excl_sql = " AND r.parent != %s"
@@ -375,8 +414,9 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
         comp_sql = " AND l.company = %s"
         params.append(company)
 
+    order_params = ([target_account] if rel_accounts else []) + [amt]
     staged = frappe.db.sql(
-        f"""SELECT r.name, r.parent AS log_name, r.amount, r.reference_no, r.suggested_account,
+        f"""SELECT r.name, r.parent AS log_name, r.amount, r.reference_no, r.target_account, r.suggested_account,
                    r.family_company, r.family_tx_type, r.stage_status, r.tx_type, r.imported_reference
             FROM `tabStatement Staged Row` r
             INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
@@ -386,9 +426,9 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
               {acct_sql}
               {excl_sql}
               {comp_sql}
-            ORDER BY (CASE WHEN ABS(r.amount - %s) < 0.01 THEN 0 ELSE 1 END) ASC, r.tx_date DESC, r.creation DESC
+            ORDER BY {order_acct_sql}(CASE WHEN ABS(r.amount - %s) < 0.01 THEN 0 ELSE 1 END) ASC, r.tx_date DESC, r.creation DESC
             LIMIT 10""",
-        tuple(params + [amt]),
+        tuple(params + order_params),
         as_dict=True,
     )
     ref_token_set = set(ref_tokens)
@@ -409,6 +449,7 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
             "doc_name": sr.imported_reference or sr.log_name,
             "log_name": sr.log_name,
             "staged_row_name": sr.name,
+            "target_account": (sr.target_account or "").strip(),
             "stage_status": sr.stage_status,
             "orig_amount": orig_amt,
             "is_full_match": abs(orig_amt - amt) < 0.01,
@@ -429,12 +470,16 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
         je_comp_sql = " AND je.company = %s"
         je_params.append(company)
     je_acct_sql = ""
-    if target_account:
-        je_acct_sql = " AND jea.account = %s"
-        je_params.append(target_account)
+    je_order_acct_sql = ""
+    if rel_accounts:
+        ph = ", ".join(["%s"] * len(rel_accounts))
+        je_acct_sql = f" AND jea.account IN ({ph})"
+        je_params.extend(rel_accounts)
+        je_order_acct_sql = "(CASE WHEN jea.account = %s THEN 0 ELSE 1 END) ASC, "
 
+    je_order_params = ([target_account] if rel_accounts else []) + [amt]
     jes = frappe.db.sql(
-        f"""SELECT je.name, je.cheque_no, jea.credit_in_account_currency AS cr_amt
+        f"""SELECT je.name, je.cheque_no, jea.account AS src_account, jea.credit_in_account_currency AS cr_amt
             FROM `tabJournal Entry` je
             INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
             WHERE je.docstatus = 1
@@ -442,9 +487,9 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
               AND jea.credit_in_account_currency > 0
               {je_comp_sql}
               {je_acct_sql}
-            ORDER BY (CASE WHEN ABS(jea.credit_in_account_currency - %s) < 0.01 THEN 0 ELSE 1 END) ASC, je.posting_date DESC, je.creation DESC
+            ORDER BY {je_order_acct_sql}(CASE WHEN ABS(jea.credit_in_account_currency - %s) < 0.01 THEN 0 ELSE 1 END) ASC, je.posting_date DESC, je.creation DESC
             LIMIT 10""",
-        tuple(je_params + [amt]),
+        tuple(je_params + je_order_params),
         as_dict=True,
     )
     je_hit = next(
@@ -454,6 +499,7 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
     if je_hit:
         je_name = je_hit.name
         orig_amt = round(abs(flt(je_hit.cr_amt or 0)), 2)
+        je_src_account = (je_hit.src_account or "").strip()
         debit_legs = frappe.db.sql(
             """SELECT account, debit_in_account_currency AS dr_amt
                FROM `tabJournal Entry Account`
@@ -480,6 +526,7 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
             "doc_name": je_name,
             "log_name": "",
             "staged_row_name": "",
+            "target_account": je_src_account,
             "stage_status": "Imported",
             "orig_amount": orig_amt,
             "is_full_match": abs(orig_amt - amt) < 0.01,
@@ -490,19 +537,16 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
     return None
 
 
-def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_log=None, mark_pending_contra=True):
-    """Resolve an Income refund row against an original Expense across other logs or submitted JEs.
-
-    Returns a dict with keys: matched, stage_status, tx_type, suggested_account, family_company,
-    family_tx_type, note — or None when no matching Expense exists.
-    """
+def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_log=None, mark_pending_contra=True, narration=""):
+    """Resolve an Income refund/cashback row against an original Expense across other logs (incl. Amazon Pay/Voucher siblings) or submitted JEs."""
     orig = _find_original_expense_by_ref(ref_no, target_account, company, amount, exclude_log=exclude_log)
     if not orig:
         return None
     clean_ref = (ref_no or "").strip()
     amt = round(abs(flt(amount or 0)), 2)
+    same_account = (not orig.get("target_account")) or (orig.get("target_account") == target_account)
 
-    if orig["source"] == "staged" and orig["stage_status"] == "Pending" and orig["is_full_match"] and mark_pending_contra:
+    if same_account and orig["source"] == "staged" and orig["stage_status"] == "Pending" and orig["is_full_match"] and mark_pending_contra:
         note = f"Contra / cancelled order (Ref: {clean_ref})"
         other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
         for other_row in other_log.staged_rows or []:
@@ -524,8 +568,9 @@ def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_l
             "note": note,
         }
 
+    is_cashback = bool(re.search(r"cashback|reward", (narration or ""), re.I))
     is_partial = amt < orig["orig_amount"] - 0.01
-    label = "Partial refund for" if is_partial else "Refund for"
+    label = "Cashback for" if is_cashback else ("Partial refund for" if is_partial else "Refund for")
     note = f"{label} {orig['doc_name']} (Ref: {clean_ref})"
     out_type = "Family" if orig["family_company"] else "Income"
     return {
@@ -1015,7 +1060,7 @@ def _reparse_existing_staged_rows(log_doc):
         # Prioritize exact cross-log / ledger refund match before catch-all credit rules
         if tx_type == "Income" and ref_no:
             xref = _resolve_cross_log_refund(
-                ref_no, row_target, log_doc.company, row.amount, exclude_log=log_doc.name
+                ref_no, row_target, log_doc.company, row.amount, exclude_log=log_doc.name, narration=row.narration
             )
             if xref:
                 row.stage_status = xref["stage_status"]
@@ -2252,7 +2297,7 @@ def _create_ledger_entry_for_row(log_doc, row):
         and (
             "Refund for " in row_notes_str
             or "Partial refund for " in row_notes_str
-            or "Cashback for order " in row_notes_str
+            or "Cashback for " in row_notes_str
         )
     )
     if not is_linked_refund and (orig_tx_type == "Income" or tx_type == "Income") and ref_no:
