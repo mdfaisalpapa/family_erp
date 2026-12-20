@@ -24,7 +24,7 @@ def _parse_fy(fy=None):
 	t = getdate(today())
 	default_start_year = t.year if t.month >= 4 else t.year - 1
 	if fy:
-		m = re.match(r"(\d{4})", str(fy).strip())
+		m = re.search(r"(\d{4})", str(fy).strip())
 		start_year = int(m.group(1)) if m else default_start_year
 	else:
 		start_year = default_start_year
