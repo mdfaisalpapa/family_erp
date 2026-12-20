@@ -177,6 +177,9 @@ scheduler_events = {
 	"weekly": [
 		"family_erp.tasks.digest.send_weekly_digest"
 	],
+	"monthly": [
+		"family_erp.tasks.digest.send_monthly_snapshot"
+	],
 	"cron": {
 		"0 2 1,16 * *": [
 			"family_erp.tasks.email_statements.poll_and_import_statements"

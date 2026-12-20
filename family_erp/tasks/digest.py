@@ -55,3 +55,112 @@ def send_weekly_digest():
 		return {"ok": True, "recipients": valid}
 	finally:
 		frappe.set_user(prev_user)
+
+
+def build_monthly_snapshot_html(company=None):
+	"""Build a crisp HTML Monthly Household Snapshot covering Net Worth, Cash, Savings Rate, Top 5 Categories, Unpaid Rent, CC Dues & TNEB spikes."""
+	if not company:
+		settings = frappe.get_single("Family Accounting Settings")
+		company = settings.primary_company
+	if not company:
+		return {"subject": "Monthly Snapshot", "html": "<p>No primary company configured.</p>"}
+
+	from family_erp.api.insights import get_net_worth_and_savings_trend, get_upcoming_due
+	from family_erp.api.planning import get_credit_card_cycles
+	from family_erp.api.tools import get_tneb_anomalies
+	from frappe.utils import add_months, getdate, today
+
+	prev_user = frappe.session.user
+	try:
+		frappe.set_user("Administrator")
+		t = getdate(today())
+		m_start = str(t.replace(day=1))
+		nw_series = get_net_worth_and_savings_trend(3).get("series") or []
+		last = nw_series[-1] if nw_series else {}
+		prev_m = nw_series[-2] if len(nw_series) >= 2 else {}
+		nw_cur = flt(last.get("net_worth", 0))
+		nw_delta = nw_cur - flt(prev_m.get("net_worth", nw_cur))
+
+		liq = flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
+				   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+				   WHERE gle.company = %s AND gle.is_cancelled = 0
+				     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
+				(company,),
+			)[0][0]
+		)
+
+		top_cats = frappe.db.sql(
+			"""SELECT acc.account_name, ROUND(SUM(gle.debit - gle.credit), 2) AS amt
+			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			   WHERE gle.company = %s AND gle.is_cancelled = 0 AND acc.root_type = 'Expense'
+			     AND gle.posting_date >= %s
+			   GROUP BY acc.account_name
+			   ORDER BY amt DESC LIMIT 5""",
+			(company, m_start),
+			as_dict=True,
+		)
+
+		cc_info = get_credit_card_cycles() or {}
+		due_info = get_upcoming_due(30).get("summary") or {}
+		unpaid_rent = flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(si.outstanding_amount), 0)
+				   FROM `tabTenant Monthly Bill` tmb
+				   INNER JOIN `tabSales Invoice` si ON si.name = tmb.sales_invoice
+				   WHERE tmb.docstatus = 1 AND si.outstanding_amount > 0"""
+			)[0][0]
+		)
+		spikes = (get_tneb_anomalies().get("anomalies") or [])[:5]
+
+		cats_li = "".join(
+			f"<li>{c.account_name}: <strong>₹{flt(c.amt):,.2f}</strong></li>" for c in top_cats
+		) or "<li>No expenses recorded yet this month</li>"
+		spike_li = "".join(
+			f"<li>{s.get('property')}: {s.get('latest_units')}u vs avg {s.get('avg_units')}u (+{s.get('pct_above')}%)</li>"
+			for s in spikes
+		) or "<li>None</li>"
+
+		month_lbl = t.strftime("%B %Y")
+		subject = f"{company} — Monthly Household Snapshot ({month_lbl})"
+		html = f"""
+		<div style="font-family:system-ui,-apple-system,sans-serif;color:#1e293b;max-width:620px;line-height:1.45;">
+			<h2 style="margin:0 0 8px;color:#1e3a8a;">{company} — {month_lbl} Snapshot</h2>
+			<table style="width:100%;border-collapse:collapse;margin:10px 0;">
+				<tr>
+					<td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Net Worth</strong><br><span style="font-size:16px;">₹{nw_cur:,.2f}</span><br><small style="color:{'#059669' if nw_delta >= 0 else '#dc2626'};">{'+' if nw_delta >= 0 else ''}₹{nw_delta:,.2f} vs prev mo</small></td>
+					<td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Liquid Cash</strong><br><span style="font-size:16px;">₹{liq:,.2f}</span><br><small>Savings rate: {last.get('savings_rate', 0)}%</small></td>
+					<td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Credit Card Dues</strong><br><span style="font-size:16px;color:#dc2626;">₹{flt(cc_info.get('total_owed', 0)):,.2f}</span><br><small>Unpaid Rent: ₹{unpaid_rent:,.2f}</small></td>
+				</tr>
+			</table>
+			<h4 style="margin:12px 0 4px;">Top 5 Expense Categories (This Month)</h4>
+			<ul style="margin:0 0 10px 18px;">{cats_li}</ul>
+			<h4 style="margin:12px 0 4px;">Upcoming Bills (Next 30d)</h4>
+			<p style="margin:0 0 10px;">{due_info.get('total', 0)} item(s) due ({due_info.get('overdue', 0)} overdue)</p>
+			<h4 style="margin:12px 0 4px;">TNEB Usage Spikes</h4>
+			<ul style="margin:0 0 10px 18px;">{spike_li}</ul>
+		</div>"""
+		return {"subject": subject, "html": html}
+	finally:
+		frappe.set_user(prev_user)
+
+
+def send_monthly_snapshot(company=None):
+	"""Send the Monthly Household Snapshot email to enabled Family Portal Users."""
+	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
+		return {"ok": False, "reason": "No default outgoing Email Account configured."}
+	snap = build_monthly_snapshot_html(company)
+	recipients = frappe.get_all(
+		"Has Role",
+		filters={"role": "Family Portal User", "parenttype": "User"},
+		pluck="parent",
+	)
+	valid = [
+		u for u in set(recipients or [])
+		if u and "@" in u and frappe.db.get_value("User", u, "enabled")
+	]
+	if not valid:
+		return {"ok": False, "reason": "No enabled recipients."}
+	frappe.sendmail(recipients=valid, subject=snap["subject"], message=snap["html"])
+	return {"ok": True, "recipients": valid, "subject": snap["subject"]}

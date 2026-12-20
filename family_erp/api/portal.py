@@ -4167,6 +4167,14 @@ from family_erp.api.tier2 import (  # noqa: F401
 	save_fx_rate,
 )
 
+from family_erp.api.tier3 import (  # noqa: F401
+	get_yoy_variance,
+	scan_receipt_for_autofill,
+	simulate_rule_replay_90d,
+	preview_monthly_snapshot,
+	send_monthly_snapshot_now,
+)
+
 from family_erp.api.insights import (  # noqa: F401
 	get_upcoming_due,
 	get_net_worth_and_savings_trend,

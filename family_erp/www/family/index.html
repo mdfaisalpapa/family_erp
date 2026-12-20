@@ -418,6 +418,7 @@
           <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow</button>
           <button type="button" class="sub-pill" data-subtab="merchants-bills" onclick="showSubTab('reports', 'merchants-bills', this)">Merchants &amp; Bills</button>
           <button type="button" class="sub-pill" data-subtab="tax-pack" onclick="showSubTab('reports', 'tax-pack', this)">Tax Pack &amp; CA Export</button>
+          <button type="button" class="sub-pill" data-subtab="yoy-variance" onclick="showSubTab('reports', 'yoy-variance', this)">YoY Variance</button>
           <button type="button" class="sub-pill" data-subtab="family-consolidated" onclick="showSubTab('reports', 'family-consolidated', this)">All Family</button>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
@@ -850,6 +851,20 @@
       </div>
     </div>
 
+    <!-- Sub-tab: Year-over-Year (YoY) Category & TNEB Variance -->
+    <div id="tab-yoy-variance" class="sub-panel">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div>
+            <h3 class="panel-title">Year-over-Year (YoY) Variance</h3>
+            <div style="font-size:0.75rem;color:var(--text-muted);">Side-by-side FY comparison across Income, Expense categories &amp; TNEB electricity</div>
+          </div>
+          <select id="yoy-fy-select" class="company-select" onchange="loadYoyVariance(this.value)"></select>
+        </div>
+        <div id="yoy-body-wrap" style="font-size:0.82rem;color:var(--text-muted);">Open YoY Variance to compare financial years...</div>
+      </div>
+    </div>
+
     <!-- Sub-tab: Consolidated All-Family View & FX Converter -->
     <div id="tab-family-consolidated" class="sub-panel">
       <div class="panel-card" style="margin-bottom:1rem;">
@@ -862,6 +877,7 @@
             <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
               <input type="checkbox" id="fam-cons-hide-neg" onchange="renderConsolidatedFamily()"> Hide negative-cash
             </label>
+            <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;" onclick="if(window.openMonthlySnapshotModal) openMonthlySnapshotModal()">Monthly Snapshot</button>
             <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;" onclick="exportConsolidatedFamilyCsv()">Export CSV</button>
             <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;" onclick="loadConsolidatedFamily()">Refresh</button>
           </div>
@@ -1319,6 +1335,7 @@
               </div>
               <div class="rules-toolbar" style="margin-bottom: 0; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
                 <input type="search" id="rules-search-input" class="date-input" placeholder="Search title, trigger, action..." oninput="filterAutomationRules()" style="min-width: 210px;">
+                <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;white-space:nowrap;" onclick="if(window.openRuleReplay90dModal) openRuleReplay90dModal()">Replay 90d</button>
                 <button type="button" id="rules-conflicts-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleRulesConflictsFilter()">Conflicts (0)</button>
                 <button type="button" id="rules-toggle-all-btn" class="btn btn-outline" style="padding: 0.36rem 0.72rem; font-size: 0.78rem;" onclick="toggleAllRuleGroups()">Expand All</button>
                 {% if can_write %}
@@ -1874,7 +1891,11 @@
 
         <div class="form-field">
           <label for="tx-receipt-files">Receipts / Attachments (optional)</label>
-          <input type="file" id="tx-receipt-files" class="form-control" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" onchange="renderNewTxSelectedFiles()">
+          <div style="display:flex;gap:0.4rem;align-items:center;">
+            <input type="file" id="tx-receipt-files" class="form-control" multiple accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt" onchange="renderNewTxSelectedFiles()">
+            <button type="button" class="btn btn-outline" style="padding:0.4rem 0.6rem;font-size:0.74rem;white-space:nowrap;" onclick="if(window.scanReceiptAutofillUI) scanReceiptAutofillUI()">Scan OCR</button>
+          </div>
+          <div id="tx-ocr-status" style="font-size:0.72rem;color:var(--text-muted);margin-top:0.2rem;"></div>
           <div class="chip-row" id="tx-receipt-file-list" style="margin-top:0.35rem;"></div>
         </div>
 
@@ -4149,6 +4170,8 @@ function _hasRuleForLog(log) {
         window.loadManualHoldings();
       } else if (subTabId === 'tax-pack' && typeof window.loadTaxPack === 'function') {
         window.loadTaxPack();
+      } else if (subTabId === 'yoy-variance' && typeof window.loadYoyVariance === 'function') {
+        window.loadYoyVariance();
       } else if (subTabId === 'accounts-loans' && typeof window.loadLoansTab === 'function') {
         window.loadLoansTab();
       } else if (subTabId === 'family-consolidated' && typeof window.loadConsolidatedFamily === 'function') {
@@ -9822,5 +9845,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_tier3.js?v=1"></script>
 </body>
 </html>
