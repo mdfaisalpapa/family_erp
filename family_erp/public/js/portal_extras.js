@@ -120,6 +120,14 @@
             <input type="text" id="pe-owner" class="form-control" disabled>
           </div>
           <div class="form-field" style="margin:0;">
+            <label for="pe-managed-by">Managed By Company</label>
+            <input type="text" id="pe-managed-by" class="form-control" placeholder="(defaults to Owner)">
+          </div>
+          <div class="form-field" style="margin:0;">
+            <label for="pe-tneb-payer">TNEB Payer Company</label>
+            <input type="text" id="pe-tneb-payer" class="form-control" placeholder="(defaults to Managed By)">
+          </div>
+          <div class="form-field" style="margin:0;">
             <label for="pe-type">Property Type</label>
             <select id="pe-type" class="form-control">
               <option value="Independent House">Independent House</option>
@@ -260,6 +268,10 @@
       const p = res.property || {};
       document.getElementById('pe-name').value = p.name || '';
       document.getElementById('pe-owner').value = p.owner_company || '';
+      const mbEl = document.getElementById('pe-managed-by');
+      if (mbEl) mbEl.value = p.managed_by_company || '';
+      const tpEl = document.getElementById('pe-tneb-payer');
+      if (tpEl) tpEl.value = p.tneb_payer_company || '';
       document.getElementById('pe-type').value = p.property_type || 'Independent House';
       document.getElementById('pe-prop-tax').value = p.property_tax_assessment_no || '';
       document.getElementById('pe-water-tax').value = p.water_tax_assessment_no || '';
@@ -307,6 +319,8 @@
           name: document.getElementById('pe-name').value,
           property_name: propNameInput ? propNameInput.value : '',
           owner_company: ownerVal,
+          managed_by_company: (document.getElementById('pe-managed-by')?.value || '').trim(),
+          tneb_payer_company: (document.getElementById('pe-tneb-payer')?.value || '').trim(),
           property_type: document.getElementById('pe-type').value,
           is_active: document.getElementById('pe-active').checked ? 1 : 0,
           property_tax_assessment_no: document.getElementById('pe-prop-tax').value,

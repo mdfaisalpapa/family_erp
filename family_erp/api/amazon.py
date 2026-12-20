@@ -40,7 +40,7 @@ def get_amazon_last_tx_date(account_holder=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None):
+def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None, live_balances=None):
 	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
 	from family_erp.tasks.email_statements import _compute_row_hash, _duplicate_reason
 	from family_erp.utils.rules_engine import evaluate_rules
@@ -49,6 +49,13 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		transactions = json.loads(transactions)
 	if not isinstance(transactions, list) or not transactions:
 		frappe.throw(_("transactions must be a non-empty list"))
+	if isinstance(live_balances, str):
+		try:
+			live_balances = json.loads(live_balances)
+		except Exception:
+			live_balances = None
+	if not isinstance(live_balances, dict):
+		live_balances = {}
 
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -226,6 +233,13 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		log_doc.flags.ignore_permissions = True
 		log_doc.insert()
 		log_names.append(log_doc.name)
+
+		bal_val = live_balances.get("voucher_balance") if mode == "Voucher" else live_balances.get("pay_balance")
+		if bal_val is not None:
+			meta = {"live_balance": round(flt(bal_val), 2), "captured_on": str(frappe.utils.now_datetime())}
+			if mode == "Voucher" and isinstance(live_balances.get("voucher_breakdown"), dict):
+				meta["breakdown"] = live_balances["voucher_breakdown"]
+			frappe.db.set_default(f"family_stmt_live_bal::{log_doc.name}", json.dumps(meta))
 
 	frappe.db.commit()
 

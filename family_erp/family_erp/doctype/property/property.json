@@ -7,6 +7,8 @@
  "field_order": [
   "property_name",
   "owner_company",
+  "managed_by_company",
+  "tneb_payer_company",
   "cost_center",
   "property_type",
   "is_active",
@@ -35,6 +37,20 @@
    "label": "Owner Company",
    "options": "Company",
    "reqd": 1
+  },
+  {
+   "description": "Company managing rent collection and day-to-day operations (defaults to Owner Company if blank).",
+   "fieldname": "managed_by_company",
+   "fieldtype": "Link",
+   "label": "Managed By Company",
+   "options": "Company"
+  },
+  {
+   "description": "Company that bears/handles TNEB bills directly (defaults to Managed By Company, then Owner Company).",
+   "fieldname": "tneb_payer_company",
+   "fieldtype": "Link",
+   "label": "TNEB Payer Company",
+   "options": "Company"
   },
   {
    "fieldname": "cost_center",

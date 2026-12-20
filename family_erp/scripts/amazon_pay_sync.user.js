@@ -616,6 +616,56 @@
           });
           GM_setValue("amazon_pending_pay_txs", []);
           const { baseUrl, apiToken } = getConfig();
+        btn.textContent = `Fetching live balances...`;
+        const parseClaimBalancesFromHtml = (html) => {
+          if (!html) return null;
+          // 1. Primary: server-rendered Next.js JSON payload (<script id="__NEXT_DATA__">)
+          const ndMatch = String(html).match(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i);
+          if (ndMatch) {
+            try {
+              const nd = JSON.parse(ndMatch[1]);
+              const cp = nd && nd.props && nd.props.pageProps && nd.props.pageProps.customProps;
+              if (cp) {
+                const payVal = cp.balance && typeof cp.balance.value === "number" ? cp.balance.value : null;
+                const breakdown = {};
+                let voucherSum = 0;
+                let hasVoucher = false;
+                if (Array.isArray(cp.vouchers)) {
+                  for (const v of cp.vouchers) {
+                    const key = String(v.voucherTypeId || v.nameKey || "voucher").trim();
+                    const val = v.amount && typeof v.amount.value === "number" ? v.amount.value : 0;
+                    breakdown[key] = Math.round(val * 100) / 100;
+                    voucherSum += val;
+                    hasVoucher = true;
+                  }
+                }
+                return {
+                  pay_balance: payVal !== null ? Math.round(payVal * 100) / 100 : null,
+                  voucher_balance: hasVoucher ? Math.round(voucherSum * 100) / 100 : null,
+                  voucher_breakdown: breakdown,
+                };
+              }
+            } catch (e) {}
+          }
+          // 2. Fallback: DOM scrape via CSS class prefixes
+          const payM = String(html).match(/claim_balanceAmount__[^"']*["'][^>]*>\s*₹?\s*([\d,]+(?:\.\d{1,2})?)/i);
+          const vMatches = Array.from(String(html).matchAll(/claim_voucherName__[^"']*["'][^>]*>([^<]+)<[\s\S]*?claim_voucherAmount__[^"']*["'][^>]*>\s*₹?\s*([\d,]+(?:\.\d{1,2})?)/gi));
+          if (!payM && !vMatches.length) return null;
+          const breakdown = {};
+          let vSum = 0;
+          for (const vm of vMatches) {
+            const val = parseFloat(vm[2].replace(/,/g, "")) || 0;
+            breakdown[vm[1].trim().toLowerCase().replace(/\s+voucher$/i, "")] = Math.round(val * 100) / 100;
+            vSum += val;
+          }
+          return {
+            pay_balance: payM ? Math.round((parseFloat(payM[1].replace(/,/g, "")) || 0) * 100) / 100 : null,
+            voucher_balance: vMatches.length ? Math.round(vSum * 100) / 100 : null,
+            voucher_breakdown: breakdown,
+          };
+        };
+
+        const postLinkedTransactions = (liveBalances) => {
           btn.textContent = `Syncing ${linked.length} linked tx...`;
           GM_xmlhttpRequest({
             method: "POST",
@@ -628,6 +678,7 @@
             data: JSON.stringify({
               transactions: linked,
               account_holder: autoState.account_holder || "",
+              live_balances: liveBalances || null,
             }),
             onload: function (r) {
               btn.disabled = false;
@@ -662,6 +713,12 @@
               btn.textContent = "Sync Error";
             },
           });
+        };
+
+        fetch("https://www.amazon.in/apay-products/gc/claimUI", { credentials: "include" })
+          .then((resp) => (resp.ok ? resp.text() : ""))
+          .then((html) => postLinkedTransactions(parseClaimBalancesFromHtml(html)))
+          .catch(() => postLinkedTransactions(null));
         }
       }
     }

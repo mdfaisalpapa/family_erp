@@ -2886,6 +2886,7 @@ def _serialize_statement_log(log_doc) -> dict:
 			"tx_date": str(r.tx_date) if r.tx_date else "",
 			"value_date": str(r.value_date) if r.value_date else "",
 			"tx_type": r.tx_type,
+			"orig_tx_type": getattr(r, "orig_tx_type", None) or r.tx_type,
 			"amount": float(r.amount or 0),
 			"narration": r.narration or "",
 			"reference_no": r.reference_no or "",
@@ -2900,6 +2901,38 @@ def _serialize_statement_log(log_doc) -> dict:
 		}
 		for r in (log_doc.staged_rows or [])
 	]
+	ledger_balance = None
+	target_account_balances = {}
+	acct_set = {r["target_account"] for r in staged if r["target_account"]}
+	if log_doc.target_account:
+		acct_set.add(log_doc.target_account)
+	for acct_name in acct_set:
+		if not frappe.db.exists("Account", acct_name):
+			continue
+		root_t = frappe.db.get_value("Account", acct_name, "root_type") or "Asset"
+		row_sum = frappe.db.sql(
+			"""SELECT COALESCE(SUM(debit - credit), 0)
+			   FROM `tabGL Entry`
+			   WHERE account = %s AND is_cancelled = 0""",
+			(acct_name,),
+		)[0][0]
+		target_account_balances[acct_name] = round(float(row_sum or 0) * (-1 if root_t == "Liability" else 1), 2)
+	if log_doc.target_account and log_doc.target_account in target_account_balances:
+		ledger_balance = target_account_balances[log_doc.target_account]
+
+	live_balance = None
+	live_balance_breakdown = {}
+	raw_lb = frappe.db.get_default(f"family_stmt_live_bal::{log_doc.name}")
+	if raw_lb:
+		try:
+			lb_obj = json.loads(raw_lb)
+			if isinstance(lb_obj, dict) and lb_obj.get("live_balance") is not None:
+				live_balance = round(float(lb_obj["live_balance"]), 2)
+				if isinstance(lb_obj.get("breakdown"), dict):
+					live_balance_breakdown = lb_obj["breakdown"]
+		except Exception:
+			pass
+
 	return {
 		"name": log_doc.name,
 		"message_id": log_doc.message_id,
@@ -2915,6 +2948,10 @@ def _serialize_statement_log(log_doc) -> dict:
 		"rows_imported": int(log_doc.rows_imported or 0),
 		"rows_skipped": int(log_doc.rows_skipped or 0),
 		"error_log": log_doc.error_log or "",
+		"ledger_balance": ledger_balance,
+		"target_account_balances": target_account_balances,
+		"live_balance": live_balance,
+		"live_balance_breakdown": live_balance_breakdown,
 		"staged_rows": staged,
 	}
 

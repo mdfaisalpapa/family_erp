@@ -137,16 +137,20 @@ class FamilyTransaction(Document):
 		family_je.posting_date = self.posting_date
 		family_je.user_remark = remark
 
+		prop_cc = getattr(self, "_property_cost_center", None)
+		if prop_cc and frappe.db.get_value("Cost Center", prop_cc, "company") != self.family_company:
+			prop_cc = None
+
 		if self.transaction_type in ("Expense Paid on Behalf", "Advance Given"):
 			# Debit Counterparty Account, Credit Counterparty Clearing Account
-			family_je.append(
-				"accounts",
-				{
-					"account": self.counterparty_account,
-					"debit_in_account_currency": amount,
-					"credit_in_account_currency": 0,
-				},
-			)
+			dr_row = {
+				"account": self.counterparty_account,
+				"debit_in_account_currency": amount,
+				"credit_in_account_currency": 0,
+			}
+			if prop_cc:
+				dr_row["cost_center"] = prop_cc
+			family_je.append("accounts", dr_row)
 			family_je.append(
 				"accounts",
 				{
@@ -165,14 +169,14 @@ class FamilyTransaction(Document):
 					"credit_in_account_currency": 0,
 				},
 			)
-			family_je.append(
-				"accounts",
-				{
-					"account": self.counterparty_account,
-					"debit_in_account_currency": 0,
-					"credit_in_account_currency": amount,
-				},
-			)
+			cr_row = {
+				"account": self.counterparty_account,
+				"debit_in_account_currency": 0,
+				"credit_in_account_currency": amount,
+			}
+			if prop_cc:
+				cr_row["cost_center"] = prop_cc
+			family_je.append("accounts", cr_row)
 
 		family_je.flags.ignore_permissions = True
 		family_je.insert()

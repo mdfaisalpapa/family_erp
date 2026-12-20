@@ -476,9 +476,69 @@ def get_tneb_share_for_lease(lease_name):
 	}
 
 
+def _ensure_intercompany_clearing_accounts(owner_company, manager_company):
+	"""Ensure direct clearing accounts exist for Option 2 managed-rent accounting:
+	- Asset in owner_company:   'Due from <manager_company> - <owner_abbr>'
+	- Liability in manager_company: 'Due to <owner_company> - <manager_abbr>'
+	Returns (owner_receivable_acct, manager_payable_acct).
+	"""
+	owner_abbr = frappe.db.get_value("Company", owner_company, "abbr") or ""
+	mgr_abbr = frappe.db.get_value("Company", manager_company, "abbr") or ""
+
+	recv_name = f"Due from {manager_company}"
+	recv_full = f"{recv_name} - {owner_abbr}"
+	if not frappe.db.exists("Account", recv_full):
+		parent = (
+			frappe.db.get_value("Account", {"company": owner_company, "is_group": 1, "account_name": "Family Receivables"}, "name")
+			or frappe.db.get_value("Account", {"company": owner_company, "is_group": 1, "account_name": "Loans and Advances (Assets)"}, "name")
+			or frappe.db.get_value("Account", {"company": owner_company, "is_group": 1, "account_name": "Current Assets"}, "name")
+		)
+		acc = frappe.get_doc({
+			"doctype": "Account",
+			"account_name": recv_name,
+			"company": owner_company,
+			"parent_account": parent,
+			"root_type": "Asset",
+			"report_type": "Balance Sheet",
+			"is_group": 0,
+			"account_type": "Bank",
+		})
+		acc.flags.ignore_permissions = True
+		acc.insert()
+		recv_full = acc.name
+
+	pay_name = f"Due to {owner_company}"
+	pay_full = f"{pay_name} - {mgr_abbr}"
+	if not frappe.db.exists("Account", pay_full):
+		parent = (
+			frappe.db.get_value("Account", {"company": manager_company, "is_group": 1, "account_name": "Current Liabilities"}, "name")
+			or frappe.db.get_value("Account", {"company": manager_company, "is_group": 1, "root_type": "Liability", "parent_account": ("is", "set")}, "name")
+		)
+		acc = frappe.get_doc({
+			"doctype": "Account",
+			"account_name": pay_name,
+			"company": manager_company,
+			"parent_account": parent,
+			"root_type": "Liability",
+			"report_type": "Balance Sheet",
+			"is_group": 0,
+		})
+		acc.flags.ignore_permissions = True
+		acc.insert()
+		pay_full = acc.name
+
+	return recv_full, pay_full
+
+
 @frappe.whitelist(methods=["POST"])
-def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None):
-	"""Record an ERPNext Payment Entry settling a submitted Tenant Monthly Bill's Sales Invoice."""
+def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, received_in_account=None):
+	"""Record payment settling a submitted Tenant Monthly Bill's Sales Invoice.
+
+	For managed properties (Property.managed_by_company != owner_company), uses Option 2 direct
+	inter-company clearing accounts:
+	  - Owner company:   Payment Entry settles Sales Invoice into 'Due from <manager>'
+	  - Manager company: Journal Entry records Dr Bank/Cash, Cr 'Due to <owner>'
+	"""
 	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
 	from family_erp.setup.permissions import has_cross_company_property_access
 
@@ -494,26 +554,77 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None):
 	if bill.docstatus != 1 or not bill.sales_invoice:
 		frappe.throw(_("Only submitted bills with a linked Sales Invoice can be marked paid."))
 
+	prop_meta = frappe.db.get_value(
+		"Property", bill.property, ["owner_company", "managed_by_company", "cost_center"], as_dict=True
+	) or {}
+	owner_co = prop_meta.get("owner_company") or bill.owner_company
+	manager_co = (prop_meta.get("managed_by_company") or "").strip()
+	is_managed = bool(manager_co and owner_co and manager_co != owner_co)
+
 	prev_user = frappe.session.user
 	try:
 		frappe.set_user("Administrator")
 		si_status = frappe.db.get_value("Sales Invoice", bill.sales_invoice, ["status", "outstanding_amount"], as_dict=True)
 		if not si_status or flt(si_status.outstanding_amount) <= 0:
 			return {"ok": True, "already_paid": True, "sales_invoice": bill.sales_invoice}
+
+		post_dt = (posting_date or str(today())).strip()
+		ref_val = (reference_no or f"RENT-{bill.billing_month}-{bill.name}").strip()[:140]
 		pe = get_payment_entry("Sales Invoice", bill.sales_invoice)
-		pe.posting_date = (posting_date or str(today())).strip()
-		pe.reference_no = (reference_no or f"RENT-{bill.billing_month}-{bill.name}").strip()[:140]
-		pe.reference_date = pe.posting_date
+		pe.posting_date = post_dt
+		pe.reference_no = ref_val
+		pe.reference_date = post_dt
+
+		manager_je_name = None
+		if is_managed:
+			owner_recv_acct, manager_pay_acct = _ensure_intercompany_clearing_accounts(owner_co, manager_co)
+			pe.paid_to = owner_recv_acct
+			pe.paid_to_account_type = frappe.db.get_value("Account", owner_recv_acct, "account_type") or "Bank"
+
 		pe.flags.ignore_permissions = True
 		pe.insert()
 		pe.submit()
+
+		if is_managed:
+			mgr_bank = (received_in_account or "").strip()
+			if not mgr_bank or frappe.db.get_value("Account", mgr_bank, "company") != manager_co:
+				mgr_bank = (
+					frappe.db.get_value("Company", manager_co, "default_bank_account")
+					or frappe.db.get_value("Company", manager_co, "default_cash_account")
+					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "account_type": "Bank"}, "name")
+					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "account_type": "Cash"}, "name")
+				)
+			if not mgr_bank:
+				frappe.throw(_("No Bank/Cash account found for managing company '{0}'.").format(manager_co))
+			paid_amt = flt(pe.paid_amount)
+			m_je = frappe.new_doc("Journal Entry")
+			m_je.voucher_type = "Journal Entry"
+			m_je.company = manager_co
+			m_je.posting_date = post_dt
+			m_je.cheque_no = ref_val
+			m_je.cheque_date = post_dt
+			m_je.user_remark = (
+				f"Managed rent received for {owner_co} ({bill.property} - {bill.tenant} - {bill.billing_month}) "
+				f"[Bill: {bill.name}, SI: {bill.sales_invoice}, PE: {pe.name}]"
+			)
+			m_je.append("accounts", {"account": mgr_bank, "debit_in_account_currency": paid_amt, "credit_in_account_currency": 0})
+			m_je.append("accounts", {"account": manager_pay_acct, "debit_in_account_currency": 0, "credit_in_account_currency": paid_amt})
+			m_je.flags.ignore_permissions = True
+			m_je.insert()
+			m_je.submit()
+			manager_je_name = m_je.name
+
 		frappe.db.commit()
-		return {
+		out = {
 			"ok": True,
 			"payment_entry": pe.name,
 			"sales_invoice": bill.sales_invoice,
 			"paid_amount": flt(pe.paid_amount),
 		}
+		if is_managed:
+			out["managed_by_company"] = manager_co
+			out["manager_journal_entry"] = manager_je_name
+		return out
 	finally:
 		frappe.set_user(prev_user)
 
@@ -533,6 +644,8 @@ def get_property_details(property_name):
 			"name": doc.name,
 			"property_name": doc.property_name,
 			"owner_company": doc.owner_company,
+			"managed_by_company": getattr(doc, "managed_by_company", None) or "",
+			"tneb_payer_company": getattr(doc, "tneb_payer_company", None) or "",
 			"cost_center": doc.cost_center or "",
 			"property_type": doc.property_type or "Independent House",
 			"is_active": cint(doc.is_active),
@@ -591,6 +704,17 @@ def save_property_details(property_data):
 		doc = frappe.new_doc("Property")
 		doc.property_name = prop_name
 		doc.owner_company = owner_company
+
+	if "managed_by_company" in data:
+		mgr_co = (data.get("managed_by_company") or "").strip()
+		if mgr_co and not frappe.db.exists("Company", mgr_co):
+			frappe.throw(_("Invalid Managed By Company: {0}").format(mgr_co))
+		doc.managed_by_company = mgr_co
+	if "tneb_payer_company" in data:
+		eb_co = (data.get("tneb_payer_company") or "").strip()
+		if eb_co and not frappe.db.exists("Company", eb_co):
+			frappe.throw(_("Invalid TNEB Payer Company: {0}").format(eb_co))
+		doc.tneb_payer_company = eb_co
 
 	prop_type = (data.get("property_type") or "").strip()
 	if prop_type in ("Flat", "Independent House", "Commercial", "Plot", ""):

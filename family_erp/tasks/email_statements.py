@@ -138,10 +138,19 @@ def poll_and_import_statements(company=None):
                     matched = _match_rule(rules, msg)
 
                 # Auto-stage GyFTR voucher confirmation emails when no PDF rule matched
-                is_gyftr_email = sender_trusted and (not matched) and ("gyftr" in outer_email or "gyftr" in subj_txt.lower())
+                body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
+                is_gyftr_email = (
+                    sender_trusted
+                    and (not matched)
+                    and (
+                        "gyftr" in outer_email
+                        or "gyftr" in subj_txt.lower()
+                        or ("gifts@gyftr.com" in body_txt.lower())
+                        or ("gyftr via hdfc" in body_txt.lower())
+                    )
+                )
                 if is_gyftr_email:
                     from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
-                    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
                     g_vouchers = parse_gyftr_email_vouchers(
                         subject=subj_txt,
                         body=body_txt,
@@ -166,9 +175,31 @@ def poll_and_import_statements(company=None):
                             seen_g[base_rh] = occ
                             rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=occ)
                             dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ)
+                            suggested_g = ""
+                            rule_note = ""
+                            is_amazon_voucher = "amazon" in (g_parsed.get("brand") or "").lower()
+                            if not dup_why and not is_amazon_voucher:
+                                g_res = evaluate_rules(
+                                    {
+                                        "transaction_type": "Expense",
+                                        "description": g_parsed.get("narration") or "",
+                                        "amount": flt(g_parsed.get("amount_paid")),
+                                        "source_account": v_acct or "",
+                                        "destination_account": "",
+                                        "notes": g_parsed.get("narration") or "",
+                                        "tags": [],
+                                    },
+                                    company=inbox_company,
+                                )
+                                g_mut = g_res.get("payload") or {}
+                                suggested_g = (g_mut.get("destination_account") or "").strip()
+                                g_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (g_res.get("matched_rules") or []))
+                                if g_titles:
+                                    rule_note = f"Rule: {g_titles}"
                             if dup_why:
                                 skipped_g += 1
                             base_note = f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})"
+                            final_note = _merge_row_note(base_note, dup_why or rule_note)
                             staged_g.append({
                                 "line_no": g_idx,
                                 "tx_date": g_parsed.get("tx_date"),
@@ -177,10 +208,11 @@ def poll_and_import_statements(company=None):
                                 "amount": g_parsed.get("amount_paid"),
                                 "narration": g_parsed.get("narration"),
                                 "target_account": v_acct,
+                                "suggested_account": suggested_g,
                                 "reference_no": g_parsed.get("reference_no"),
                                 "row_hash": rh,
                                 "stage_status": "Duplicate" if dup_why else "Pending",
-                                "notes": _merge_row_note(base_note, dup_why) if dup_why else base_note,
+                                "notes": final_note,
                             })
                         g_log = frappe.get_doc({
                             "doctype": "Email Statement Log",
@@ -499,16 +531,379 @@ def _mark_contra_staged_rows(staged_rows):
             inc_row.notes = _merge_row_note(inc_row.notes, note)
 
 
+def _norm_assess_no(val):
+    return re.sub(r"[^A-Za-z0-9]", "", str(val or "")).upper()
+
+
+def _pick_utility_expense_account(company, kind):
+    """Pick the best existing Expense account in `company` for 'tneb' or 'tax'."""
+    if not company:
+        return ""
+    patterns = (
+        ["%Electricity%", "%TNEB%", "%Utility Expenses%", "%Water & Utility%"]
+        if kind == "tneb"
+        else ["%Property & Municipal Tax%", "%Municipal%", "%Taxes%", "%Tax Expense%"]
+    )
+    for pat in patterns:
+        acc = frappe.db.get_value(
+            "Account",
+            {"company": company, "is_group": 0, "root_type": "Expense", "name": ["like", pat]},
+            "name",
+        )
+        if acc:
+            return acc
+    return ""
+
+
+def _resolve_family_mapping_for_company(primary_company, target_company):
+    if not primary_company or not target_company or primary_company == target_company:
+        return None
+    if not frappe.db.exists("DocType", "Family Accounting Settings"):
+        return None
+    settings = frappe.get_single("Family Accounting Settings")
+    for m in (settings.company_mappings or []):
+        if m.family_company == target_company:
+            return m
+    return None
+
+
+def _resolve_property_utility_row(narration, tx_date, amount, orig_tx_type, primary_company, reference_no=""):
+    """Auto-link Electricity (TNEB) and Municipal/Water Tax Expense rows to Property & right owner/payer company.
+
+    - Electricity (TNEB): matches TNEB Meter Reading by (payment_date, amount_paid) or service_no in text;
+      routes to Property.tneb_payer_company or Property.managed_by_company or Property.owner_company.
+    - Municipal / Water Tax: matches normalized assessment no against Property.property_tax_assessment_no
+      or water_tax_assessment_no; always routes to Property.owner_company.
+    """
+    if (orig_tx_type or "").strip() != "Expense":
+        return None
+    amt = round(abs(flt(amount or 0)), 2)
+    if amt <= 0:
+        return None
+    narr = (narration or "").strip()
+    narr_low = narr.lower()
+    combined_text = f"{narr} {(reference_no or '').strip()}"
+
+    is_tneb = any(kw in narr_low for kw in ("electricity", "tneb", "tangedco", "eb bill", "power bill"))
+    is_tax = any(kw in narr_low for kw in ("municipal tax", "property tax", "water tax", "greater chennai", "cmwssb"))
+    if not is_tneb and not is_tax:
+        return None
+
+    # 1. Electricity / TNEB
+    if is_tneb and frappe.db.exists("DocType", "TNEB Meter Reading"):
+        hit = None
+        if tx_date:
+            hits = frappe.db.sql(
+                """SELECT name, property, owner_company, service_no, amount_paid, payment_date
+                   FROM `tabTNEB Meter Reading`
+                   WHERE payment_date = %s AND ABS(COALESCE(amount_paid, 0) - %s) < 0.01
+                   LIMIT 2""",
+                (str(getdate(tx_date)), amt),
+                as_dict=True,
+            )
+            if len(hits) == 1:
+                hit = hits[0]
+        if not hit:
+            svc_hits = re.findall(r"\b(\d{9,14})\b", combined_text)
+            for sn in svc_hits:
+                m_rows = frappe.get_all(
+                    "TNEB Meter Reading",
+                    filters={"service_no": sn},
+                    fields=["name", "property", "owner_company", "service_no", "amount_paid", "payment_date"],
+                    order_by="payment_date desc",
+                    limit=1,
+                )
+                if m_rows:
+                    hit = m_rows[0]
+                    break
+        if hit:
+            prop_name = (hit.property or "").strip()
+            prop = (
+                frappe.db.get_value(
+                    "Property",
+                    prop_name,
+                    ["name", "owner_company", "managed_by_company", "tneb_payer_company", "cost_center"],
+                    as_dict=True,
+                )
+                if prop_name and frappe.db.exists("Property", prop_name)
+                else None
+            )
+            owner_co = (prop.owner_company if prop else None) or hit.owner_company or primary_company
+            payer_co = (
+                ((prop.tneb_payer_company or prop.managed_by_company or prop.owner_company) if prop else None)
+                or owner_co
+                or primary_company
+            )
+            cc = (prop.cost_center if (prop and payer_co == prop.owner_company) else "") or ""
+            label_prop = prop_name or f"Svc {hit.service_no}"
+            owner_info = f"{owner_co}" if payer_co == owner_co else f"Owner: {owner_co}, EB by: {payer_co}"
+            note = f"Property: {label_prop} | TNEB: {hit.service_no} ({owner_info})"
+            if payer_co == primary_company:
+                exp_acct = _pick_utility_expense_account(primary_company, "tneb")
+                if not exp_acct:
+                    return None
+                return {
+                    "kind": "tneb",
+                    "property": prop_name,
+                    "reading_name": hit.name,
+                    "service_no": hit.service_no,
+                    "tx_type": "Expense",
+                    "suggested_account": exp_acct,
+                    "family_company": "",
+                    "family_tx_type": "",
+                    "counterparty_account": "",
+                    "cost_center": cc,
+                    "note": note,
+                }
+            fam_map = _resolve_family_mapping_for_company(primary_company, payer_co)
+            if fam_map:
+                cp_acct = _pick_utility_expense_account(payer_co, "tneb") or fam_map.default_expense_account or ""
+                return {
+                    "kind": "tneb",
+                    "property": prop_name,
+                    "reading_name": hit.name,
+                    "service_no": hit.service_no,
+                    "tx_type": "Family",
+                    "suggested_account": fam_map.primary_clearing_account,
+                    "family_company": payer_co,
+                    "family_tx_type": "Expense Paid on Behalf",
+                    "counterparty_account": cp_acct,
+                    "cost_center": cc,
+                    "note": note,
+                }
+
+    # 2. Municipal / Property / Water Tax (always mapped to owner_company)
+    if is_tax and frappe.db.exists("DocType", "Property"):
+        norm_text = _norm_assess_no(combined_text)
+        props = frappe.get_all(
+            "Property",
+            fields=["name", "owner_company", "cost_center", "property_tax_assessment_no", "water_tax_assessment_no"],
+        )
+        matched_prop = None
+        matched_assess = ""
+        for p in props:
+            for fld in ("property_tax_assessment_no", "water_tax_assessment_no"):
+                raw_a = (p.get(fld) or "").strip()
+                norm_a = _norm_assess_no(raw_a)
+                if len(norm_a) >= 8 and norm_a in norm_text:
+                    matched_prop = p
+                    matched_assess = raw_a
+                    break
+            if matched_prop:
+                break
+        if matched_prop:
+            owner_co = matched_prop.owner_company or primary_company
+            cc = matched_prop.cost_center or ""
+            note = f"Property: {matched_prop.name} | Tax: {matched_assess} (Owner: {owner_co})"
+            if owner_co == primary_company:
+                exp_acct = _pick_utility_expense_account(primary_company, "tax")
+                if not exp_acct:
+                    return None
+                return {
+                    "kind": "tax",
+                    "property": matched_prop.name,
+                    "reading_name": "",
+                    "service_no": matched_assess,
+                    "tx_type": "Expense",
+                    "suggested_account": exp_acct,
+                    "family_company": "",
+                    "family_tx_type": "",
+                    "counterparty_account": "",
+                    "cost_center": cc,
+                    "note": note,
+                }
+            fam_map = _resolve_family_mapping_for_company(primary_company, owner_co)
+            if fam_map:
+                cp_acct = _pick_utility_expense_account(owner_co, "tax") or fam_map.default_expense_account or ""
+                return {
+                    "kind": "tax",
+                    "property": matched_prop.name,
+                    "reading_name": "",
+                    "service_no": matched_assess,
+                    "tx_type": "Family",
+                    "suggested_account": fam_map.primary_clearing_account,
+                    "family_company": owner_co,
+                    "family_tx_type": "Expense Paid on Behalf",
+                    "counterparty_account": cp_acct,
+                    "cost_center": cc,
+                    "note": note,
+                }
+    return None
+
+
+def _mark_tneb_reading_paid_in_map(company, reading_name, voucher_no):
+    if not company or not reading_name:
+        return
+    import json
+    key = f"family_tneb_paid_map::{company}"
+    try:
+        paid_map = json.loads(frappe.db.get_default(key) or "{}")
+    except Exception:
+        paid_map = {}
+    paid_map[reading_name] = {"paid": 1, "voucher_no": voucher_no or ""}
+    frappe.db.set_default(key, json.dumps(paid_map))
+
+
+def _append_property_to_narration(narration, util_match):
+    """Append concise property/meter/assessment tag to narration once (idempotent)."""
+    narr = (narration or "").strip()
+    if not util_match:
+        return narr
+    prop = (util_match.get("property") or "").strip()
+    svc = (util_match.get("service_no") or "").strip()
+    kind_lbl = "TNEB" if util_match.get("kind") == "tneb" else "Tax"
+    tag = f"[{prop} | {kind_lbl}: {svc}]" if prop and svc else (f"[{prop}]" if prop else (f"[{kind_lbl}: {svc}]" if svc else ""))
+    if not tag or tag in narr:
+        return narr
+    return f"{narr} {tag}".strip()
+
+
+def _resolve_gyftr_voucher_addition(ref_no, company, narration="", exclude_log=None):
+    """Match an Amazon voucher/gift-card-added Income row by its 16-digit reference_no against GyFTR logs/JEs.
+
+    Returns dict {tx_type, suggested_account, note} or None.
+    """
+    clean_ref = (ref_no or "").strip()
+    if not clean_ref or not re.match(r"^\d{10,24}$", clean_ref):
+        return None
+    if not re.search(r"voucher|gift\s*card|added", (narration or ""), re.I):
+        return None
+
+    import json
+    cfg_raw = frappe.db.get_default(f"family_gyftr_config::{company}") or "{}"
+    try:
+        cfg = json.loads(cfg_raw)
+    except Exception:
+        cfg = {}
+    voucher_acct = cfg.get("voucher_account") or frappe.db.get_value(
+        "Account", {"company": company, "is_group": 0, "name": ["like", "%Gyftr%"]}, "name"
+    )
+    if not voucher_acct:
+        return None
+
+    params = [clean_ref]
+    excl_sql = ""
+    if exclude_log:
+        excl_sql = " AND r.parent != %s"
+        params.append(exclude_log)
+    comp_sql = ""
+    if company:
+        comp_sql = " AND l.company = %s"
+        params.append(company)
+    staged_hit = frappe.db.sql(
+        f"""SELECT r.parent, r.narration, r.imported_reference
+            FROM `tabStatement Staged Row` r
+            INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+            WHERE r.reference_no = %s
+              AND (COALESCE(r.notes, '') LIKE 'GyFTR %%' OR LOWER(COALESCE(r.narration, '')) LIKE 'gyftr%%')
+              {excl_sql}{comp_sql}
+            LIMIT 1""",
+        tuple(params),
+        as_dict=True,
+    )
+    if staged_hit:
+        src = staged_hit[0].imported_reference or staged_hit[0].parent
+        return {
+            "tx_type": "Transfer",
+            "suggested_account": voucher_acct,
+            "note": f"GyFTR match: {src} (Ref: {clean_ref})",
+        }
+
+    je_hit = frappe.db.get_value(
+        "Journal Entry",
+        {"company": company, "docstatus": 1, "cheque_no": clean_ref},
+        "name",
+    )
+    if je_hit:
+        return {
+            "tx_type": "Transfer",
+            "suggested_account": voucher_acct,
+            "note": f"GyFTR ledger match: {je_hit} (Ref: {clean_ref})",
+        }
+    return None
+
+
+def _find_possible_ledger_duplicate(company, tx_date, amount, orig_tx_type, narration="", exclude_account=""):
+    """Soft cross-account check for already-imported entries (e.g. historical Firefly imports on another account).
+
+    Matches same company + posting_date + exact amount + at least one meaningful keyword overlap in user_remark.
+    Returns e.g. 'Possible duplicate in ledger: ACC-JV-2026-02530' or ''.
+    """
+    amt = round(abs(flt(amount or 0)), 2)
+    if not company or not tx_date or amt <= 0:
+        return ""
+    stop = {
+        "amazon", "pay", "balance", "voucher", "payment", "bill", "paid", "on", "the", "and",
+        "for", "from", "with", "added", "fresh", "gift", "card", "ref", "upi", "imps", "neft",
+    }
+    words = [
+        w.lower()
+        for w in re.findall(r"[A-Za-z]{4,}", narration or "")
+        if w.lower() not in stop
+    ]
+    if not words:
+        return ""
+    hits = frappe.db.sql(
+        """SELECT name, user_remark
+           FROM `tabJournal Entry`
+           WHERE docstatus = 1
+             AND company = %s
+             AND posting_date = %s
+             AND ABS(total_debit - %s) < 0.01
+           ORDER BY creation ASC
+           LIMIT 20""",
+        (company, str(getdate(tx_date)), amt),
+        as_dict=True,
+    )
+    if not hits:
+        return ""
+    for h in hits:
+        rem_low = (h.user_remark or "").lower()
+        if any(w in rem_low for w in words):
+            return f"Possible duplicate in ledger: {h.name}"
+    return ""
+
+
 def _reparse_existing_staged_rows(log_doc):
-    """Re-evaluate cross-log refunds and automation rules on already-staged rows (e.g. API/Tampermonkey logs)."""
+    """Re-evaluate duplicate checks, cross-log refunds, GyFTR voucher IDs, property utilities, and rules on staged rows."""
+    seen_counts = {}
     for row in log_doc.staged_rows or []:
-        if row.stage_status in ("Imported", "Duplicate"):
+        if row.stage_status == "Imported" or "GyFTR historical registry" in (row.notes or ""):
             continue
         row_target = row.target_account or log_doc.target_account
-        tx_type = row.orig_tx_type or row.tx_type
-        suggested = row.suggested_account or ""
-        desc = (row.narration or "").strip()
+        orig_tx_type = row.orig_tx_type or row.tx_type
+        tx_type = orig_tx_type
         ref_no = (row.reference_no or "").strip()
+
+        # Re-run exact duplicate detection (row_hash, alert, ref_no, same-account GL)
+        item_dict = {
+            "tx_date": row.tx_date,
+            "tx_type": orig_tx_type,
+            "amount": flt(row.amount),
+            "narration": row.narration or "",
+            "reference_no": ref_no,
+        }
+        base_rh = _compute_row_hash(row_target, item_dict, occurrence=1)
+        occ = seen_counts.get(base_rh, 0) + 1
+        seen_counts[base_rh] = occ
+        rh = _compute_row_hash(row_target, item_dict, occurrence=occ)
+        row.row_hash = rh
+        dup_why = _duplicate_reason(row_target, item_dict, rh, exclude_log=log_doc.name, occurrence=occ)
+        if dup_why:
+            row.stage_status = "Duplicate"
+            row.notes = _merge_row_note(row.notes, dup_why)
+            continue
+
+        # Soft cross-account hint for historical Firefly/manual entries (keeps row Pending for review)
+        soft_dup = _find_possible_ledger_duplicate(
+            log_doc.company, row.tx_date, row.amount, orig_tx_type, row.narration or "", exclude_account=row_target
+        )
+
+        # Start fresh so removed/tightened rules do not leave stale suggested_account values behind
+        suggested = ""
+        row.family_company = ""
+        row.family_tx_type = "Expense Paid on Behalf"
+        desc = (row.narration or "").strip()
         if ref_no:
             desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
 
@@ -525,7 +920,32 @@ def _reparse_existing_staged_rows(log_doc):
                 if xref["family_company"]:
                     row.family_company = xref["family_company"]
                     row.family_tx_type = xref["family_tx_type"] or "Refund on Behalf"
-                row.notes = _merge_row_note(row.notes, xref["note"])
+                row.notes = _merge_row_note(row.notes, " | ".join(x for x in (xref["note"], soft_dup) if x))
+                continue
+
+            gmatch = _resolve_gyftr_voucher_addition(
+                ref_no, log_doc.company, row.narration, exclude_log=log_doc.name
+            )
+            if gmatch:
+                row.stage_status = "Pending"
+                row.tx_type = gmatch["tx_type"]
+                row.suggested_account = gmatch["suggested_account"]
+                row.notes = _merge_row_note(row.notes, " | ".join(x for x in (gmatch["note"], soft_dup) if x))
+                continue
+
+        # Prioritize Property TNEB / Municipal Tax auto-linking before catch-all rules
+        if tx_type == "Expense":
+            util_match = _resolve_property_utility_row(
+                row.narration, row.tx_date, row.amount, tx_type, log_doc.company, ref_no
+            )
+            if util_match:
+                row.stage_status = "Pending"
+                row.tx_type = util_match["tx_type"]
+                row.suggested_account = util_match["suggested_account"]
+                row.family_company = util_match["family_company"]
+                row.family_tx_type = util_match["family_tx_type"] or "Expense Paid on Behalf"
+                row.narration = _append_property_to_narration(row.narration, util_match)
+                row.notes = _merge_row_note(row.notes, " | ".join(x for x in (util_match["note"], soft_dup) if x))
                 continue
 
         payload = {
@@ -546,25 +966,31 @@ def _reparse_existing_staged_rows(log_doc):
                 for r in (rule_res.get("matched_rules") or [])
             )
             skip_note = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
-            row.notes = _merge_row_note(row.notes, skip_note)
+            row.notes = _merge_row_note(row.notes, " | ".join(x for x in (skip_note, soft_dup) if x))
         else:
             row.stage_status = "Pending"
             tx_type = mut.get("transaction_type") or tx_type
             if tx_type == "Income":
-                suggested = mut.get("source_account") or suggested
+                suggested = mut.get("source_account") or ""
             elif tx_type == "Transfer":
                 src = mut.get("source_account") or ""
                 dst = mut.get("destination_account") or ""
-                suggested = (src if dst == row_target else dst) or suggested
+                suggested = (src if dst == row_target else dst) or ""
             else:
-                suggested = mut.get("destination_account") or suggested
+                suggested = mut.get("destination_account") or ""
             row.tx_type = tx_type
             row.suggested_account = suggested
+            fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
+            if fam_map:
+                row.tx_type = "Family"
+                row.family_company = fam_map.family_company
+                row.family_tx_type = "Settlement Received" if (row.orig_tx_type or "") == "Income" else "Expense Paid on Behalf"
             matched_titles = ", ".join(
                 r.get("title") or r.get("rule_name") or ""
                 for r in (rule_res.get("matched_rules") or [])
             )
-            row.notes = _merge_row_note(row.notes, f"Rule: {matched_titles}" if matched_titles else "")
+            rule_note = f"Rule: {matched_titles}" if matched_titles else ""
+            row.notes = _merge_row_note(row.notes, " | ".join(x for x in (rule_note, soft_dup) if x))
     _mark_contra_staged_rows(log_doc.staged_rows)
     log_doc.rows_parsed = len(log_doc.staged_rows)
     log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
@@ -609,9 +1035,14 @@ def parse_statement_log(log_name):
                 if ref_no:
                     desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
                 xref = None
+                util_match = None
                 if orig_tx_type == "Income" and ref_no:
                     xref = _resolve_cross_log_refund(
                         ref_no, row_target, log_doc.company, item["amount"], exclude_log=log_doc.name
+                    )
+                elif orig_tx_type == "Expense":
+                    util_match = _resolve_property_utility_row(
+                        item.get("narration"), item.get("tx_date"), item["amount"], orig_tx_type, log_doc.company, ref_no
                     )
                 if xref:
                     stage_status = xref["stage_status"]
@@ -620,35 +1051,54 @@ def parse_statement_log(log_name):
                     fam_company = xref["family_company"]
                     fam_tx_type = xref["family_tx_type"]
                     notes = _merge_row_note(notes, xref["note"])
+                elif util_match:
+                    stage_status = "Pending"
+                    tx_type = util_match["tx_type"]
+                    suggested = util_match["suggested_account"] or suggested
+                    fam_company = util_match["family_company"]
+                    fam_tx_type = util_match["family_tx_type"]
+                    item["narration"] = _append_property_to_narration(item.get("narration"), util_match)
+                    notes = _merge_row_note(notes, util_match["note"])
                 else:
-                    payload = {
-                        "transaction_type": tx_type,
-                        "description": desc,
-                        "amount": flt(item["amount"]),
-                        "source_account": row_target if tx_type in ("Expense", "Transfer") else (suggested or ""),
-                        "destination_account": (suggested or "") if tx_type == "Expense" else (row_target if tx_type == "Income" else (suggested or "")),
-                        "notes": desc,
-                        "tags": [],
-                    }
-                    rule_res = evaluate_rules(payload, company=log_doc.company)
-                    mut = rule_res.get("payload") or payload
-                    if rule_res.get("skipped"):
-                        stage_status = "Skipped"
-                        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
-                        notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+                    gmatch = None
+                    if orig_tx_type == "Income" and ref_no:
+                        gmatch = _resolve_gyftr_voucher_addition(
+                            ref_no, log_doc.company, item.get("narration"), exclude_log=log_doc.name
+                        )
+                    if gmatch:
+                        stage_status = "Pending"
+                        tx_type = gmatch["tx_type"]
+                        suggested = gmatch["suggested_account"] or suggested
+                        notes = _merge_row_note(notes, gmatch["note"])
                     else:
-                        tx_type = mut.get("transaction_type") or tx_type
-                        if tx_type == "Income":
-                            suggested = mut.get("source_account") or suggested
-                        elif tx_type == "Transfer":
-                            src = mut.get("source_account") or ""
-                            dst = mut.get("destination_account") or ""
-                            suggested = (src if dst == row_target else dst) or suggested
+                        payload = {
+                            "transaction_type": tx_type,
+                            "description": desc,
+                            "amount": flt(item["amount"]),
+                            "source_account": row_target if tx_type in ("Expense", "Transfer") else (suggested or ""),
+                            "destination_account": (suggested or "") if tx_type == "Expense" else (row_target if tx_type == "Income" else (suggested or "")),
+                            "notes": desc,
+                            "tags": [],
+                        }
+                        rule_res = evaluate_rules(payload, company=log_doc.company)
+                        mut = rule_res.get("payload") or payload
+                        if rule_res.get("skipped"):
+                            stage_status = "Skipped"
+                            matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                            notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
                         else:
-                            suggested = mut.get("destination_account") or suggested
-                        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
-                        if matched_titles:
-                            notes = f"Rule: {matched_titles}"
+                            tx_type = mut.get("transaction_type") or tx_type
+                            if tx_type == "Income":
+                                suggested = mut.get("source_account") or suggested
+                            elif tx_type == "Transfer":
+                                src = mut.get("source_account") or ""
+                                dst = mut.get("destination_account") or ""
+                                suggested = (src if dst == row_target else dst) or suggested
+                            else:
+                                suggested = mut.get("destination_account") or suggested
+                            matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                            if matched_titles:
+                                notes = f"Rule: {matched_titles}"
             fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
             norm_narr = _normalize_refund_narration(item.get("narration"))
             cur_date = getdate(item.get("tx_date"))
@@ -1718,7 +2168,21 @@ def _create_ledger_entry_for_row(log_doc, row):
                     row.family_tx_type = xref_import.get("family_tx_type") or "Refund on Behalf"
 
     mut = {}
-    if not is_linked_refund:
+    util_match_import = None
+    if orig_tx_type == "Expense" or tx_type == "Expense":
+        util_match_import = _resolve_property_utility_row(
+            row.narration, row.tx_date, amt, "Expense", company, ref_no
+        )
+        if util_match_import:
+            tx_type = util_match_import["tx_type"]
+            counter_acc = util_match_import["suggested_account"] or counter_acc
+            if util_match_import["family_company"]:
+                row.family_company = util_match_import["family_company"]
+                row.family_tx_type = util_match_import["family_tx_type"] or "Expense Paid on Behalf"
+            if util_match_import["property"] and f"[{util_match_import['property']}]" not in desc:
+                desc = f"{desc} [{util_match_import['property']}]"
+
+    if not is_linked_refund and not util_match_import:
         payload = {
             "transaction_type": tx_type,
             "description": desc,
@@ -1768,9 +2232,16 @@ def _create_ledger_entry_for_row(log_doc, row):
         ft.family_company = fam_company
         ft.amount = amt
         ft.description = desc or f"Family: {fam_company}"
+        if util_match_import:
+            if util_match_import.get("counterparty_account"):
+                ft.counterparty_account = util_match_import["counterparty_account"]
+            if util_match_import.get("cost_center"):
+                ft._property_cost_center = util_match_import["cost_center"]
         ft.flags.ignore_permissions = True
         ft.insert()
         ft.submit()
+        if util_match_import and util_match_import.get("kind") == "tneb" and util_match_import.get("reading_name"):
+            _mark_tneb_reading_paid_in_map(company, util_match_import["reading_name"], ft.primary_journal_entry or ft.name)
         if getattr(ft, "primary_journal_entry", None):
             if ref_no:
                 _set_je_reference(ft.primary_journal_entry, ref_no, post_date)
@@ -1844,6 +2315,8 @@ def _create_ledger_entry_for_row(log_doc, row):
         qe.flags.ignore_permissions = True
         qe.insert()
         qe.submit()
+        if util_match_import and util_match_import.get("kind") == "tneb" and util_match_import.get("reading_name"):
+            _mark_tneb_reading_paid_in_map(company, util_match_import["reading_name"], getattr(qe, "journal_entry", None) or qe.name)
         if getattr(qe, "journal_entry", None):
             if ref_no:
                 _set_je_reference(qe.journal_entry, ref_no, post_date)
@@ -1871,11 +2344,13 @@ def _create_ledger_entry_for_row(log_doc, row):
         dr_acc = mut.get("destination_account") or counter_acc
         cr_acc = mut.get("source_account") or target_account
 
-    je.append("accounts", {"account": dr_acc, "debit_in_account_currency": amt, "credit_in_account_currency": 0})
+    je.append("accounts", {"account": dr_acc, "debit_in_account_currency": amt, "credit_in_account_currency": 0, **({"cost_center": util_match_import["cost_center"]} if (util_match_import and util_match_import.get("cost_center") and frappe.db.get_value("Cost Center", util_match_import["cost_center"], "company") == company) else {})})
     je.append("accounts", {"account": cr_acc, "debit_in_account_currency": 0, "credit_in_account_currency": amt})
     je.flags.ignore_permissions = True
     je.insert()
     je.submit()
+    if util_match_import and util_match_import.get("kind") == "tneb" and util_match_import.get("reading_name"):
+        _mark_tneb_reading_paid_in_map(company, util_match_import["reading_name"], je.name)
     if tags:
         DocTags("Journal Entry").add(je.name, *tags)
     return "Journal Entry", je.name

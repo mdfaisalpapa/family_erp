@@ -485,9 +485,12 @@ def link_and_import_transfer_pair(out_row_name, in_row_name):
 def rerun_rules_on_pending():
 	"""Re-evaluate cross-log refunds and active automation rules against all Pending staged rows for the locked company."""
 	from family_erp.tasks.email_statements import (
+		_append_property_to_narration,
 		_merge_row_note,
 		_resolve_cross_log_refund,
 		_resolve_family_mapping_for_account,
+		_resolve_gyftr_voucher_addition,
+		_resolve_property_utility_row,
 	)
 	from family_erp.utils.rules_engine import evaluate_rules
 
@@ -545,6 +548,48 @@ def rerun_rules_on_pending():
 						updated += 1
 						if row.stage_status == "Skipped":
 							skipped += 1
+					continue
+
+			if eff_type == "Income" and ref_no:
+				gmatch = _resolve_gyftr_voucher_addition(
+					ref_no, company, row.narration, exclude_log=log_doc.name
+				)
+				if gmatch:
+					new_note = _merge_row_note(row.notes, gmatch["note"])
+					if (
+						row.tx_type != gmatch["tx_type"]
+						or row.suggested_account != gmatch["suggested_account"]
+						or (row.notes or "") != new_note
+					):
+						row.tx_type = gmatch["tx_type"]
+						row.suggested_account = gmatch["suggested_account"]
+						row.notes = new_note
+						changed = True
+						updated += 1
+					continue
+
+			if eff_type == "Expense":
+				util_match = _resolve_property_utility_row(
+					row.narration, row.tx_date, row.amount, eff_type, company, ref_no
+				)
+				if util_match:
+					new_note = _merge_row_note(row.notes, util_match["note"])
+					new_narr = _append_property_to_narration(row.narration, util_match)
+					if (
+						row.tx_type != util_match["tx_type"]
+						or row.suggested_account != util_match["suggested_account"]
+						or (row.family_company or "") != (util_match["family_company"] or "")
+						or (row.narration or "") != new_narr
+						or (row.notes or "") != new_note
+					):
+						row.tx_type = util_match["tx_type"]
+						row.suggested_account = util_match["suggested_account"]
+						row.family_company = util_match["family_company"]
+						row.family_tx_type = util_match["family_tx_type"] or "Expense Paid on Behalf"
+						row.narration = new_narr
+						row.notes = new_note
+						changed = True
+						updated += 1
 					continue
 
 			payload = {
