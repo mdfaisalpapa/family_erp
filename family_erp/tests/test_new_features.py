@@ -35,6 +35,65 @@ class TestNewFeatures(unittest.TestCase):
 	def test_parse_gyftr_email_empty(self):
 		self.assertIsNone(parse_gyftr_email(subject="Hello", body="No prices here"))
 
+	def test_parse_gyftr_multi_voucher_real_template(self):
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
+
+		html = """
+		<html><body>
+		<p>Dear Customer, Please find your Instant Voucher details below:</p>
+		<p>Amazon Fresh E-Gift Card Code ABC123 Value 2000 PIN 6014867391878411 Valid Till 17 Dec 2027 ,
+		For Important Instructions Click Here</p>
+		<p>Zepto E-Gift Card Code ZEP999 Value 1000 PIN 262754 Valid Till 31 Dec 2027 ,
+		For Important Instructions Click Here</p>
+		</body></html>
+		"""
+		vouchers = parse_gyftr_email_vouchers(
+			subject="Confidential - Your Gift Voucher details from GyFTR via HDFC Bank SmartBuy",
+			body=html,
+			tx_date="2026-12-19",
+		)
+		self.assertEqual(len(vouchers), 2)
+		self.assertEqual(vouchers[0]["brand"], "Amazon Fresh E-Gift Card")
+		self.assertEqual(vouchers[0]["amount"], 2000.0)
+		self.assertEqual(vouchers[0]["reference_no"], "6014867391878411")
+		self.assertEqual(vouchers[0]["voucher_ref_id"], "6014867391878411")
+		self.assertEqual(vouchers[1]["brand"], "Zepto E-Gift Card")
+		self.assertEqual(vouchers[1]["amount"], 1000.0)
+		self.assertEqual(vouchers[1]["reference_no"], "262754")
+
+	def test_parse_gyftr_reference_id_and_gcid_labels(self):
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
+
+		body = (
+			"Please find your instant voucher details. "
+			"Amazon Gift Card Code XYZ1 Value 2000 Reference ID 6014880782409145 Valid Till 11 Jun 2027 "
+			"Amazon E-Gift Card Code XYZ2 Value 250 GCID 6014880782988003 Valid Till 17 Nov 2026"
+		)
+		vouchers = parse_gyftr_email_vouchers(subject="GyFTR", body=body, tx_date="2026-06-11")
+		self.assertEqual(len(vouchers), 2)
+		self.assertEqual(vouchers[0]["reference_no"], "6014880782409145")
+		self.assertEqual(vouchers[0]["brand"], "Amazon Gift Card")
+		self.assertEqual(vouchers[1]["reference_no"], "6014880782988003")
+		self.assertEqual(vouchers[1]["brand"], "Amazon E-Gift Card")
+
+	def test_merge_row_note_preserves_sticky_prefixes(self):
+		from family_erp.tasks.email_statements import _merge_row_note
+
+		merged = _merge_row_note("Alert: alerts@hdfcbank.net [Ref: 123456]", "Rule: Swiggy")
+		self.assertTrue(merged.startswith("Alert: alerts@hdfcbank.net [Ref: 123456]"))
+		self.assertIn("Rule: Swiggy", merged)
+
+		merged_cleared = _merge_row_note("Alert: alerts@hdfcbank.net", "")
+		self.assertEqual(merged_cleared, "Alert: alerts@hdfcbank.net")
+
+		merged_gyftr = _merge_row_note("GyFTR auto-parsed (Face ₹2000, Disc ₹0)", "Refund for ACC-JV-1 (Ref: 999)")
+		self.assertTrue(merged_gyftr.startswith("GyFTR auto-parsed"))
+		self.assertIn("Refund for ACC-JV-1", merged_gyftr)
+
+		# Regular rule notes are replaced cleanly
+		self.assertEqual(_merge_row_note("Rule: Old Rule", "Rule: New Rule"), "Rule: New Rule")
+		self.assertEqual(_merge_row_note("Rule: Old Rule", ""), "")
+
 	def test_modules_importable(self):
 		import importlib
 

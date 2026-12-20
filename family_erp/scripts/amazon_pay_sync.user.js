@@ -236,6 +236,30 @@
     return moved;
   }
 
+  function extractRefFromUrl(rawUrl) {
+    const url = String(rawUrl || "").replace(/&amp;/g, "&");
+    if (!url) return "";
+    // 1. Order ID (retail orders & refunds)
+    const oidMatch = url.match(/[?&]orderId=([^&]+)/i);
+    if (oidMatch) {
+      return decodeURIComponent(oidMatch[1]).split(",")[0].trim();
+    }
+    // 2. idempotencyId (APV_CLAIM_6014..., GC_CLAIM_6014..., GC_REFUND_6014..., REWARD_1213...)
+    const idempMatch = url.match(/[?&]idempotencyId=([^&]+)/i);
+    if (idempMatch) {
+      const idemp = decodeURIComponent(idempMatch[1]).trim();
+      const claimM = idemp.match(/(?:APV|GC|APG|GV|EGV)?_?CLAIM_(\d{10,24})/i);
+      if (claimM) return claimM[1];
+      const refundM = idemp.match(/REFUND_(\d{10,24})/i);
+      if (refundM) return refundM[1];
+      const rewardM = idemp.match(/REWARD_(\d{10,24})/i);
+      if (rewardM) return rewardM[1];
+      const anyNumM = idemp.match(/(\d{12,24})/);
+      if (anyNumM) return anyNumM[1];
+    }
+    return "";
+  }
+
   function scrapeTransactions() {
     const ordersMap = GM_getValue("amazon_orders_cache", {});
     const rows = [];
@@ -264,12 +288,8 @@
 
         const tx_type = d.type === "CREDIT" ? "Income" : "Expense";
 
-        let reference_no = "";
         const url = item.transactionDetailPageURL || "";
-        const oidMatch = url.match(/orderId=([^&]+)/i);
-        if (oidMatch) {
-          reference_no = decodeURIComponent(oidMatch[1]).split(",")[0].trim();
-        }
+        const reference_no = extractRefFromUrl(url);
 
         let narration = [modeRaw, d.authenticator].filter(Boolean).join(" - ") || "Amazon Pay Transaction";
         if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
@@ -283,6 +303,7 @@
           payment_mode,
           narration: narration.slice(0, 140),
           reference_no,
+          detail_url: url || "",
         });
       }
       return out;
@@ -333,16 +354,17 @@
                 l !== ">"
             );
           let reference_no = "";
-          const linkEl = el.tagName === "A" ? el : (el.querySelector && el.querySelector("a[href*='orderId='], a[href*='orderID=']"));
+          let detail_url = "";
+          const linkEl = el.tagName === "A" ? el : (el.querySelector && el.querySelector("a[href*='orderId='], a[href*='orderID='], a[href*='idempotencyId='], a[href*='transaction']"));
           if (linkEl && linkEl.href) {
-            const om = linkEl.href.match(/orderId=([^&]+)/i);
-            if (om) reference_no = decodeURIComponent(om[1]).split(",")[0].trim();
+            detail_url = linkEl.href;
+            reference_no = extractRefFromUrl(linkEl.href);
           }
           let narration = (lines.slice(0, 2).join(" - ") || "Amazon Pay Transaction");
           if (reference_no && ordersMap[reference_no] && ordersMap[reference_no].items) {
             narration = `${lines[0] || "Amazon Pay"} - ${ordersMap[reference_no].items} (${reference_no})`;
           }
-          rows.push({ tx_date, amount, tx_type, payment_mode, narration: narration.slice(0, 140), reference_no });
+          rows.push({ tx_date, amount, tx_type, payment_mode, narration: narration.slice(0, 140), reference_no, detail_url });
         }
         if (rows.length > 0) return rows;
       }
@@ -434,12 +456,58 @@
       }, 1000);
     }
 
-    const finishPaySync = (txsToSend, fromDate) => {
+    const extractRefFromDetailHtml = (html) => {
+      if (!html) return "";
+      const txt = String(html)
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ");
+      const orderM = txt.match(/Order\s*ID\s*[:#-]?\s*(\d{3}-\d{7}-\d{7})/i) || txt.match(/\b(\d{3}-\d{7}-\d{7})\b/);
+      if (orderM) return orderM[1].trim();
+      const vRefM = txt.match(/(?:Voucher|Gift\s*Card)\s*reference\s*ID\s*[:#-]?\s*([A-Za-z0-9]{10,24})/i);
+      if (vRefM) return vRefM[1].trim();
+      const refM = txt.match(/Reference\s*ID\s*[:#-]?\s*(\d{12,20})/i);
+      if (refM) return refM[1].trim();
+      return "";
+    };
+
+    const enrichMissingReferenceIds = async (txs) => {
+      const targets = txs.filter(
+        (t) =>
+          !t.reference_no &&
+          t.detail_url &&
+          t.tx_type === "Income" &&
+          /voucher|gift\s*card|added|refund/i.test(t.narration || "")
+      );
+      if (!targets.length) return txs;
+      let done = 0;
+      for (const tx of targets) {
+        done++;
+        btn.textContent = `Fetching ref IDs (${done}/${targets.length})...`;
+        try {
+          const absUrl = new URL(tx.detail_url, window.location.origin).href;
+          const resp = await fetch(absUrl, { credentials: "include" });
+          if (resp.ok) {
+            const html = await resp.text();
+            const foundRef = extractRefFromDetailHtml(html);
+            if (foundRef) tx.reference_no = foundRef;
+          }
+        } catch (e) {}
+        if (done < targets.length) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+      return txs;
+    };
+
+    const finishPaySync = async (txsToSend, fromDate) => {
       if (!txsToSend.length) {
         btn.disabled = false;
         btn.textContent = fromDate ? `Up to date (since ${fromDate})` : "No new transactions";
         return;
       }
+      await enrichMissingReferenceIds(txsToSend);
       GM_setValue("amazon_pending_pay_txs", txsToSend);
       GM_setValue("amazon_auto_order_sync", {
         active: true,
@@ -531,15 +599,20 @@
           const pendingTxs = GM_getValue("amazon_pending_pay_txs", []);
           const ordersMap = GM_getValue("amazon_orders_cache", {});
           const linked = pendingTxs.map((tx) => {
-            if (tx.reference_no && ordersMap[tx.reference_no]) {
-              const o = ordersMap[tx.reference_no];
+            const { detail_url, ...cleanTx } = tx;
+            if (cleanTx.reference_no && ordersMap[cleanTx.reference_no]) {
+              const o = ordersMap[cleanTx.reference_no];
               const shipPart = o.ship_to ? `[${o.ship_to}] ` : "";
+              const suffix = ` (${cleanTx.reference_no})`;
+              const prefix = `${cleanTx.payment_mode || "Amazon Pay"} - ${shipPart}`;
+              const maxItems = Math.max(0, 140 - prefix.length - suffix.length);
+              const itemsText = String(o.items || "Order").slice(0, maxItems);
               return {
-                ...tx,
-                narration: `${tx.payment_mode || "Amazon Pay"} - ${shipPart}${o.items || "Order"} (${tx.reference_no})`.slice(0, 140),
+                ...cleanTx,
+                narration: `${prefix}${itemsText}${suffix}`.slice(0, 140),
               };
             }
-            return tx;
+            return cleanTx;
           });
           GM_setValue("amazon_pending_pay_txs", []);
           const { baseUrl, apiToken } = getConfig();

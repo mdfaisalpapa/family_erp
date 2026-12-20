@@ -140,10 +140,14 @@ def poll_and_import_statements(company=None):
                 # Auto-stage GyFTR voucher confirmation emails when no PDF rule matched
                 is_gyftr_email = sender_trusted and (not matched) and ("gyftr" in outer_email or "gyftr" in subj_txt.lower())
                 if is_gyftr_email:
-                    from family_erp.tasks.parsers.gyftr import parse_gyftr_email
+                    from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
                     body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
-                    g_parsed = parse_gyftr_email(subject=subj_txt, body=body_txt, tx_date=str(msg.get("received_on") or "")[:10])
-                    if g_parsed:
+                    g_vouchers = parse_gyftr_email_vouchers(
+                        subject=subj_txt,
+                        body=body_txt,
+                        tx_date=str(msg.get("received_on") or "")[:10],
+                    )
+                    if g_vouchers:
                         import json
                         cfg_raw = frappe.db.get_default(f"family_gyftr_config::{inbox_company}") or "{}"
                         try:
@@ -153,6 +157,31 @@ def poll_and_import_statements(company=None):
                         v_acct = cfg.get("voucher_account") or frappe.db.get_value(
                             "Account", {"company": inbox_company, "is_group": 0, "name": ["like", "%Gyftr%"]}, "name"
                         )
+                        seen_g = {}
+                        staged_g = []
+                        skipped_g = 0
+                        for g_idx, g_parsed in enumerate(g_vouchers, start=1):
+                            base_rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=1)
+                            occ = seen_g.get(base_rh, 0) + 1
+                            seen_g[base_rh] = occ
+                            rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=occ)
+                            dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ)
+                            if dup_why:
+                                skipped_g += 1
+                            base_note = f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})"
+                            staged_g.append({
+                                "line_no": g_idx,
+                                "tx_date": g_parsed.get("tx_date"),
+                                "tx_type": "Expense",
+                                "orig_tx_type": "Expense",
+                                "amount": g_parsed.get("amount_paid"),
+                                "narration": g_parsed.get("narration"),
+                                "target_account": v_acct,
+                                "reference_no": g_parsed.get("reference_no"),
+                                "row_hash": rh,
+                                "stage_status": "Duplicate" if dup_why else "Pending",
+                                "notes": _merge_row_note(base_note, dup_why) if dup_why else base_note,
+                            })
                         g_log = frappe.get_doc({
                             "doctype": "Email Statement Log",
                             "message_id": mid,
@@ -162,17 +191,9 @@ def poll_and_import_statements(company=None):
                             "company": inbox_company,
                             "target_account": v_acct,
                             "status": "Parsed",
-                            "rows_parsed": 1,
-                            "staged_rows": [{
-                                "tx_date": g_parsed.get("tx_date"),
-                                "tx_type": "Expense",
-                                "amount": g_parsed.get("amount_paid"),
-                                "narration": g_parsed.get("narration"),
-                                "target_account": v_acct,
-                                "reference_no": g_parsed.get("reference_no"),
-                                "stage_status": "Pending",
-                                "notes": f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})",
-                            }],
+                            "rows_parsed": len(staged_g),
+                            "rows_skipped": skipped_g,
+                            "staged_rows": staged_g,
                         })
                         g_log.insert(ignore_permissions=True)
                         processed += 1
@@ -265,6 +286,195 @@ def poll_and_import_statements(company=None):
     return processed
 
 
+def _preserve_note_prefixes(existing_note):
+    """Return sticky marker prefixes (e.g. 'Alert: ...' or 'GyFTR ...') that must survive reparsing."""
+    parts = [p.strip() for p in str(existing_note or "").split(" | ") if p.strip()]
+    return [p for p in parts if p.startswith("Alert:") or p.startswith("GyFTR ")]
+
+
+def _merge_row_note(existing_note, new_note):
+    """Merge a rule/refund/contra note while keeping sticky Alert:/GyFTR prefixes first."""
+    kept = _preserve_note_prefixes(existing_note)
+    new_clean = (new_note or "").strip()
+    if new_clean:
+        for p in (x.strip() for x in new_clean.split(" | ") if x.strip()):
+            if p not in kept:
+                kept.append(p)
+    return " | ".join(kept)[:250]
+
+
+def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclude_log=None):
+    """Find an original Expense matching ref_no across other staged logs or submitted Journal Entries."""
+    clean_ref = (ref_no or "").strip()
+    amt = round(abs(flt(amount or 0)), 2)
+    if not clean_ref or amt <= 0:
+        return None
+
+    # 1. Other Email Statement Logs (Pending or Imported Expense row)
+    params = [clean_ref]
+    acct_sql = ""
+    if target_account:
+        acct_sql = " AND (r.target_account = %s OR COALESCE(r.target_account, '') = '')"
+        params.append(target_account)
+    excl_sql = ""
+    if exclude_log:
+        excl_sql = " AND r.parent != %s"
+        params.append(exclude_log)
+    comp_sql = ""
+    if company:
+        comp_sql = " AND l.company = %s"
+        params.append(company)
+
+    staged = frappe.db.sql(
+        f"""SELECT r.name, r.parent AS log_name, r.amount, r.suggested_account,
+                   r.family_company, r.family_tx_type, r.stage_status, r.tx_type, r.imported_reference
+            FROM `tabStatement Staged Row` r
+            INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+            WHERE r.reference_no = %s
+              AND COALESCE(NULLIF(r.orig_tx_type, ''), r.tx_type) = 'Expense'
+              AND r.stage_status IN ('Pending', 'Imported')
+              {acct_sql}
+              {excl_sql}
+              {comp_sql}
+            ORDER BY (CASE WHEN ABS(r.amount - %s) < 0.01 THEN 0 ELSE 1 END) ASC, r.tx_date DESC, r.creation DESC
+            LIMIT 1""",
+        tuple(params + [amt]),
+        as_dict=True,
+    )
+    if staged:
+        sr = staged[0]
+        orig_amt = round(abs(flt(sr.amount or 0)), 2)
+        suggested = (sr.suggested_account or "").strip()
+        fam_company = (sr.family_company or "").strip() if sr.tx_type == "Family" else ""
+        fam_map = _resolve_family_mapping_for_account(company, suggested) if (company and suggested) else None
+        if fam_map and not fam_company:
+            fam_company = fam_map.family_company
+        return {
+            "source": "staged",
+            "doc_name": sr.imported_reference or sr.log_name,
+            "log_name": sr.log_name,
+            "staged_row_name": sr.name,
+            "stage_status": sr.stage_status,
+            "orig_amount": orig_amt,
+            "is_full_match": abs(orig_amt - amt) < 0.01,
+            "suggested_account": suggested,
+            "family_company": fam_company,
+            "family_tx_type": "Refund on Behalf" if fam_company else "",
+        }
+
+    # 2. Submitted Journal Entries (cheque_no = clean_ref)
+    je_params = [clean_ref]
+    je_comp_sql = ""
+    if company:
+        je_comp_sql = " AND je.company = %s"
+        je_params.append(company)
+    je_acct_sql = ""
+    if target_account:
+        je_acct_sql = " AND jea.account = %s"
+        je_params.append(target_account)
+
+    jes = frappe.db.sql(
+        f"""SELECT je.name, jea.credit_in_account_currency AS cr_amt
+            FROM `tabJournal Entry` je
+            INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+            WHERE je.docstatus = 1
+              AND je.cheque_no = %s
+              AND jea.credit_in_account_currency > 0
+              {je_comp_sql}
+              {je_acct_sql}
+            ORDER BY (CASE WHEN ABS(jea.credit_in_account_currency - %s) < 0.01 THEN 0 ELSE 1 END) ASC, je.posting_date DESC, je.creation DESC
+            LIMIT 1""",
+        tuple(je_params + [amt]),
+        as_dict=True,
+    )
+    if jes:
+        je_name = jes[0].name
+        orig_amt = round(abs(flt(jes[0].cr_amt or 0)), 2)
+        debit_legs = frappe.db.sql(
+            """SELECT account, debit_in_account_currency AS dr_amt
+               FROM `tabJournal Entry Account`
+               WHERE parent = %s AND debit_in_account_currency > 0
+               ORDER BY debit_in_account_currency DESC""",
+            (je_name,),
+            as_dict=True,
+        )
+        counter_acc = (debit_legs[0].account or "").strip() if debit_legs else ""
+        fam_company = ""
+        fam_map = _resolve_family_mapping_for_account(company, counter_acc) if (company and counter_acc) else None
+        if fam_map:
+            fam_company = fam_map.family_company
+        if not fam_company and frappe.db.exists("DocType", "Family Transaction"):
+            ft_comp = frappe.db.get_value(
+                "Family Transaction",
+                {"primary_journal_entry": je_name, "docstatus": 1},
+                "family_company",
+            )
+            if ft_comp:
+                fam_company = ft_comp
+        return {
+            "source": "ledger",
+            "doc_name": je_name,
+            "log_name": "",
+            "staged_row_name": "",
+            "stage_status": "Imported",
+            "orig_amount": orig_amt,
+            "is_full_match": abs(orig_amt - amt) < 0.01,
+            "suggested_account": counter_acc,
+            "family_company": fam_company,
+            "family_tx_type": "Refund on Behalf" if fam_company else "",
+        }
+    return None
+
+
+def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_log=None, mark_pending_contra=True):
+    """Resolve an Income refund row against an original Expense across other logs or submitted JEs.
+
+    Returns a dict with keys: matched, stage_status, tx_type, suggested_account, family_company,
+    family_tx_type, note — or None when no matching Expense exists.
+    """
+    orig = _find_original_expense_by_ref(ref_no, target_account, company, amount, exclude_log=exclude_log)
+    if not orig:
+        return None
+    clean_ref = (ref_no or "").strip()
+    amt = round(abs(flt(amount or 0)), 2)
+
+    if orig["source"] == "staged" and orig["stage_status"] == "Pending" and orig["is_full_match"] and mark_pending_contra:
+        note = f"Contra / cancelled order (Ref: {clean_ref})"
+        other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
+        for other_row in other_log.staged_rows or []:
+            if other_row.name == orig["staged_row_name"] and other_row.stage_status == "Pending":
+                other_row.stage_status = "Skipped"
+                other_row.notes = _merge_row_note(other_row.notes, note)
+                other_log.rows_skipped = sum(
+                    1 for r in other_log.staged_rows if r.stage_status in ("Duplicate", "Skipped")
+                )
+                other_log.save(ignore_permissions=True)
+                break
+        return {
+            "matched": True,
+            "stage_status": "Skipped",
+            "tx_type": "Income",
+            "suggested_account": orig["suggested_account"],
+            "family_company": orig["family_company"],
+            "family_tx_type": orig["family_tx_type"],
+            "note": note,
+        }
+
+    is_partial = amt < orig["orig_amount"] - 0.01
+    label = "Partial refund for" if is_partial else "Refund for"
+    note = f"{label} {orig['doc_name']} (Ref: {clean_ref})"
+    out_type = "Family" if orig["family_company"] else "Income"
+    return {
+        "matched": True,
+        "stage_status": "Pending",
+        "tx_type": out_type,
+        "suggested_account": orig["suggested_account"],
+        "family_company": orig["family_company"],
+        "family_tx_type": orig["family_tx_type"] or ("Refund on Behalf" if orig["family_company"] else ""),
+        "note": note,
+    }
+
+
 def _mark_contra_staged_rows(staged_rows):
     """Pair same-reference, same-amount Expense + Income rows as contra/cancelled and mark both Skipped."""
     buckets = {}
@@ -284,13 +494,13 @@ def _mark_contra_staged_rows(staged_rows):
         for exp_row, inc_row in zip(sides["Expense"], sides["Income"]):
             note = f"Contra / cancelled order (Ref: {ref_no})"
             exp_row.stage_status = "Skipped"
-            exp_row.notes = note
+            exp_row.notes = _merge_row_note(exp_row.notes, note)
             inc_row.stage_status = "Skipped"
-            inc_row.notes = note
+            inc_row.notes = _merge_row_note(inc_row.notes, note)
 
 
 def _reparse_existing_staged_rows(log_doc):
-    """Re-evaluate automation rules on already-staged rows (e.g. API/Tampermonkey logs)."""
+    """Re-evaluate cross-log refunds and automation rules on already-staged rows (e.g. API/Tampermonkey logs)."""
     for row in log_doc.staged_rows or []:
         if row.stage_status in ("Imported", "Duplicate"):
             continue
@@ -301,6 +511,23 @@ def _reparse_existing_staged_rows(log_doc):
         ref_no = (row.reference_no or "").strip()
         if ref_no:
             desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
+
+        # Prioritize exact cross-log / ledger refund match before catch-all credit rules
+        if tx_type == "Income" and ref_no:
+            xref = _resolve_cross_log_refund(
+                ref_no, row_target, log_doc.company, row.amount, exclude_log=log_doc.name
+            )
+            if xref:
+                row.stage_status = xref["stage_status"]
+                if xref["suggested_account"]:
+                    row.suggested_account = xref["suggested_account"]
+                row.tx_type = xref["tx_type"]
+                if xref["family_company"]:
+                    row.family_company = xref["family_company"]
+                    row.family_tx_type = xref["family_tx_type"] or "Refund on Behalf"
+                row.notes = _merge_row_note(row.notes, xref["note"])
+                continue
+
         payload = {
             "transaction_type": tx_type,
             "description": desc,
@@ -318,7 +545,8 @@ def _reparse_existing_staged_rows(log_doc):
                 r.get("title") or r.get("rule_name") or ""
                 for r in (rule_res.get("matched_rules") or [])
             )
-            row.notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+            skip_note = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+            row.notes = _merge_row_note(row.notes, skip_note)
         else:
             row.stage_status = "Pending"
             tx_type = mut.get("transaction_type") or tx_type
@@ -336,7 +564,7 @@ def _reparse_existing_staged_rows(log_doc):
                 r.get("title") or r.get("rule_name") or ""
                 for r in (rule_res.get("matched_rules") or [])
             )
-            row.notes = f"Rule: {matched_titles}" if matched_titles else ""
+            row.notes = _merge_row_note(row.notes, f"Rule: {matched_titles}" if matched_titles else "")
     _mark_contra_staged_rows(log_doc.staged_rows)
     log_doc.rows_parsed = len(log_doc.staged_rows)
     log_doc.rows_skipped = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Duplicate", "Skipped"))
@@ -372,47 +600,61 @@ def parse_statement_log(log_name):
             suggested = item.get("suggested_account") or rule.default_counter_account
             stage_status = "Duplicate" if dup else "Pending"
             notes = dup_reason or ""
+            fam_company = ""
+            fam_tx_type = ""
+            xref = None
             if not dup:
                 desc = (item.get("narration") or "").strip()
                 ref_no = (item.get("reference_no") or "").strip()
                 if ref_no:
                     desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
-                payload = {
-                    "transaction_type": tx_type,
-                    "description": desc,
-                    "amount": flt(item["amount"]),
-                    "source_account": row_target if tx_type in ("Expense", "Transfer") else (suggested or ""),
-                    "destination_account": (suggested or "") if tx_type == "Expense" else (row_target if tx_type == "Income" else (suggested or "")),
-                    "notes": desc,
-                    "tags": [],
-                }
-                rule_res = evaluate_rules(payload, company=log_doc.company)
-                mut = rule_res.get("payload") or payload
-                if rule_res.get("skipped"):
-                    stage_status = "Skipped"
-                    matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
-                    notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
+                xref = None
+                if orig_tx_type == "Income" and ref_no:
+                    xref = _resolve_cross_log_refund(
+                        ref_no, row_target, log_doc.company, item["amount"], exclude_log=log_doc.name
+                    )
+                if xref:
+                    stage_status = xref["stage_status"]
+                    tx_type = xref["tx_type"]
+                    suggested = xref["suggested_account"] or suggested
+                    fam_company = xref["family_company"]
+                    fam_tx_type = xref["family_tx_type"]
+                    notes = _merge_row_note(notes, xref["note"])
                 else:
-                    tx_type = mut.get("transaction_type") or tx_type
-                    if tx_type == "Income":
-                        suggested = mut.get("source_account") or suggested
-                    elif tx_type == "Transfer":
-                        src = mut.get("source_account") or ""
-                        dst = mut.get("destination_account") or ""
-                        suggested = (src if dst == row_target else dst) or suggested
+                    payload = {
+                        "transaction_type": tx_type,
+                        "description": desc,
+                        "amount": flt(item["amount"]),
+                        "source_account": row_target if tx_type in ("Expense", "Transfer") else (suggested or ""),
+                        "destination_account": (suggested or "") if tx_type == "Expense" else (row_target if tx_type == "Income" else (suggested or "")),
+                        "notes": desc,
+                        "tags": [],
+                    }
+                    rule_res = evaluate_rules(payload, company=log_doc.company)
+                    mut = rule_res.get("payload") or payload
+                    if rule_res.get("skipped"):
+                        stage_status = "Skipped"
+                        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                        notes = f"Skipped by rule: {matched_titles}" if matched_titles else "Skipped by rule"
                     else:
-                        suggested = mut.get("destination_account") or suggested
-                    matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
-                    if matched_titles:
-                        notes = f"Rule: {matched_titles}"
-            fam_company = ""
-            fam_tx_type = ""
+                        tx_type = mut.get("transaction_type") or tx_type
+                        if tx_type == "Income":
+                            suggested = mut.get("source_account") or suggested
+                        elif tx_type == "Transfer":
+                            src = mut.get("source_account") or ""
+                            dst = mut.get("destination_account") or ""
+                            suggested = (src if dst == row_target else dst) or suggested
+                        else:
+                            suggested = mut.get("destination_account") or suggested
+                        matched_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (rule_res.get("matched_rules") or []))
+                        if matched_titles:
+                            notes = f"Rule: {matched_titles}"
             fam_map = _resolve_family_mapping_for_account(log_doc.company, suggested)
             norm_narr = _normalize_refund_narration(item.get("narration"))
             cur_date = getdate(item.get("tx_date"))
             cur_amt = abs(flt(item.get("amount")))
             is_credit_side = (orig_tx_type == "Income") or (flt(item.get("amount")) < 0)
-            if not fam_map and is_credit_side and norm_narr and not _is_non_refund_credit(item.get("narration"), orig_tx_type, item.get("amount")):
+            if not xref and not fam_map and is_credit_side and norm_narr and not _is_non_refund_credit(item.get("narration"), orig_tx_type, item.get("amount")):
                 candidates = [
                     d for d in prior_debits
                     if d["norm_narr"] == norm_narr and d["tx_date"] <= cur_date
@@ -845,10 +1087,14 @@ def _alert_duplicate_reason(account, item, exclude_log=None):
         if exclude_log:
             excl_sql = " AND parent != %s"
             params.append(exclude_log)
+        acct_sql = ""
+        if account:
+            acct_sql = " AND (target_account = %s OR COALESCE(target_account, '') = '')"
+            params.append(account)
         hit = frappe.db.sql(
             f"""SELECT parent, stage_status FROM `tabStatement Staged Row`
                 WHERE reference_no = %s{tp_sql} AND stage_status IN ('Pending', 'Imported')
-                  AND COALESCE(notes, '') LIKE 'Alert:%%'{excl_sql}
+                  AND COALESCE(notes, '') LIKE 'Alert:%%'{excl_sql}{acct_sql}
                 LIMIT 1""",
             tuple(params),
             as_dict=True,
@@ -1377,6 +1623,49 @@ def _set_je_reference(je_name, ref_no, post_date):
         {"cheque_no": clean_ref, "cheque_date": post_date},
         update_modified=False,
     )
+
+
+_REMARK_REF_RE = re.compile(r"\[Ref:\s*([^\]]+)\]", re.I)
+
+
+def backfill_je_reference_numbers(dry_run=True, company=None):
+    """Extract [Ref: ...] from submitted Journal Entry.user_remark into cheque_no/cheque_date when empty."""
+    params = []
+    comp_sql = ""
+    if company:
+        comp_sql = " AND company = %s"
+        params.append(company)
+    rows = frappe.db.sql(
+        f"""SELECT name, posting_date, user_remark
+            FROM `tabJournal Entry`
+            WHERE docstatus = 1
+              AND COALESCE(cheque_no, '') = ''
+              AND user_remark LIKE '%%[Ref:%%'
+              {comp_sql}
+            ORDER BY posting_date ASC""",
+        tuple(params),
+        as_dict=True,
+    )
+    candidates = []
+    for r in rows:
+        m = _REMARK_REF_RE.search(r.user_remark or "")
+        if not m:
+            continue
+        ref_val = m.group(1).strip()[:140]
+        if not ref_val:
+            continue
+        candidates.append({"name": r.name, "posting_date": str(r.posting_date), "cheque_no": ref_val})
+    if not dry_run:
+        for c in candidates:
+            _set_je_reference(c["name"], c["cheque_no"], c["posting_date"])
+        frappe.db.commit()
+    return {
+        "dry_run": bool(dry_run),
+        "scanned": len(rows),
+        "matched": len(candidates),
+        "updated": 0 if dry_run else len(candidates),
+        "sample": candidates[:10],
+    }
 
 
 def _create_ledger_entry_for_row(log_doc, row):

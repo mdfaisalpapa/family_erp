@@ -483,8 +483,12 @@ def link_and_import_transfer_pair(out_row_name, in_row_name):
 
 @frappe.whitelist(methods=["POST"])
 def rerun_rules_on_pending():
-	"""Re-evaluate active automation rules against all Pending staged rows for the locked company."""
-	from family_erp.tasks.email_statements import _resolve_family_mapping_for_account
+	"""Re-evaluate cross-log refunds and active automation rules against all Pending staged rows for the locked company."""
+	from family_erp.tasks.email_statements import (
+		_merge_row_note,
+		_resolve_cross_log_refund,
+		_resolve_family_mapping_for_account,
+	)
 	from family_erp.utils.rules_engine import evaluate_rules
 
 	company, can_write = _resolve_portal_company()
@@ -512,14 +516,45 @@ def rerun_rules_on_pending():
 			scanned += 1
 			target_acc = (row.target_account or log_doc.target_account or "").strip()
 			eff_type = (row.orig_tx_type or row.tx_type or "Expense").strip()
+			ref_no = (row.reference_no or "").strip()
+			desc = (row.narration or "").strip()
+			if ref_no:
+				desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
+
+			if eff_type == "Income" and ref_no:
+				xref = _resolve_cross_log_refund(
+					ref_no, target_acc, company, row.amount, exclude_log=log_doc.name
+				)
+				if xref:
+					new_note = _merge_row_note(row.notes, xref["note"])
+					if (
+						row.stage_status != xref["stage_status"]
+						or row.tx_type != xref["tx_type"]
+						or (xref["suggested_account"] and row.suggested_account != xref["suggested_account"])
+						or (row.notes or "") != new_note
+					):
+						row.stage_status = xref["stage_status"]
+						if xref["suggested_account"]:
+							row.suggested_account = xref["suggested_account"]
+						row.tx_type = xref["tx_type"]
+						if xref["family_company"]:
+							row.family_company = xref["family_company"]
+							row.family_tx_type = xref["family_tx_type"] or "Refund on Behalf"
+						row.notes = new_note
+						changed = True
+						updated += 1
+						if row.stage_status == "Skipped":
+							skipped += 1
+					continue
+
 			payload = {
 				"company": company,
 				"transaction_type": row.tx_type or "Expense",
-				"description": row.narration or "",
+				"description": desc,
 				"amount": flt(row.amount or 0),
 				"source_account": target_acc if eff_type != "Income" else "",
 				"destination_account": target_acc if eff_type == "Income" else "",
-				"notes": "",
+				"notes": desc,
 				"tags": [],
 			}
 			res = evaluate_rules(payload, company=company)
@@ -529,7 +564,7 @@ def rerun_rules_on_pending():
 			rule_titles = ", ".join(m.get("title") or m.get("rule_name") or "" for m in matched if (m.get("title") or m.get("rule_name")))
 			if res.get("skipped"):
 				row.stage_status = "Skipped"
-				row.notes = f"Rule: {rule_titles} (skipped)"[:250]
+				row.notes = _merge_row_note(row.notes, f"Rule: {rule_titles} (skipped)")
 				changed = True
 				skipped += 1
 				updated += 1
@@ -551,7 +586,7 @@ def rerun_rules_on_pending():
 						row.tx_type = "Family"
 						row.family_company = fam_map.family_company
 						row.family_tx_type = "Settlement Received" if eff_type == "Income" else "Expense Paid on Behalf"
-					row.notes = f"Rule: {rule_titles}"[:250]
+					row.notes = _merge_row_note(row.notes, f"Rule: {rule_titles}")
 					changed = True
 					updated += 1
 		if changed:
