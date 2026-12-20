@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="apple-touch-icon" href="/family/icon.svg">
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=9">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=10">
 </head>
 <body>
   <div class="container">
@@ -266,21 +266,67 @@
 
     <!-- Tab: Accounts -->
     <div id="tab-accounts" class="tab-content">
-      <div class="panel-card">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
-          <h3 class="panel-title">Accounts Overview</h3>
-          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
-            <select id="acct-overview-type-filter" class="company-select" onchange="renderAccountsOverview()" aria-label="Filter by account type" style="max-width: 170px;">
-              <option value="">All Types</option>
-            </select>
-            <input type="search" id="acct-overview-search" class="date-input" placeholder="Search accounts..." oninput="renderAccountsOverview()" style="max-width: 210px;">
-            {% if can_write %}
-            <button type="button" class="btn btn-primary" style="padding: 0.34rem 0.72rem; font-size: 0.78rem; white-space: nowrap;" onclick="openNewAccountModal()">+ New Account</button>
-            {% endif %}
+      <div class="sub-tabs-bar">
+        <div class="sub-pill-group">
+          <button type="button" class="sub-pill active" data-subtab="accounts-all" onclick="showSubTab('accounts', 'accounts-all', this)">All Accounts</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-cards" onclick="showSubTab('accounts', 'accounts-cards', this)">Credit Cards</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-brs" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
+        </div>
+      </div>
+
+      <div id="tab-accounts-all" class="sub-panel active">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <h3 class="panel-title">Accounts Overview</h3>
+            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+              <select id="acct-overview-type-filter" class="company-select" onchange="renderAccountsOverview()" aria-label="Filter by account type" style="max-width: 170px;">
+                <option value="">All Types</option>
+              </select>
+              <input type="search" id="acct-overview-search" class="date-input" placeholder="Search accounts..." oninput="renderAccountsOverview()" style="max-width: 210px;">
+              {% if can_write %}
+              <button type="button" class="btn btn-primary" style="padding: 0.34rem 0.72rem; font-size: 0.78rem; white-space: nowrap;" onclick="openNewAccountModal()">+ New Account</button>
+              {% endif %}
+            </div>
+          </div>
+          <div class="acct-list" id="acct-overview-list" style="max-height: 620px;">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading accounts...</div>
           </div>
         </div>
-        <div class="acct-list" id="acct-overview-list" style="max-height: 620px;">
-          <div style="color: var(--text-muted); font-size: 0.85rem;">Loading accounts...</div>
+      </div>
+
+      <div id="tab-accounts-cards" class="sub-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <h3 class="panel-title">Credit Card Statement Cycles</h3>
+              <span class="pie-period-badge" id="cc-total-owed-badge">Loading...</span>
+            </div>
+            <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.78rem;" onclick="loadCreditCardCycles()">Refresh</button>
+          </div>
+          <div id="cc-cycles-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:0.8rem;font-size:0.82rem;color:var(--text-muted);">
+            <div>Open Credit Cards tab to load cycles...</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="tab-accounts-brs" class="sub-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <h3 class="panel-title">Bank Reconciliation (BRS)</h3>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <select id="brs-account-select" class="company-select" style="min-width:210px;" onchange="loadBrsEntries()"></select>
+              <input type="date" id="brs-from-date" class="date-input" onchange="loadBrsEntries()">
+              <input type="date" id="brs-to-date" class="date-input" onchange="loadBrsEntries()">
+              <select id="brs-status-filter" class="company-select" onchange="loadBrsEntries()">
+                <option value="all">All</option>
+                <option value="uncleared">Uncleared</option>
+                <option value="cleared">Cleared</option>
+              </select>
+              <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.78rem;" onclick="loadBrsEntries()">Refresh</button>
+            </div>
+          </div>
+          <div id="brs-summary-strip" class="aging-strip"></div>
+          <div id="brs-entries-wrap" style="font-size:0.8rem;color:var(--text-muted);">Select an account to start reconciling.</div>
         </div>
       </div>
     </div>
@@ -326,6 +372,8 @@
         <div class="sub-pill-group">
           <button type="button" class="sub-pill active" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
+          <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow Forecast</button>
+          <button type="button" class="sub-pill" data-subtab="merchants-bills" onclick="showSubTab('reports', 'merchants-bills', this)">Merchants &amp; Bills</button>
         </div>
         <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
           <button type="button" class="btn btn-outline" style="padding:0.38rem 0.72rem;font-size:0.78rem;" onclick="openFinanceToolsModal('tax')">FY Tax &amp; Dues Tools</button>
@@ -594,6 +642,48 @@
         <div class="tx-cards" id="ie-drilldown-tx-list">
           <div style="color: var(--text-muted); font-size: 0.84rem;">Tap any chart bar, pie slice, or select a period to view matching transactions.</div>
         </div>
+      </div>
+    </div>
+
+    <!-- Sub-tab: Cash Flow Forecast (30/60/90 days) -->
+    <div id="tab-cashflow-forecast" class="sub-panel">
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div>
+            <h3 class="panel-title">Projected Cash Flow &amp; Balance Curve</h3>
+            <div style="font-size:0.76rem;color:var(--text-muted);">Combines liquid Bank/Cash balance, active recurring rules, planned transactions, and lease rent inflows</div>
+          </div>
+          <div class="pill-group" id="cf-horizon-pills">
+            <button type="button" class="pill-btn" onclick="loadCashflowForecast(30, this)">30 Days</button>
+            <button type="button" class="pill-btn active" onclick="loadCashflowForecast(60, this)">60 Days</button>
+            <button type="button" class="pill-btn" onclick="loadCashflowForecast(90, this)">90 Days</button>
+          </div>
+        </div>
+        <div id="cf-summary-strip" class="aging-strip"></div>
+        <div id="cf-chart-wrap" style="margin:0.5rem 0 0.9rem;"></div>
+        <div id="cf-events-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading forecast...</div>
+      </div>
+    </div>
+
+    <!-- Sub-tab: Normalized Merchants & Recurring Price-Hike Detector -->
+    <div id="tab-merchants-bills" class="sub-panel">
+      <div class="panel-card" style="margin-bottom:1rem;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title">Recurring Price-Hike Alerts</h3>
+          <div class="pill-group" id="merchant-months-pills">
+            <button type="button" class="pill-btn" onclick="loadMerchantInsights(3, this)">3M</button>
+            <button type="button" class="pill-btn active" onclick="loadMerchantInsights(6, this)">6M</button>
+            <button type="button" class="pill-btn" onclick="loadMerchantInsights(12, this)">12M</button>
+          </div>
+        </div>
+        <div id="merchant-hikes-list" style="font-size:0.8rem;color:var(--text-muted);">Loading alerts...</div>
+      </div>
+      <div class="panel-card">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <h3 class="panel-title">Top Merchants (Normalized)</h3>
+          <input type="search" id="merchant-filter-input" class="date-input" placeholder="Filter merchant..." oninput="renderMerchantTable()" style="min-width:190px;">
+        </div>
+        <div id="merchant-table-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading merchants...</div>
       </div>
     </div>
     </div>
@@ -3904,6 +3994,14 @@ function _hasRuleForLog(log) {
         if (!monthlyTrendCache.length) {
           loadDashboard();
         }
+      } else if (subTabId === 'cashflow-forecast' && typeof window.loadCashflowForecast === 'function') {
+        window.loadCashflowForecast();
+      } else if (subTabId === 'merchants-bills' && typeof window.loadMerchantInsights === 'function') {
+        window.loadMerchantInsights();
+      } else if (subTabId === 'accounts-cards' && typeof window.loadCreditCardCycles === 'function') {
+        window.loadCreditCardCycles();
+      } else if (subTabId === 'accounts-brs' && typeof window.initBrsTab === 'function') {
+        window.initBrsTab();
       }
       _savePortalNavState({ tab: parentTabId, subTab: subTabId });
     }
@@ -9561,5 +9659,6 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=1"></script>
 </body>
 </html>

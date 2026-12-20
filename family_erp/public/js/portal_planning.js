@@ -1,0 +1,338 @@
+/* Medium-batch Planning, Reconciliation & Insights UI: BRS, Credit Card Cycles, Cash Flow Forecast, Merchants & Price-Hike Detector */
+(function () {
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function inr(n) {
+    const v = Number(n || 0);
+    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function getCsrf() {
+    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
+  }
+  function toast(msg, type) {
+    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
+  }
+
+  // ---------- 1. Bank Reconciliation (BRS) ----------
+  let _brsInitialized = false;
+  window.initBrsTab = async function () {
+    const sel = document.getElementById('brs-account-select');
+    if (!sel) return;
+    if (!_brsInitialized || !sel.options.length) {
+      let bankList = [];
+      try {
+        if (typeof ensureFormOptions === 'function') {
+          const opts = await ensureFormOptions();
+          bankList = (opts.bank_cash || []).concat((opts.other_assets_liabilities || []).filter((a) => /card|bank/i.test(a.account_name || a.name)));
+        }
+      } catch (_) {}
+      const seen = new Set();
+      const uniq = bankList.filter((a) => { if (!a || !a.name || seen.has(a.name)) return false; seen.add(a.name); return true; });
+      sel.innerHTML = uniq.map((a) => `<option value="${esc(a.name)}">${esc(a.account_name || a.name)}</option>`).join('');
+      if (typeof enhanceSelectToSearchable === 'function') enhanceSelectToSearchable(sel);
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const fromDt = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+      const fEl = document.getElementById('brs-from-date');
+      const tEl = document.getElementById('brs-to-date');
+      if (fEl && !fEl.value) fEl.value = fromDt;
+      if (tEl && !tEl.value) tEl.value = todayIso;
+      _brsInitialized = true;
+    }
+    if (sel.value) loadBrsEntries();
+  };
+
+  window.loadBrsEntries = async function () {
+    const acct = (document.getElementById('brs-account-select') || {}).value;
+    const fromDt = (document.getElementById('brs-from-date') || {}).value || '';
+    const toDt = (document.getElementById('brs-to-date') || {}).value || '';
+    const st = (document.getElementById('brs-status-filter') || {}).value || 'all';
+    const wrap = document.getElementById('brs-entries-wrap');
+    const strip = document.getElementById('brs-summary-strip');
+    if (!acct || !wrap) return;
+    wrap.innerHTML = 'Loading entries...';
+    try {
+      const qs = new URLSearchParams({ account: acct, from_date: fromDt, to_date: toDt, status: st }).toString();
+      const r = await fetch(`/api/method/family_erp.api.portal.get_brs_entries?${qs}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!m.ok) {
+        wrap.innerHTML = 'Failed to load BRS entries.';
+        return;
+      }
+      if (strip) {
+        const diffCls = Math.abs(m.diff || 0) < 0.01 ? '' : ' is-warn';
+        strip.innerHTML = `
+          <div class="aging-tile"><span>Book Balance</span><strong>${esc(inr(m.book_balance))}</strong></div>
+          <div class="aging-tile"><span>Cleared (Bank) Bal</span><strong>${esc(inr(m.bank_balance))}</strong></div>
+          <div class="aging-tile${diffCls}"><span>Uncleared Diff</span><strong>${esc(inr(m.diff))}</strong></div>
+          <div class="aging-tile"><span>Uncleared In (+)</span><strong>${esc(inr(m.uncleared_in))}</strong></div>
+          <div class="aging-tile"><span>Uncleared Out (−)</span><strong>${esc(inr(m.uncleared_out))}</strong></div>`;
+      }
+      const rows = m.rows || [];
+      if (!rows.length) {
+        wrap.innerHTML = '<div style="color:var(--text-muted);padding:0.5rem 0;">No entries found for this period/filter.</div>';
+        return;
+      }
+      const canW = Boolean(m.can_write);
+      wrap.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.77rem;border-collapse:collapse;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);">
+          <th align="left" style="padding:0.35rem;">Posting Date</th>
+          <th align="left" style="padding:0.35rem;">Voucher</th>
+          <th align="left" style="padding:0.35rem;">Description</th>
+          <th align="right" style="padding:0.35rem;">Amount</th>
+          <th align="left" style="padding:0.35rem;">Bank Date (Clearance)</th>
+          ${canW ? '<th align="right" style="padding:0.35rem;">Action</th>' : ''}
+        </tr></thead>
+        <tbody>${rows.map((row) => {
+          const amtColor = row.net >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+          const clrCell = canW
+            ? `<input type="date" value="${esc(row.clearance_date)}" data-jv="${esc(row.voucher_no)}" class="date-input" style="padding:0.18rem 0.35rem;font-size:0.74rem;" onchange="saveBrsClearance('${esc(row.voucher_no)}', this.value)">`
+            : (row.clearance_date ? esc(row.clearance_date) : '<span style="color:var(--text-muted);">Uncleared</span>');
+          const actBtn = canW
+            ? (row.is_cleared
+              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '')">Unmark</button>`
+              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '${esc(row.posting_date)}')">Clear</button>`)
+            : '';
+          return `<tr style="border-bottom:1px solid var(--border-color);">
+            <td style="padding:0.32rem;white-space:nowrap;">${esc(row.posting_date)}</td>
+            <td style="padding:0.32rem;white-space:nowrap;"><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(row.voucher_no)}')">${esc(row.voucher_no)}</button>${row.cheque_no ? `<div style="font-size:0.67rem;color:var(--text-muted);">Ref: ${esc(row.cheque_no)}</div>` : ''}</td>
+            <td style="padding:0.32rem;max-width:260px;overflow-wrap:anywhere;">${esc(row.description || '-')}</td>
+            <td align="right" style="padding:0.32rem;font-weight:600;color:${amtColor};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(row.net))}</td>
+            <td style="padding:0.32rem;">${clrCell}</td>
+            ${canW ? `<td align="right" style="padding:0.32rem;white-space:nowrap;">${actBtn}</td>` : ''}
+          </tr>`;
+        }).join('')}</tbody></table></div>
+        <div class="stmt-rows-mobile-cards">${rows.map((row) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;display:grid;gap:0.25rem;font-size:0.77rem;">
+          <div style="display:flex;justify-content:space-between;gap:0.4rem;"><strong>${esc(row.posting_date)}</strong><strong style="color:${row.net >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};">${esc(inr(row.net))}</strong></div>
+          <div style="color:var(--text-muted);">${esc(row.voucher_no)} · ${esc(row.description || '-')}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
+            <span>Bank Date: ${row.clearance_date ? `<strong>${esc(row.clearance_date)}</strong>` : '<em>Uncleared</em>'}</span>
+            ${canW ? (row.is_cleared
+              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '')">Unmark</button>`
+              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '${esc(row.posting_date)}')">Clear</button>`) : ''}
+          </div>
+        </div>`).join('')}</div>`;
+    } catch (_) {
+      wrap.innerHTML = 'Error loading BRS entries.';
+    }
+  };
+
+  window.saveBrsClearance = async function (voucherNo, clearanceDate) {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.set_je_clearance_date', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ voucher_no: voucherNo, clearance_date: clearanceDate || '' }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to update clearance date', 'error'); return; }
+      toast(clearanceDate ? `Cleared (${clearanceDate})` : 'Clearance date removed', 'success');
+      loadBrsEntries();
+    } catch (_) {
+      toast('Network error updating clearance date', 'error');
+    }
+  };
+
+  // ---------- 2. Credit Card Statement Cycles ----------
+  const CC_LIMIT_KEY = 'family_erp_cc_limits';
+  function _getCcLimits() { try { return JSON.parse(localStorage.getItem(CC_LIMIT_KEY) || '{}'); } catch (_) { return {}; } }
+  window.setCcLimitPrompt = function (acct) {
+    const limits = _getCcLimits();
+    const cur = limits[acct] || '';
+    const v = window.prompt(`Enter credit limit (₹) for ${acct} (stored in your browser):`, cur);
+    if (v === null) return;
+    const num = Number(v);
+    if (v === '' || Number.isNaN(num) || num <= 0) delete limits[acct];
+    else limits[acct] = num;
+    try { localStorage.setItem(CC_LIMIT_KEY, JSON.stringify(limits)); } catch (_) {}
+    loadCreditCardCycles();
+  };
+
+  window.loadCreditCardCycles = async function () {
+    const grid = document.getElementById('cc-cycles-grid');
+    const badge = document.getElementById('cc-total-owed-badge');
+    if (!grid) return;
+    grid.innerHTML = '<div>Loading credit cards...</div>';
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.get_credit_card_cycles', { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      const cards = m.cards || [];
+      if (badge) badge.textContent = `Total Owed: ${inr(m.total_owed || 0)}`;
+      if (!cards.length) {
+        grid.innerHTML = '<div style="color:var(--text-muted);">No Credit Card liability accounts found.</div>';
+        return;
+      }
+      const limits = _getCcLimits();
+      grid.innerHTML = cards.map((c) => {
+        const lim = Number(limits[c.account] || 0);
+        const owed = Math.max(0, Number(c.current_owed || 0));
+        const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
+        const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
+        return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
+            <div>
+              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${esc(c.account)}')">${esc(c.account_name)}</button></strong>
+              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}</div>
+            </div>
+            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="setCcLimitPrompt('${esc(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
+            <strong style="font-size:1.1rem;font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
+          </div>
+          ${utilPct !== null ? `<div>
+            <div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.2rem;"><span>Utilization: ${utilPct}%</span><span>Limit: ${esc(inr(lim))}</span></div>
+            <div class="cat-track"><div class="cat-fill ${utilCls}" style="width:${utilPct}%;"></div></div>
+          </div>` : ''}
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.74rem;padding-top:0.3rem;border-top:1px solid var(--border-color);">
+            <div><span style="color:var(--text-muted);">Unbilled Spend:</span> <strong>${esc(inr(c.unbilled_spend))}</strong></div>
+            <div><span style="color:var(--text-muted);">Paid (Cycle):</span> <strong>${esc(inr(c.payments_since))}</strong></div>
+            <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
+            <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (_) {
+      grid.innerHTML = '<div>Error loading credit card cycles.</div>';
+    }
+  };
+
+  // ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
+  let _cfDays = 60;
+  window.loadCashflowForecast = async function (days, btn) {
+    if (days) _cfDays = days;
+    if (btn) {
+      document.querySelectorAll('#cf-horizon-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    }
+    const strip = document.getElementById('cf-summary-strip');
+    const chartWrap = document.getElementById('cf-chart-wrap');
+    const evWrap = document.getElementById('cf-events-wrap');
+    if (!evWrap) return;
+    evWrap.innerHTML = 'Loading forecast...';
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!m.ok) { evWrap.innerHTML = 'Could not load forecast.'; return; }
+      const minCls = m.min_balance < 0 ? ' is-danger' : '';
+      if (strip) {
+        strip.innerHTML = `
+          <div class="aging-tile"><span>Liquid Cash Today</span><strong>${esc(inr(m.starting_balance))}</strong></div>
+          <div class="aging-tile"><span>Projected In (${_cfDays}d)</span><strong style="color:var(--success-text);">+${esc(inr(m.total_inflows))}</strong></div>
+          <div class="aging-tile"><span>Projected Out (${_cfDays}d)</span><strong style="color:var(--danger-text);">−${esc(inr(m.total_outflows))}</strong></div>
+          <div class="aging-tile${minCls}"><span>Lowest (${esc(m.min_balance_date)})</span><strong>${esc(inr(m.min_balance))}</strong></div>
+          <div class="aging-tile"><span>Ending (${_cfDays}d)</span><strong>${esc(inr(m.ending_balance))}</strong></div>`;
+      }
+      // SVG projected balance curve
+      const series = m.series || [];
+      if (chartWrap && series.length > 1) {
+        const W = 760, H = 220, padL = 68, padR = 16, padT = 16, padB = 34;
+        const plotW = W - padL - padR, plotH = H - padT - padB;
+        const vals = series.map((s) => Number(s.balance || 0));
+        let minV = Math.min(...vals, 0), maxV = Math.max(...vals, 1);
+        if (maxV - minV < 1) { maxV += 1000; }
+        const xOf = (i) => padL + (i / (series.length - 1)) * plotW;
+        const yOf = (v) => padT + plotH - ((v - minV) / (maxV - minV)) * plotH;
+        const pts = series.map((s, i) => `${xOf(i).toFixed(1)},${yOf(s.balance).toFixed(1)}`).join(' ');
+        const areaPts = `${padL},${(padT + plotH).toFixed(1)} ${pts} ${(padL + plotW).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+        let grid = '';
+        for (let g = 0; g <= 4; g++) {
+          const gv = minV + ((maxV - minV) * g) / 4;
+          const gy = yOf(gv);
+          grid += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${W - padR}" y2="${gy.toFixed(1)}" stroke="var(--border-color)" stroke-dasharray="3,3"/>
+            <text x="${padL - 8}" y="${(gy + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text-muted)">₹${(Math.abs(gv) >= 100000 ? (gv / 100000).toFixed(1) + 'L' : (gv / 1000).toFixed(0) + 'k')}</text>`;
+        }
+        const zeroLine = minV < 0 && maxV > 0 ? `<line x1="${padL}" y1="${yOf(0).toFixed(1)}" x2="${W - padR}" y2="${yOf(0).toFixed(1)}" stroke="#dc2626" stroke-width="1" stroke-dasharray="4,2"/>` : '';
+        const xTicks = [0, Math.floor((series.length - 1) / 3), Math.floor(((series.length - 1) * 2) / 3), series.length - 1];
+        const xLabels = xTicks.map((idx) => `<text x="${xOf(idx).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(series[idx].date.slice(5))}</text>`).join('');
+        chartWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:240px;height:auto;display:block;">
+          ${grid}${zeroLine}
+          <polygon points="${areaPts}" fill="var(--primary)" opacity="0.12"/>
+          <polyline fill="none" stroke="var(--primary)" stroke-width="2.2" points="${pts}"/>
+          ${xLabels}
+        </svg>`;
+      }
+      const events = m.events || [];
+      if (!events.length) {
+        evWrap.innerHTML = '<div style="color:var(--text-muted);">No upcoming recurring rules, planned transactions, or active leases in this window.</div>';
+        return;
+      }
+      evWrap.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.77rem;border-collapse:collapse;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.3rem;">Date</th><th align="left" style="padding:0.3rem;">Item</th><th align="left" style="padding:0.3rem;">Source</th><th align="right" style="padding:0.3rem;">Amount</th></tr></thead>
+        <tbody>${events.map((e) => `<tr style="border-bottom:1px solid var(--border-color);">
+          <td style="padding:0.3rem;white-space:nowrap;">${esc(e.date)}</td>
+          <td style="padding:0.3rem;">${esc(e.title)}</td>
+          <td style="padding:0.3rem;"><span class="acct-group-badge">${esc(e.source)}</span></td>
+          <td align="right" style="padding:0.3rem;font-weight:600;color:${e.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};font-variant-numeric:tabular-nums;">${e.amount >= 0 ? '+' : '−'}${esc(inr(Math.abs(e.amount)))}</td>
+        </tr>`).join('')}</tbody></table></div>
+        <div class="stmt-rows-mobile-cards">${events.map((e) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;display:flex;justify-content:space-between;align-items:center;gap:0.4rem;font-size:0.77rem;">
+          <div><strong>${esc(e.title)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(e.date)} · ${esc(e.source)}</div></div>
+          <strong style="color:${e.amount >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};white-space:nowrap;">${e.amount >= 0 ? '+' : '−'}${esc(inr(Math.abs(e.amount)))}</strong>
+        </div>`).join('')}</div>`;
+    } catch (_) {
+      evWrap.innerHTML = 'Error loading cash flow forecast.';
+    }
+  };
+
+  // ---------- 4. Normalized Merchants & Recurring Price-Hike Detector ----------
+  let _merchantCache = [];
+  window.loadMerchantInsights = async function (months, btn) {
+    if (btn) {
+      document.querySelectorAll('#merchant-months-pills .pill-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    }
+    const mCount = months || 6;
+    const hikesEl = document.getElementById('merchant-hikes-list');
+    const tblEl = document.getElementById('merchant-table-wrap');
+    if (hikesEl) hikesEl.innerHTML = 'Scanning for price hikes...';
+    if (tblEl) tblEl.innerHTML = 'Aggregating merchants...';
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.get_merchant_insights?months=${mCount}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const msg = j.message || {};
+      _merchantCache = msg.top_merchants || [];
+      const hikes = msg.price_hikes || [];
+      if (hikesEl) {
+        hikesEl.innerHTML = hikes.length
+          ? `<div style="display:grid;gap:0.4rem;">${hikes.map((h) => `<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;padding:0.45rem 0.65rem;border:1px solid rgba(245,158,11,0.4);background:var(--warning-bg);color:var(--warning-text);border-radius:8px;font-size:0.78rem;">
+              <div><strong>${esc(h.merchant)}</strong> <span style="opacity:0.85;">(${h.count} bills · last ${esc(h.latest_date)})</span></div>
+              <div>${esc(inr(h.prev_avg))} avg &rarr; <strong>${esc(inr(h.latest_amount))}</strong> <strong>(+${h.pct_change}%)</strong></div>
+            </div>`).join('')}</div>`
+          : '<div style="color:var(--text-muted);">No recurring price hikes (&ge;10% and &ge;&#8377;50) detected in this window.</div>';
+      }
+      renderMerchantTable();
+    } catch (_) {
+      if (tblEl) tblEl.innerHTML = 'Error loading merchant insights.';
+    }
+  };
+
+  window.renderMerchantTable = function () {
+    const tblEl = document.getElementById('merchant-table-wrap');
+    if (!tblEl) return;
+    const q = ((document.getElementById('merchant-filter-input') || {}).value || '').trim().toLowerCase();
+    const list = q ? _merchantCache.filter((m) => m.merchant.toLowerCase().includes(q) || (m.last_account || '').toLowerCase().includes(q)) : _merchantCache;
+    if (!list.length) {
+      tblEl.innerHTML = '<div style="color:var(--text-muted);">No matching merchants.</div>';
+      return;
+    }
+    const maxTot = Math.max(...list.map((m) => Number(m.total || 0)), 1);
+    tblEl.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.78rem;border-collapse:collapse;">
+      <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.32rem;">Merchant</th><th align="left" style="padding:0.32rem;">Last Account</th><th align="right" style="padding:0.32rem;">Txns</th><th align="right" style="padding:0.32rem;">Avg</th><th align="right" style="padding:0.32rem;">Total</th></tr></thead>
+      <tbody>${list.map((m) => {
+        const w = Math.max(4, Math.round((m.total / maxTot) * 100));
+        return `<tr style="border-bottom:1px solid var(--border-color);">
+          <td style="padding:0.34rem;min-width:170px;"><strong>${esc(m.merchant)}</strong><div class="cat-track" style="height:4px;margin-top:0.2rem;"><div class="cat-fill" style="width:${w}%;"></div></div></td>
+          <td style="padding:0.34rem;color:var(--text-muted);">${esc(m.last_account || '-')}</td>
+          <td align="right" style="padding:0.34rem;">${m.count}</td>
+          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(m.avg_amount))}</td>
+          <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(m.total))}</td>
+        </tr>`;
+      }).join('')}</tbody></table></div>
+      <div class="stmt-rows-mobile-cards">${list.map((m) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;display:flex;justify-content:space-between;align-items:center;gap:0.4rem;font-size:0.77rem;">
+        <div><strong>${esc(m.merchant)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${m.count} tx · avg ${esc(inr(m.avg_amount))}</div></div>
+        <strong>${esc(inr(m.total))}</strong>
+      </div>`).join('')}</div>`;
+  };
+})();
