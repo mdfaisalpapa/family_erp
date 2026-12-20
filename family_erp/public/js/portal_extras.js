@@ -914,7 +914,7 @@
       { label: 'Accounts', sub: 'Tab', run: () => showTab('accounts') },
       { label: 'Budgets & Savings Goals', sub: 'Tab', run: () => showTab('budget') },
       { label: 'Reports (Balance Sheet & I&E)', sub: 'Tab', run: () => showTab('reports') },
-      { label: 'Fund Flow', sub: 'Tab', run: () => showTab('fund-flow') },
+      { label: 'Cash Flow (Short & Long-Term)', sub: 'Reports', run: () => showTab('fund-flow') },
       { label: 'Properties & Leases', sub: 'Tab', run: () => showTab('properties') },
       { label: 'TNEB Readings', sub: 'Tab', run: () => showTab('tneb') },
       { label: 'Automation & Statements Inbox', sub: 'Tab', run: () => showTab('automation') },

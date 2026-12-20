@@ -67,7 +67,6 @@
       <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
       <button class="tab-btn" data-tab="budget" onclick="showTab('budget', this)">Budget</button>
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
-      <button class="tab-btn" data-tab="fund-flow" onclick="showTab('fund-flow', this)">Fund Flow</button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
       <button class="tab-btn" data-tab="tneb" onclick="showTab('tneb', this)">TNEB</button>
       <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation <span id="nav-pending-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.66rem;font-weight:700;border-radius:999px;padding:0.04rem 0.38rem;margin-left:0.2rem;">0</span></button>
@@ -416,7 +415,7 @@
         <div class="sub-pill-group">
           <button type="button" class="sub-pill active" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
-          <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow Forecast</button>
+          <button type="button" class="sub-pill" data-subtab="cashflow-forecast" onclick="showSubTab('reports', 'cashflow-forecast', this)">Cash Flow</button>
           <button type="button" class="sub-pill" data-subtab="merchants-bills" onclick="showSubTab('reports', 'merchants-bills', this)">Merchants &amp; Bills</button>
           <button type="button" class="sub-pill" data-subtab="tax-pack" onclick="showSubTab('reports', 'tax-pack', this)">Tax Pack &amp; CA Export</button>
           <button type="button" class="sub-pill" data-subtab="family-consolidated" onclick="showSubTab('reports', 'family-consolidated', this)">All Family</button>
@@ -691,24 +690,107 @@
       </div>
     </div>
 
-    <!-- Sub-tab: Cash Flow Forecast (30/60/90 days) -->
+    <!-- Sub-tab: Cash Flow (Short-Term Forecast + Long-Term Runway merged) -->
     <div id="tab-cashflow-forecast" class="sub-panel">
-      <div class="panel-card">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
-          <div>
-            <h3 class="panel-title">Projected Cash Flow &amp; Balance Curve</h3>
-            <div style="font-size:0.76rem;color:var(--text-muted);">Combines liquid Bank/Cash balance, active recurring rules, planned transactions, and lease rent inflows</div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+        <div class="pill-group" id="cf-mode-pills">
+          <button type="button" class="pill-btn active" data-mode="short" onclick="switchCashflowMode('short', this)">Short-Term (30 / 60 / 90d)</button>
+          <button type="button" class="pill-btn" data-mode="long" onclick="switchCashflowMode('long', this)">Long-Term Runway (1 &ndash; 10y)</button>
+        </div>
+      </div>
+
+      <div id="cf-short-panel">
+        <div class="panel-card">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <div>
+              <h3 class="panel-title">Projected Cash Flow &amp; Balance Curve</h3>
+              <div style="font-size:0.76rem;color:var(--text-muted);">Combines liquid Bank/Cash balance, active recurring rules, planned transactions, and lease rent inflows</div>
+            </div>
+            <div class="pill-group" id="cf-horizon-pills">
+              <button type="button" class="pill-btn" onclick="loadCashflowForecast(30, this)">30 Days</button>
+              <button type="button" class="pill-btn active" onclick="loadCashflowForecast(60, this)">60 Days</button>
+              <button type="button" class="pill-btn" onclick="loadCashflowForecast(90, this)">90 Days</button>
+            </div>
           </div>
-          <div class="pill-group" id="cf-horizon-pills">
-            <button type="button" class="pill-btn" onclick="loadCashflowForecast(30, this)">30 Days</button>
-            <button type="button" class="pill-btn active" onclick="loadCashflowForecast(60, this)">60 Days</button>
-            <button type="button" class="pill-btn" onclick="loadCashflowForecast(90, this)">90 Days</button>
+          <div id="cf-summary-strip" class="aging-strip"></div>
+          <div id="cf-chart-wrap" style="margin:0.5rem 0 0.9rem;"></div>
+          <div id="cf-calendar-wrap" style="margin-bottom:0.9rem;"></div>
+          <div id="cf-events-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading forecast...</div>
+        </div>
+      </div>
+
+      <div id="cf-long-panel" style="display:none;">
+        <div class="panel-card" style="margin-bottom: 1.15rem;">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.65rem;">
+            <div>
+              <h3 class="panel-title">Long-Term Fund Flow Runway</h3>
+              <div style="font-size: 0.78rem; color: var(--text-muted);">Liquid Bank &amp; Cash availability considering scheduled entries, recurring rules, and assumed monthly expenditure</div>
+            </div>
+          </div>
+          <form onsubmit="event.preventDefault(); loadFundFlow();" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem;">
+            <div class="form-field" style="margin: 0; flex: 1 1 170px;">
+              <label for="ff-monthly-expense">Monthly Expenditure (&#8377;)</label>
+              <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="100">
+            </div>
+            <div class="form-field" style="margin: 0; flex: 1 1 130px;">
+              <label for="ff-inflation">Inflation (% p.a.)</label>
+              <input type="number" id="ff-inflation" class="form-control" value="0" min="0" step="0.1">
+            </div>
+            <div class="form-field" style="margin: 0; flex: 1 1 130px;">
+              <label for="ff-years">Duration</label>
+              <select id="ff-years" class="form-control">
+                <option value="1">1 Year</option>
+                <option value="2" selected>2 Years</option>
+                <option value="3">3 Years</option>
+                <option value="5">5 Years</option>
+                <option value="10">10 Years</option>
+              </select>
+            </div>
+            <button type="submit" id="ff-update-btn" class="btn btn-primary" style="height: 38px; padding: 0 1.1rem;">Update</button>
+          </form>
+
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem;">
+            <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+              <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Current Liquid</div>
+              <div id="ff-kpi-opening" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+            </div>
+            <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+              <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Projected End Balance</div>
+              <div id="ff-kpi-ending" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+            </div>
+            <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+              <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Lowest Projected</div>
+              <div id="ff-kpi-min" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
+              <div id="ff-kpi-min-date" style="font-size: 0.72rem; color: var(--text-muted);"></div>
+            </div>
+            <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
+              <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Forecast In / Out</div>
+              <div id="ff-kpi-io" style="font-size: 0.92rem; font-weight: 700; margin-top: 0.25rem;">-</div>
+            </div>
           </div>
         </div>
-        <div id="cf-summary-strip" class="aging-strip"></div>
-        <div id="cf-chart-wrap" style="margin:0.5rem 0 0.9rem;"></div>
-        <div id="cf-calendar-wrap" style="margin-bottom:0.9rem;"></div>
-        <div id="cf-events-wrap" style="font-size:0.8rem;color:var(--text-muted);">Loading forecast...</div>
+
+        <div class="panel-card" style="margin-bottom: 1.15rem;">
+          <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+            <h3 class="panel-title">Liquid Balance Trend</h3>
+            <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="ff-chart-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
+          </div>
+          <div class="chart-collapse-body" id="ff-chart-body">
+            <div id="ff-line-chart">
+              <div style="color: var(--text-muted); font-size: 0.85rem;">Open Long-Term Runway to render chart...</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-header">
+            <h3 class="panel-title">Projected Cash &amp; Bank Timeline</h3>
+            <span id="ff-horizon-badge" class="pie-period-badge">-</span>
+          </div>
+          <div id="ff-timeline-wrap">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Open Long-Term Runway to compute projection...</div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -759,7 +841,13 @@
             <h3 class="panel-title">All-Family Consolidated Overview (Read-Only)</h3>
             <div style="font-size:0.75rem;color:var(--text-muted);">Combined Cash, Credit Card Dues, Net Worth, Holdings &amp; FY Rent across accessible family companies</div>
           </div>
-          <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.78rem;" onclick="loadConsolidatedFamily()">Refresh</button>
+          <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.76rem;color:var(--text-muted);cursor:pointer;white-space:nowrap;">
+              <input type="checkbox" id="fam-cons-hide-neg" onchange="renderConsolidatedFamily()"> Hide negative-cash
+            </label>
+            <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;" onclick="exportConsolidatedFamilyCsv()">Export CSV</button>
+            <button type="button" class="btn btn-outline" style="padding:0.3rem 0.6rem;font-size:0.76rem;" onclick="loadConsolidatedFamily()">Refresh</button>
+          </div>
         </div>
         <div id="fam-cons-strip" class="aging-strip"></div>
         <div id="fam-cons-table-wrap" style="font-size:0.8rem;color:var(--text-muted);">Open All Family to load consolidated snapshot...</div>
@@ -777,84 +865,16 @@
           </select>
           <span>=</span>
           <strong id="fx-result-val" style="font-size:1.05rem;color:var(--primary);">-</strong>
+          {% if can_write %}
+          <span style="margin-left:auto;display:inline-flex;gap:0.35rem;align-items:center;flex-wrap:wrap;font-size:0.76rem;">
+            <span style="color:var(--text-muted);">Override rate:</span>
+            <input type="number" id="fx-override-input" class="form-control" step="0.01" min="0.01" placeholder="e.g. 85.20" style="width:96px;padding:0.22rem 0.4rem;font-size:0.76rem;height:auto;">
+            <button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.75rem;" onclick="saveFxOverrideUI()">Save Rate</button>
+          </span>
+          {% endif %}
         </div>
       </div>
     </div>
-    </div>
-
-    <!-- Tab: Fund Flow -->
-    <div id="tab-fund-flow" class="tab-content">
-      <div class="panel-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.65rem;">
-          <div>
-            <h3 class="panel-title">Fund Flow Projection</h3>
-            <div style="font-size: 0.78rem; color: var(--text-muted);">Liquid Bank &amp; Cash availability considering scheduled entries, recurring rules, and assumed monthly expenditure</div>
-          </div>
-        </div>
-        <form onsubmit="event.preventDefault(); loadFundFlow();" style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-end; margin-bottom: 1rem;">
-          <div class="form-field" style="margin: 0; flex: 1 1 170px;">
-            <label for="ff-monthly-expense">Monthly Expenditure (&#8377;)</label>
-            <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="100">
-          </div>
-          <div class="form-field" style="margin: 0; flex: 1 1 130px;">
-            <label for="ff-inflation">Inflation (% p.a.)</label>
-            <input type="number" id="ff-inflation" class="form-control" value="0" min="0" step="0.1">
-          </div>
-          <div class="form-field" style="margin: 0; flex: 1 1 130px;">
-            <label for="ff-years">Duration</label>
-            <select id="ff-years" class="form-control">
-              <option value="1">1 Year</option>
-              <option value="2" selected>2 Years</option>
-              <option value="3">3 Years</option>
-              <option value="5">5 Years</option>
-              <option value="10">10 Years</option>
-            </select>
-          </div>
-          <button type="submit" id="ff-update-btn" class="btn btn-primary" style="height: 38px; padding: 0 1.1rem;">Update</button>
-        </form>
-
-        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.75rem;">
-          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
-            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Current Liquid</div>
-            <div id="ff-kpi-opening" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
-          </div>
-          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
-            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Projected End Balance</div>
-            <div id="ff-kpi-ending" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
-          </div>
-          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
-            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Lowest Projected</div>
-            <div id="ff-kpi-min" style="font-size: 1.15rem; font-weight: 800; margin-top: 0.2rem;">-</div>
-            <div id="ff-kpi-min-date" style="font-size: 0.72rem; color: var(--text-muted);"></div>
-          </div>
-          <div style="background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.75rem 0.9rem;">
-            <div style="font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; font-weight: 700;">Forecast In / Out</div>
-            <div id="ff-kpi-io" style="font-size: 0.92rem; font-weight: 700; margin-top: 0.25rem;">-</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel-card" style="margin-bottom: 1.15rem;">
-        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
-          <h3 class="panel-title">Liquid Balance Trend</h3>
-          <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="ff-chart-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
-        </div>
-        <div class="chart-collapse-body" id="ff-chart-body">
-          <div id="ff-line-chart">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Open Fund Flow to render chart...</div>
-          </div>
-        </div>
-      </div>
-
-      <div class="panel-card">
-        <div class="panel-header">
-          <h3 class="panel-title">Projected Cash &amp; Bank Timeline</h3>
-          <span id="ff-horizon-badge" class="pie-period-badge">-</span>
-        </div>
-        <div id="ff-timeline-wrap">
-          <div style="color: var(--text-muted); font-size: 0.85rem;">Open Fund Flow to compute projection...</div>
-        </div>
-      </div>
     </div>
 
     <!-- Tab: Properties -->
@@ -1711,7 +1731,6 @@
     <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.45rem;">
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="transactions" onclick="mobileSelectMoreTab('transactions')">Transactions</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="budget" onclick="mobileSelectMoreTab('budget')">Budget</button>
-      <button type="button" class="btn btn-outline mobile-more-item" data-tab="fund-flow" onclick="mobileSelectMoreTab('fund-flow')">Fund Flow</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="properties" onclick="mobileSelectMoreTab('properties')">Properties ({{ properties_count }})</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="tneb" onclick="mobileSelectMoreTab('tneb')">TNEB</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="automation" onclick="mobileSelectMoreTab('automation')">Automation</button>
@@ -4186,7 +4205,12 @@ function _hasRuleForLog(log) {
       }
       let primaryId = tabId;
       let subId = null;
-      if (REPORT_SUBTABS.has(tabId)) {
+      let redirectLongCf = false;
+      if (tabId === 'fund-flow') {
+        primaryId = 'reports';
+        subId = 'cashflow-forecast';
+        redirectLongCf = true;
+      } else if (REPORT_SUBTABS.has(tabId)) {
         primaryId = 'reports';
         subId = tabId;
       } else if (tabId === 'accounts-budgets') {
@@ -4202,7 +4226,7 @@ function _hasRuleForLog(log) {
       const mobBtn = document.querySelector('.mobile-nav-btn[data-tab="' + primaryId + '"]');
       if (mobBtn) {
         mobBtn.classList.add('active');
-      } else if (['transactions', 'budget', 'fund-flow', 'properties', 'tneb', 'automation'].includes(primaryId)) {
+      } else if (['transactions', 'budget', 'properties', 'tneb', 'automation'].includes(primaryId)) {
         const moreBtn = document.getElementById('mobile-more-btn');
         if (moreBtn) moreBtn.classList.add('active');
       }
@@ -4224,8 +4248,8 @@ function _hasRuleForLog(log) {
         const activeAutoBtn = document.querySelector('.automation-tab-btn.active');
         const activeSub = activeAutoBtn ? activeAutoBtn.dataset.automationTab : 'statements';
         switchAutomationTab(activeSub);
-      } else if (primaryId === 'fund-flow' && !fundFlowLoadedOnce) {
-        loadFundFlow();
+      } else if (redirectLongCf && typeof window.switchCashflowMode === 'function') {
+        window.switchCashflowMode('long');
       }
     }
 
@@ -9775,10 +9799,10 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=15"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=16"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_tier2.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
 </body>
 </html>

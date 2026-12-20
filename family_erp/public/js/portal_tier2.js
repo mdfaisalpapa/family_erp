@@ -16,6 +16,7 @@
 
   // ---------- 1. All-Family Consolidated View + FX Rate Converter ----------
   let _fxRates = { USD: 84.5, AED: 23.0, EUR: 91.0, GBP: 107.0, SGD: 63.0, INR: 1.0 };
+  let _famConsCache = null;
 
   window.loadConsolidatedFamily = async function () {
     const strip = document.getElementById('fam-cons-strip');
@@ -27,44 +28,78 @@
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { wrap.innerHTML = 'Could not load consolidated view.'; return; }
-      const t = m.totals || {};
-      if (strip) {
-        strip.innerHTML = `
-          <div class="aging-tile"><span>Total Liquid Cash</span><strong>${esc(inr(t.liquid_cash))}</strong></div>
-          <div class="aging-tile"><span>Total CC Dues</span><strong style="color:${t.cc_owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(t.cc_owed))}</strong></div>
-          <div class="aging-tile"><span>Ledger Net Worth</span><strong>${esc(inr(t.ledger_nw))}</strong></div>
-          <div class="aging-tile"><span>Manual Holdings</span><strong>${esc(inr(t.holdings_val))}</strong></div>
-          <div class="aging-tile"><span>Combined Family NW</span><strong style="color:var(--primary);">${esc(inr(t.combined_nw))}</strong></div>
-          <div class="aging-tile"><span>FY Rent Billed</span><strong>${esc(inr(t.fy_rent))}</strong></div>`;
-      }
-      const rows = m.companies || [];
-      wrap.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.78rem;border-collapse:collapse;">
-        <thead><tr style="border-bottom:1px solid var(--border-color);">
-          <th align="left" style="padding:0.34rem;">Family Member / Company</th>
-          <th align="right" style="padding:0.34rem;">Liquid Cash</th>
-          <th align="right" style="padding:0.34rem;">CC Dues</th>
-          <th align="right" style="padding:0.34rem;">Combined NW</th>
-          <th align="right" style="padding:0.34rem;">Income (${esc(m.month)})</th>
-          <th align="right" style="padding:0.34rem;">Expense</th>
-          <th align="right" style="padding:0.34rem;">FY Rent</th>
-        </tr></thead>
-        <tbody>${rows.map((c) => `<tr style="border-bottom:1px solid var(--border-color);">
-          <td style="padding:0.34rem;"><strong>${esc(c.company)}</strong>${c.is_primary ? ' <span class="acct-group-badge">Primary</span>' : ''}</td>
-          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(c.liquid_cash))}</td>
-          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;color:${c.cc_owed > 0 ? 'var(--danger-text)' : 'var(--text-muted)'};">${esc(inr(c.cc_owed))}</td>
-          <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(c.combined_nw))}</td>
-          <td align="right" style="padding:0.34rem;color:var(--success-text);font-variant-numeric:tabular-nums;">${esc(inr(c.month_income))}</td>
-          <td align="right" style="padding:0.34rem;color:var(--danger-text);font-variant-numeric:tabular-nums;">${esc(inr(c.month_expense))}</td>
-          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(c.fy_rent))}</td>
-        </tr>`).join('')}</tbody></table></div>
-        <div class="stmt-rows-mobile-cards">${rows.map((c) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
-          <div style="display:flex;justify-content:space-between;"><strong>${esc(c.company)}</strong><strong>${esc(inr(c.combined_nw))}</strong></div>
-          <div style="font-size:0.71rem;color:var(--text-muted);">Cash ${esc(inr(c.liquid_cash))} · CC ${esc(inr(c.cc_owed))} · Rent ${esc(inr(c.fy_rent))}</div>
-        </div>`).join('')}</div>`;
+      _famConsCache = m;
+      window.renderConsolidatedFamily();
       loadFxRates(0);
     } catch (_) {
       wrap.innerHTML = 'Error loading consolidated family overview.';
     }
+  };
+
+  window.renderConsolidatedFamily = function () {
+    const strip = document.getElementById('fam-cons-strip');
+    const wrap = document.getElementById('fam-cons-table-wrap');
+    if (!wrap || !_famConsCache) return;
+    const m = _famConsCache;
+    const hideNeg = Boolean((document.getElementById('fam-cons-hide-neg') || {}).checked);
+    const rows = (m.companies || []).filter((c) => !hideNeg || Number(c.liquid_cash || 0) >= 0);
+    const t = { liquid_cash: 0, cc_owed: 0, ledger_nw: 0, holdings_val: 0, combined_nw: 0, fy_rent: 0 };
+    rows.forEach((r) => {
+      Object.keys(t).forEach((k) => { t[k] += Number(r[k] || 0); });
+    });
+    if (strip) {
+      strip.innerHTML = `
+        <div class="aging-tile"><span>Total Liquid Cash</span><strong>${esc(inr(t.liquid_cash))}</strong></div>
+        <div class="aging-tile"><span>Total CC Dues</span><strong style="color:${t.cc_owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(t.cc_owed))}</strong></div>
+        <div class="aging-tile"><span>Ledger Net Worth</span><strong>${esc(inr(t.ledger_nw))}</strong></div>
+        <div class="aging-tile"><span>Manual Holdings</span><strong>${esc(inr(t.holdings_val))}</strong></div>
+        <div class="aging-tile"><span>Combined Family NW</span><strong style="color:var(--primary);">${esc(inr(t.combined_nw))}</strong></div>
+        <div class="aging-tile"><span>FY Rent Billed</span><strong>${esc(inr(t.fy_rent))}</strong></div>`;
+    }
+    if (!rows.length) {
+      wrap.innerHTML = '<div style="color:var(--text-muted);padding:0.4rem 0;">No companies match the current filter.</div>';
+      return;
+    }
+    wrap.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.78rem;border-collapse:collapse;">
+      <thead><tr style="border-bottom:1px solid var(--border-color);">
+        <th align="left" style="padding:0.34rem;">Family Member / Company</th>
+        <th align="right" style="padding:0.34rem;">Liquid Cash</th>
+        <th align="right" style="padding:0.34rem;">CC Dues</th>
+        <th align="right" style="padding:0.34rem;">Combined NW</th>
+        <th align="right" style="padding:0.34rem;">Income (${esc(m.month)})</th>
+        <th align="right" style="padding:0.34rem;">Expense</th>
+        <th align="right" style="padding:0.34rem;">FY Rent</th>
+      </tr></thead>
+      <tbody>${rows.map((c) => `<tr style="border-bottom:1px solid var(--border-color);">
+        <td style="padding:0.34rem;"><strong>${esc(c.company)}</strong>${c.is_primary ? ' <span class="acct-group-badge">Primary</span>' : ''}</td>
+        <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(c.liquid_cash))}</td>
+        <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;color:${c.cc_owed > 0 ? 'var(--danger-text)' : 'var(--text-muted)'};">${esc(inr(c.cc_owed))}</td>
+        <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(c.combined_nw))}</td>
+        <td align="right" style="padding:0.34rem;color:var(--success-text);font-variant-numeric:tabular-nums;">${esc(inr(c.month_income))}</td>
+        <td align="right" style="padding:0.34rem;color:var(--danger-text);font-variant-numeric:tabular-nums;">${esc(inr(c.month_expense))}</td>
+        <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(c.fy_rent))}</td>
+      </tr>`).join('')}</tbody></table></div>
+      <div class="stmt-rows-mobile-cards">${rows.map((c) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
+        <div style="display:flex;justify-content:space-between;"><strong>${esc(c.company)}</strong><strong>${esc(inr(c.combined_nw))}</strong></div>
+        <div style="font-size:0.71rem;color:var(--text-muted);">Cash ${esc(inr(c.liquid_cash))} · CC ${esc(inr(c.cc_owed))} · Rent ${esc(inr(c.fy_rent))}</div>
+      </div>`).join('')}</div>`;
+  };
+
+  window.exportConsolidatedFamilyCsv = function () {
+    if (!_famConsCache || !(_famConsCache.companies || []).length) { toast('Load All Family data first.', 'warning'); return; }
+    const hideNeg = Boolean((document.getElementById('fam-cons-hide-neg') || {}).checked);
+    const rows = (_famConsCache.companies || []).filter((c) => !hideNeg || Number(c.liquid_cash || 0) >= 0);
+    const headers = ['Company', 'Liquid Cash', 'CC Dues', 'Ledger NW', 'Holdings', 'Combined NW', 'Month Income', 'Month Expense', 'FY Rent'];
+    const lines = [headers.join(',')].concat(rows.map((c) => [
+      `"${String(c.company || '').replace(/"/g, '""')}"`,
+      c.liquid_cash, c.cc_owed, c.ledger_nw, c.holdings_val, c.combined_nw, c.month_income, c.month_expense, c.fy_rent,
+    ].join(',')));
+    const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `all_family_consolidated_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
 
   window.loadFxRates = async function (refresh) {
@@ -87,6 +122,88 @@
     const cur = (document.getElementById('fx-cur-select') || {}).value || 'USD';
     const res = document.getElementById('fx-result-val');
     if (res) res.textContent = inr(amt * Number(_fxRates[cur] || 1));
+    const ov = document.getElementById('fx-override-input');
+    if (ov && document.activeElement !== ov) ov.placeholder = String(_fxRates[cur] || '');
+  };
+
+  window.saveFxOverrideUI = async function () {
+    const cur = (document.getElementById('fx-cur-select') || {}).value || 'USD';
+    const val = Number((document.getElementById('fx-override-input') || {}).value || 0);
+    if (val <= 0) { toast('Enter a valid exchange rate > 0', 'warning'); return; }
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.save_fx_rate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ currency: cur, rate: val }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to save rate override', 'error'); return; }
+      _fxRates[cur] = val;
+      const ov = document.getElementById('fx-override-input');
+      if (ov) ov.value = '';
+      toast(`Saved ${cur} = ₹${val.toFixed(2)}`, 'success');
+      loadFxRates(0);
+    } catch (_) {
+      toast('Network error saving FX override', 'error');
+    }
+  };
+
+  // ---------- 1b. Cash Flow Mode Switcher (Short-Term vs Long-Term Runway) ----------
+  window.switchCashflowMode = function (mode, btn) {
+    const isLong = mode === 'long';
+    const sPanel = document.getElementById('cf-short-panel');
+    const lPanel = document.getElementById('cf-long-panel');
+    if (sPanel) sPanel.style.display = isLong ? 'none' : 'block';
+    if (lPanel) lPanel.style.display = isLong ? 'block' : 'none';
+    document.querySelectorAll('#cf-mode-pills .pill-btn').forEach((b) => {
+      b.classList.toggle('active', b === btn || (!btn && b.dataset.mode === mode));
+    });
+    if (isLong) {
+      if (typeof loadFundFlow === 'function' && (typeof fundFlowLoadedOnce === 'undefined' || !fundFlowLoadedOnce)) {
+        loadFundFlow();
+      }
+    } else if (typeof window.loadCashflowForecast === 'function') {
+      window.loadCashflowForecast();
+    }
+  };
+
+  // ---------- 1c. Live AMFI Mutual Fund Scheme Search Picker ----------
+  let _mfSearchTimer = null;
+  window.debouncedMfSchemeSearch = function (val) {
+    clearTimeout(_mfSearchTimer);
+    const box = document.getElementById('hd-mf-results');
+    if (!box) return;
+    const q = String(val || '').trim();
+    if (q.length < 3) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    _mfSearchTimer = setTimeout(async () => {
+      box.style.display = 'block';
+      box.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">Searching AMFI...</div>';
+      try {
+        const r = await fetch(`/api/method/family_erp.api.portal.search_mf_schemes?query=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+        const j = await r.json();
+        const msg = j.message || {};
+        const items = msg.results || [];
+        if (!items.length) {
+          box.innerHTML = `<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">${esc(msg.message || 'No matching schemes')}</div>`;
+          return;
+        }
+        box.innerHTML = items.map((it) => `<div class="stmt-acct-combo-item" style="cursor:pointer;" onmousedown="pickMfScheme('${esc(it.scheme_code)}', '${esc(String(it.scheme_name || '').replace(/'/g, '&#39;'))}')"><strong>${esc(it.scheme_code)}</strong> — ${esc(it.scheme_name)}</div>`).join('');
+      } catch (_) {
+        box.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--danger-text);">Search failed.</div>';
+      }
+    }, 320);
+  };
+
+  window.pickMfScheme = function (code, name) {
+    const codeEl = document.getElementById('hd-scheme');
+    const nameEl = document.getElementById('hd-name');
+    const box = document.getElementById('hd-mf-results');
+    const sEl = document.getElementById('hd-mf-search');
+    if (codeEl) codeEl.value = code;
+    if (nameEl && !nameEl.value.trim()) nameEl.value = name.slice(0, 80);
+    if (sEl) sEl.value = `${code} — ${name}`;
+    if (box) box.style.display = 'none';
   };
 
   // ---------- 2. Loan / EMI Amortization & Prepayment Tracker ----------

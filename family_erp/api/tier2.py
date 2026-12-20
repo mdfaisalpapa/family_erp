@@ -73,8 +73,8 @@ def get_consolidated_family_overview():
 		)
 		liquid_cash = round(flt(liq[0].bal if liq else 0), 2)
 
-		cc = frappe.db.sql(
-			"""SELECT COALESCE(SUM(gle.credit - gle.debit), 0) AS owed
+		cc_rows = frappe.db.sql(
+			"""SELECT acc.name, COALESCE(SUM(gle.credit - gle.debit), 0) AS owed
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
 			   WHERE gle.company = %s AND gle.is_cancelled = 0 AND acc.is_group = 0
@@ -82,11 +82,13 @@ def get_consolidated_family_overview():
 			       OR (acc.root_type = 'Liability' AND (
 			         LOWER(acc.account_name) LIKE '%%credit card%%'
 			         OR LOWER(acc.account_name) LIKE '%%card%%'
-			       )))""",
+			         OR LOWER(COALESCE(acc.parent_account, '')) LIKE '%%credit card%%'
+			       )))
+			   GROUP BY acc.name""",
 			(comp,),
 			as_dict=True,
 		)
-		cc_owed = round(max(0.0, flt(cc[0].owed if cc else 0)), 2)
+		cc_owed = round(sum(max(0.0, flt(r.owed)) for r in cc_rows), 2)
 
 		ie = frappe.db.sql(
 			"""SELECT acc.root_type,
@@ -401,3 +403,32 @@ def get_fx_rates(refresh=0):
 			live_error = str(e)
 
 	return {"ok": True, "rates": rates, "live_error": live_error}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_fx_rate(currency, rate):
+	"""Persist a manual INR exchange rate override for a currency."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	cur = str(currency or "").strip().upper()
+	if cur not in ("USD", "AED", "EUR", "GBP", "SGD"):
+		frappe.throw(_("Unsupported currency."))
+	val = round(flt(rate), 4)
+	if val <= 0:
+		frappe.throw(_("Exchange rate must be greater than zero."))
+	key = "family_erp_fx_rates_inr"
+	raw = frappe.db.get_default(key)
+	rates = dict(_DEFAULT_FX)
+	if raw:
+		try:
+			parsed = json.loads(raw)
+			if isinstance(parsed, dict):
+				rates.update({k: flt(v) for k, v in parsed.items() if flt(v) > 0})
+		except Exception:
+			pass
+	rates[cur] = val
+	rates["INR"] = 1.0
+	frappe.db.set_default(key, json.dumps(rates))
+	frappe.db.commit()
+	return {"ok": True, "currency": cur, "rate": val, "rates": rates}

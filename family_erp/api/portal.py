@@ -4325,6 +4325,7 @@ from family_erp.api.tier2 import (  # noqa: F401
 	search_mf_schemes,
 	refresh_mf_navs,
 	get_fx_rates,
+	save_fx_rate,
 )
 
 from family_erp.api.insights import (  # noqa: F401

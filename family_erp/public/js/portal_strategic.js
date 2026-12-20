@@ -161,6 +161,13 @@
           <div class="form-field"><label>Cost Basis (&#8377;)</label><input id="hd-cost" type="number" step="0.01" min="0" class="form-control" value="${existing ? existing.cost_basis : 0}"></div>
           <div class="form-field"><label>Current Value (&#8377;)</label><input id="hd-val" type="number" step="0.01" min="0" class="form-control" required value="${existing ? existing.current_value : ''}"></div>
         </div>
+        <div class="form-field">
+          <label>AMFI Scheme Search (Mutual Fund)</label>
+          <div style="display:flex;gap:0.35rem;">
+            <input id="hd-mf-search" class="form-control" placeholder="Type scheme name (e.g. Parag Parikh)" oninput="if(window.debouncedMfSchemeSearch) debouncedMfSchemeSearch(this.value)">
+          </div>
+          <div id="hd-mf-results" style="display:none;max-height:135px;overflow-y:auto;border:1px solid var(--border-color);border-radius:6px;margin-top:0.25rem;background:var(--card-bg);"></div>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
           <div class="form-field"><label>AMFI Scheme Code (MF)</label><input id="hd-scheme" class="form-control" value="${esc(existing && existing.scheme_code ? existing.scheme_code : '')}" placeholder="e.g. 122639"></div>
           <div class="form-field"><label>Units (for live NAV)</label><input id="hd-units" type="number" step="0.0001" min="0" class="form-control" value="${existing && existing.units ? existing.units : ''}" placeholder="e.g. 120.5"></div>
@@ -215,7 +222,7 @@
   let _suppressPush = false;
   const TAB_LABELS = {
     dashboard: 'Home', transactions: 'Transactions', accounts: 'Accounts',
-    budget: 'Budget', reports: 'Reports', 'fund-flow': 'Fund Flow',
+    budget: 'Budget', reports: 'Reports', 'fund-flow': 'Cash Flow Runway',
     properties: 'Properties', tneb: 'TNEB', automation: 'Automation',
     'balance-sheet': 'Balance Sheet', 'income-expense': 'I & E',
     'cashflow-forecast': 'Cash Flow', 'merchants-bills': 'Merchants',
