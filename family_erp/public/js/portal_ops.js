@@ -116,7 +116,38 @@
     if (r.ok) { toast('Deleted', 'info'); loadComplianceItems(); }
   };
 
-  // ---------- 2. TNEB Auto-Match Paid Status ----------
+  // ---------- 2. TNEB Auto-Match Paid Status & Row Badges ----------
+  let _tnebPaidMap = {};
+  window.loadTnebPaidMap = async function () {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.get_tneb_paid_status', { credentials: 'same-origin' });
+      const j = await r.json();
+      _tnebPaidMap = (j.message && j.message.paid_map) || {};
+    } catch (_) {}
+  };
+  window.tnebPaidBadgeHtml = function (rec) {
+    if (!rec || !rec.name || Number(rec.amount_to_be_paid || 0) <= 0) return '';
+    const info = _tnebPaidMap[rec.name];
+    if (info) {
+      const tip = `Paid ${info.paid_on || ''}${info.voucher ? ' (' + info.voucher + ')' : ''} — click to mark unpaid`;
+      return ` <button type="button" title="${esc(tip)}" onclick="event.stopPropagation();toggleTnebPaidUI('${esc(rec.name)}', 0)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--success-text);font-weight:700;font-size:0.72rem;">&#10003;</button>`;
+    }
+    return ` <button type="button" title="Unpaid — click to mark paid" onclick="event.stopPropagation();toggleTnebPaidUI('${esc(rec.name)}', 1)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--text-muted);opacity:0.45;font-size:0.68rem;">&#9675;</button>`;
+  };
+  window.toggleTnebPaidUI = async function (readingName, paid) {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.toggle_tneb_paid', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin', body: JSON.stringify({ reading_name: readingName, paid: paid ? 1 : 0 }),
+      });
+      if (r.ok) {
+        if (paid) _tnebPaidMap[readingName] = { paid_on: new Date().toISOString().slice(0, 10), voucher: '' };
+        else delete _tnebPaidMap[readingName];
+        if (typeof window.renderTnebTable === 'function') window.renderTnebTable();
+        toast(paid ? 'Marked TNEB bill Paid ✓' : 'Marked TNEB bill Unpaid', 'success');
+      }
+    } catch (_) {}
+  };
   window.autoMatchTnebPaymentsUI = async function () {
     toast('Matching TNEB bills against Journal Entries...', 'info');
     const r = await fetch('/api/method/family_erp.api.portal.auto_match_tneb_payments', {
@@ -125,6 +156,8 @@
     });
     const j = await r.json();
     const m = j.message || {};
+    await window.loadTnebPaidMap();
+    if (typeof window.renderTnebTable === 'function') window.renderTnebTable();
     toast(`Auto-matched ${m.matched || 0} TNEB bill(s) (${m.total_paid_tracked || 0} total paid tracked)`, (m.matched || 0) > 0 ? 'success' : 'info');
   };
 
@@ -267,6 +300,10 @@
           <div class="form-field"><label>Expiry Date (opt)</label><input id="vt-exp" type="date" class="form-control" value="${esc(ex ? ex.expiry_date : '')}"></div>
           <div class="form-field"><label>Private File URL (opt)</label><input id="vt-url" class="form-control" value="${esc(ex ? ex.doc_url : '')}" placeholder="/private/files/..."></div>
         </div>
+        <div class="form-field" style="display:flex;align-items:center;gap:0.45rem;">
+          <input id="vt-file-inp" type="file" class="form-control" accept="image/*,.pdf,.doc,.docx" onchange="uploadVaultFileUI(this)" style="flex:1;">
+          <span id="vt-upload-status" style="font-size:0.72rem;color:var(--text-muted);white-space:nowrap;"></span>
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.8rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('vault-modal').classList.remove('open')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save</button>
@@ -316,7 +353,52 @@
     }).join('')}</div>`;
   };
 
-  // ---------- 5. 1-Click Rule Learning Helper ----------
+  window.uploadVaultFileUI = function (inp) {
+    const f = inp && inp.files && inp.files[0];
+    const st = document.getElementById('vt-upload-status');
+    if (!f) return;
+    if (st) st.textContent = 'Uploading...';
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const r = await fetch('/api/method/family_erp.api.portal.upload_vault_file', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+          credentials: 'same-origin', body: JSON.stringify({ filename: f.name, content_base64: reader.result }),
+        });
+        const j = await r.json();
+        const m = j.message || {};
+        if (m.ok && m.file_url) {
+          const uEl = document.getElementById('vt-url');
+          if (uEl) uEl.value = m.file_url;
+          if (st) st.innerHTML = '<span style="color:var(--success-text);">Uploaded &#10003;</span>';
+        } else if (st) {
+          st.textContent = 'Upload failed';
+        }
+      } catch (_) { if (st) st.textContent = 'Error'; }
+    };
+    reader.readAsDataURL(f);
+  };
+
+  // ---------- 5. 1-Click Rule Learning Helper + Inline Prompt Bar ----------
+  window.offerQuickLearnRule = function (narration, account, txType) {
+    const narr = String(narration || '').trim();
+    const acct = String(account || '').trim();
+    if (!narr || !acct || narr.length < 3) return;
+    let bar = document.getElementById('quick-learn-rule-bar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'quick-learn-rule-bar';
+      bar.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:9998;max-width:420px;padding:0.6rem 0.85rem;border:1px solid var(--primary);border-radius:10px;background:var(--card-bg);color:var(--text-main);box-shadow:0 10px 26px rgba(0,0,0,0.28);display:flex;align-items:center;gap:0.55rem;font-size:0.78rem;';
+      document.body.appendChild(bar);
+    }
+    const shortNarr = narr.slice(0, 28);
+    const shortAcct = acct.split(' - ')[0];
+    bar.innerHTML = `<span style="flex:1;min-width:0;">Always map <strong>"${esc(shortNarr)}"</strong> &rarr; <strong>${esc(shortAcct)}</strong>?</span>
+      <button type="button" class="btn btn-primary" style="padding:0.2rem 0.55rem;font-size:0.72rem;white-space:nowrap;" onclick="quickLearnRuleUI('${esc(narr.replace(/'/g, '&#39;'))}','${esc(acct.replace(/'/g, '&#39;'))}','${esc(txType || 'Expense')}');document.getElementById('quick-learn-rule-bar').style.display='none';">Create Rule</button>
+      <button type="button" class="btn btn-outline" style="padding:0.15rem 0.4rem;font-size:0.72rem;" onclick="document.getElementById('quick-learn-rule-bar').style.display='none';">&times;</button>`;
+    bar.style.display = 'flex';
+  };
+
   window.quickLearnRuleUI = async function (narration, account, txType) {
     const r = await fetch('/api/method/family_erp.api.portal.quick_learn_rule', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },

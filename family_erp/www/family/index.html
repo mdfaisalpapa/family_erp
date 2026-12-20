@@ -2940,6 +2940,9 @@
       try {
         await _stmtPost('update_staged_row_fields', payload);
         showToast('Saved staged row', 'success');
+        if (field === 'suggested_account' && value && window.offerQuickLearnRule) {
+          window.offerQuickLearnRule(row.narration || '', value, row.tx_type || 'Expense');
+        }
         await loadPendingInbox();
       } catch (e) {
         showToast(e.message || 'Failed to update row', 'error');
@@ -9779,7 +9782,7 @@ function _hasRuleForLog(log) {
                 propTotals[pk].units += u;
                 propTotals[pk].amt += a;
                 html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${u}</td>
-                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${a.toLocaleString('en-IN')}</td>
+                         <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${a.toLocaleString('en-IN')}${typeof window.tnebPaidBadgeHtml === 'function' ? window.tnebPaidBadgeHtml(rec) : ''}</td>
                          <td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;">${avg}</td>`;
               } else {
                 html += `<td style="padding:2px 4px;text-align:right;border:1px solid #e2e8f0;color:#94a3b8;"></td>
@@ -9869,7 +9872,7 @@ function _hasRuleForLog(log) {
               const a = Number(rec.amount_to_be_paid || 0);
               const avg = u > 0 ? (a / u).toFixed(2) : '0.00';
               html += `<td style="padding:6px;text-align:right;border-left:1px solid var(--border-color,#eee);">${u}</td>
-                       <td style="padding:6px;text-align:right;">₹${a.toLocaleString('en-IN')}</td>
+                       <td style="padding:6px;text-align:right;">₹${a.toLocaleString('en-IN')}${typeof window.tnebPaidBadgeHtml === 'function' ? window.tnebPaidBadgeHtml(rec) : ''}</td>
                        <td style="padding:6px;text-align:right;">${avg}</td>`;
             } else {
               html += `<td style="padding:6px;text-align:right;border-left:1px solid var(--border-color,#eee);color:var(--text-muted);">—</td>
@@ -9919,6 +9922,7 @@ function _hasRuleForLog(log) {
         const props = [...new Set(_tnebRowsCache.map(r => r.property).filter(Boolean))].sort();
         populateTnebOwners(owners);
         populateTnebSelect('tneb-property-select', props, 'All Properties');
+        if (typeof window.loadTnebPaidMap === 'function') await window.loadTnebPaidMap();
         renderTnebTable();
       } catch (e) {
         el.innerHTML = '<p style="color:red;">Failed to load TNEB readings.</p>';
@@ -9932,6 +9936,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=2"></script>
 </body>
 </html>

@@ -3867,6 +3867,7 @@ from family_erp.api.household_ops import (  # noqa: F401
 	get_vault_items,
 	save_vault_item,
 	delete_vault_item,
+	upload_vault_file,
 	quick_learn_rule,
 	get_income_stability_report,
 	get_fire_projection,

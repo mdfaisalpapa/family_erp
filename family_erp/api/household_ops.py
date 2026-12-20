@@ -359,6 +359,30 @@ def delete_vault_item(item_id):
 	return {"ok": True}
 
 
+@frappe.whitelist(methods=["POST"])
+def upload_vault_file(filename, content_base64):
+	"""Upload a private File attachment for the Document Vault and return its private file_url."""
+	import base64
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	raw_b64 = str(content_base64 or "").split(",")[-1]
+	content = base64.b64decode(raw_b64)
+	if len(content) > 10 * 1024 * 1024:
+		frappe.throw(_("File exceeds 10 MB limit."))
+	clean_name = os.path.basename(str(filename or "document.pdf")).strip() or "document.pdf"
+	fdoc = frappe.get_doc({
+		"doctype": "File",
+		"file_name": clean_name,
+		"content": content,
+		"is_private": 1,
+	})
+	fdoc.flags.ignore_permissions = True
+	fdoc.insert()
+	frappe.db.commit()
+	return {"ok": True, "file_url": fdoc.file_url, "file_name": fdoc.file_name}
+
+
 # ---------- 5. 1-Click Rule Learning from Inline Correction ----------
 @frappe.whitelist(methods=["POST"])
 def quick_learn_rule(narration, account, tx_type="Expense"):
