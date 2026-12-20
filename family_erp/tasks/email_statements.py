@@ -77,6 +77,13 @@ def _resolve_company_inboxes(company=None):
     return pairs
 
 
+_NOISE_SENDERS = {
+    "no-reply@accounts.google.com",
+    "no-reply@google.com",
+    "forwarding-noreply@google.com",
+}
+
+
 def poll_and_import_statements(company=None):
     rule_filters = {"enabled": 1}
     if company:
@@ -121,11 +128,55 @@ def poll_and_import_statements(company=None):
             try:
                 frappe.db.savepoint(sp_name)
                 outer_email = _extract_bare_email(msg.get("from_address"))
+                if outer_email in _NOISE_SENDERS:
+                    continue
                 sender_trusted = (not forwarders) or (outer_email in forwarders)
+                subj_txt = (msg.get("subject") or "").strip()
                 if not sender_trusted:
                     matched = None
                 else:
                     matched = _match_rule(rules, msg)
+
+                # Auto-stage GyFTR voucher confirmation emails when no PDF rule matched
+                is_gyftr_email = sender_trusted and (not matched) and ("gyftr" in outer_email or "gyftr" in subj_txt.lower())
+                if is_gyftr_email:
+                    from family_erp.tasks.parsers.gyftr import parse_gyftr_email
+                    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
+                    g_parsed = parse_gyftr_email(subject=subj_txt, body=body_txt, tx_date=str(msg.get("received_on") or "")[:10])
+                    if g_parsed:
+                        import json
+                        cfg_raw = frappe.db.get_default(f"family_gyftr_config::{inbox_company}") or "{}"
+                        try:
+                            cfg = json.loads(cfg_raw)
+                        except Exception:
+                            cfg = {}
+                        v_acct = cfg.get("voucher_account") or frappe.db.get_value(
+                            "Account", {"company": inbox_company, "is_group": 0, "name": ["like", "%Gyftr%"]}, "name"
+                        )
+                        g_log = frappe.get_doc({
+                            "doctype": "Email Statement Log",
+                            "message_id": mid,
+                            "received_on": msg.get("received_on"),
+                            "from_address": (msg.get("from_address") or "").strip(),
+                            "subject": subj_txt,
+                            "company": inbox_company,
+                            "target_account": v_acct,
+                            "status": "Parsed",
+                            "rows_parsed": 1,
+                            "staged_rows": [{
+                                "tx_date": g_parsed.get("tx_date"),
+                                "tx_type": "Expense",
+                                "amount": g_parsed.get("amount_paid"),
+                                "narration": g_parsed.get("narration"),
+                                "target_account": v_acct,
+                                "reference_no": g_parsed.get("reference_no"),
+                                "stage_status": "Pending",
+                                "notes": f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})",
+                            }],
+                        })
+                        g_log.insert(ignore_permissions=True)
+                        processed += 1
+                        continue
                 log_doc = frappe.get_doc({
                     "doctype": "Email Statement Log",
                     "message_id": mid,

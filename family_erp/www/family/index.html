@@ -384,6 +384,7 @@
             <input type="month" id="budget-month-picker" class="date-input" onchange="loadBudgets()">
             {% if can_write %}
             <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="toggleBudgetSuggestionsUI()">Suggest (3-Mo Avg)</button>
+            <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="if(window.seedBudgetsFromMedianUI) seedBudgetsFromMedianUI()">Seed from 6-Mo</button>
             <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="openBudgetModal()">+ New Budget</button>
             {% endif %}
           </div>
@@ -1288,6 +1289,9 @@
                 <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
                   <input type="checkbox" id="stmt-show-unmatched" onchange="renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
                 </label>
+                {% if can_write %}
+                <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="if(window.clearNoiseLogsUI) clearNoiseLogsUI()">Clear Noise</button>
+                {% endif %}
                 <button type="button" class="btn btn-outline" style="padding:0.26rem 0.58rem;font-size:0.76rem;" onclick="loadStatementData()">Refresh</button>
               </div>
             </div>
@@ -1356,6 +1360,7 @@
           <div class="panel-header" style="margin-bottom: 0.75rem;">
             <h3 class="panel-title">Recurring Transaction Rules</h3>
             {% if can_write %}
+            <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="if(window.openForecastOnlyModal) openForecastOnlyModal()">Forecast-Only</button>
             <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="toggleRecurringForm()">+ New Rule</button>
             {% endif %}
           </div>
@@ -9851,11 +9856,11 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_extras.js?v=17"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=6"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=7"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=4"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=2"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=2"></script>
 </body>
 </html>

@@ -21,13 +21,18 @@ from family_erp.setup.permissions import has_cross_company_property_access
 
 def _parse_fy(fy=None):
 	"""Return (fy_label, start_date, end_date) for an Indian FY (Apr 1 – Mar 31)."""
-	t = getdate(today())
-	default_start_year = t.year if t.month >= 4 else t.year - 1
 	if fy:
 		m = re.search(r"(\d{4})", str(fy).strip())
-		start_year = int(m.group(1)) if m else default_start_year
-	else:
-		start_year = default_start_year
+		if m:
+			start_year = int(m.group(1))
+			end_year = start_year + 1
+			return (
+				f"FY {start_year}-{str(end_year)[-2:]}",
+				f"{start_year}-04-01",
+				f"{end_year}-03-31",
+			)
+	t = getdate(today())
+	start_year = t.year if t.month >= 4 else t.year - 1
 	end_year = start_year + 1
 	return (
 		f"FY {start_year}-{str(end_year)[-2:]}",
@@ -60,7 +65,7 @@ _TAX_RULES = [
 def _classify_tax_bucket(text, root_type):
 	low = str(text or "").lower()
 	if root_type == "Income":
-		if re.search(r"\brent\b|\blease\b", low):
+		if re.search(r"\brent(?:al|s)?\b|\blease\b", low):
 			return "RENT_INCOME"
 		if re.search(r"\binterest\b|\bsavings\s*int\b|\bfd\s*int\b", low):
 			return "80TTA"
@@ -169,6 +174,13 @@ def get_indian_tax_pack(fy=None):
 			"items": b["items"],
 		})
 
+	est_24b_from_loans = 0.0
+	try:
+		from family_erp.api.tier2 import get_loans
+		est_24b_from_loans = flt((get_loans() or {}).get("est_annual_24b_interest", 0))
+	except Exception:
+		est_24b_from_loans = 0.0
+
 	return {
 		"ok": True,
 		"company": company,
@@ -185,6 +197,7 @@ def get_indian_tax_pack(fy=None):
 			"nav": nav,
 			"std_deduction_30pct": std_ded_24a,
 			"home_loan_interest_24b": home_loan_24b,
+			"est_annual_24b_from_loans": round(est_24b_from_loans, 2),
 			"net_taxable_rent": taxable_rent,
 		},
 		"interest_income_80tta": round(interest_income, 2),

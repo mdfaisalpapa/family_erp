@@ -146,13 +146,18 @@ def get_due_review_items():
 	today_str = str(today())
 	cur_month = today_str[:7]
 
-	due_rules = frappe.get_all(
+	due_rules_all = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "next_run_date": ["<=", today_str]},
 		fields=["name", "rule_name", "tx_type", "amount", "next_run_date", "frequency"],
 		order_by="next_run_date asc",
 		ignore_permissions=True,
 	)
+	try:
+		fo_set = set(json.loads(frappe.db.get_default(f"family_forecast_only_rules::{company}") or "[]"))
+	except Exception:
+		fo_set = set()
+	due_rules = [r for r in due_rules_all if r.name not in fo_set]
 
 	lease_filters = {"status": "Active"}
 	if not has_cross_company_property_access():
@@ -441,3 +446,22 @@ def add_tx_comment(voucher_no, comment):
 	c.insert()
 	frappe.db.commit()
 	return {"ok": True, "name": c.name, "by": c.owner, "at": str(c.creation), "content": text[:500]}
+
+
+@frappe.whitelist(methods=["POST"])
+def link_all_safe_pending_matches(max_days_diff=2):
+	"""Bulk-link Pending Statement Staged Rows whose amount matches an existing JE within ±max_days_diff days."""
+	_company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	res = get_pending_possible_matches(limit=100)
+	linked = 0
+	for m in res.get("matches") or []:
+		try:
+			dd = abs((getdate(m["tx_date"]) - getdate(m["je_date"])).days)
+			if dd <= cint(max_days_diff or 2):
+				link_pending_row_to_je(m["row_name"], m["je_name"])
+				linked += 1
+		except Exception:
+			continue
+	return {"ok": True, "linked": linked}

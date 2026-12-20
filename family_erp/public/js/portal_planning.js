@@ -254,9 +254,22 @@
 
     const exclBanner = hasExcl
       ? `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;flex-wrap:wrap;padding:0.38rem 0.6rem;margin-bottom:0.65rem;border:1px solid rgba(245,158,11,0.4);background:var(--warning-bg);color:var(--warning-text);border-radius:7px;font-size:0.74rem;">
-          <span>Excluded <strong>${esc(inr(d.excluded_total))}</strong> (${d.excluded_accounts_count} cat, ${d.excluded_vouchers_count} tx) &middot; Unfiltered median: ${esc(inr(d.unfiltered_median))}</span>
+          <span>Excluded <strong>${esc(inr(d.excluded_total))}</strong> (${d.excluded_accounts_count} cat, ${d.excluded_vouchers_count} tx, ${d.excluded_rules_count || 0} rules) &middot; Unfiltered median: ${esc(inr(d.unfiltered_median))}</span>
           ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="resetPredictExclusionsUI()">Reset All</button>` : ''}
         </div>`
+      : '';
+
+    const recRulesHtml = (d.recurring_rules || []).length
+      ? `<details style="margin-bottom:0.65rem;">
+          <summary style="cursor:pointer;font-size:0.75rem;color:var(--primary);font-weight:600;">Active Recurring Expense Rules Subtracted (${esc(inr(d.recurring_monthly_exp))}/mo)</summary>
+          <div style="display:grid;gap:0.22rem;margin-top:0.3rem;padding:0.35rem 0.45rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);">
+            ${d.recurring_rules.map((rr) => `<label style="display:flex;align-items:center;gap:0.45rem;font-size:0.74rem;cursor:pointer;${rr.excluded ? 'opacity:0.5;text-decoration:line-through;' : ''}">
+              <input type="checkbox" ${rr.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} onchange="togglePredictExclusionUI('rule', '${esc(rr.name)}', !this.checked)">
+              <span style="flex:1;min-width:0;">${esc(rr.rule_name)} <span style="color:var(--text-muted);font-size:0.69rem;">(${esc(rr.frequency)} ${esc(inr(rr.amount))})</span></span>
+              <strong style="font-variant-numeric:tabular-nums;">${esc(inr(rr.monthly_equiv))}/mo</strong>
+            </label>`).join('')}
+          </div>
+        </details>`
       : '';
 
     const applyBtn = _predictCtx.targetInputId
@@ -284,6 +297,7 @@
           <tbody>${rowsHtml}</tbody>
         </table>
       </details>
+      ${recRulesHtml}
       <div style="font-size:0.78rem;font-weight:700;color:var(--text-main);margin-bottom:0.35rem;">Categories Included (click to drill down &amp; exclude one-offs)</div>
       <div style="display:grid;gap:0.35rem;max-height:290px;overflow-y:auto;padding-right:2px;margin-bottom:0.75rem;">${catsHtml}</div>
       <div style="display:flex;justify-content:flex-end;gap:0.45rem;">

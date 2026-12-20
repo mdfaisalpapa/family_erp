@@ -4129,6 +4129,8 @@ from family_erp.api.planning import (  # noqa: F401
 	get_cashflow_forecast,
 	predict_monthly_expense,
 	toggle_predict_exclusion,
+	get_forecast_only_rules,
+	toggle_forecast_only_rule,
 	get_merchant_insights,
 )
 
@@ -4153,6 +4155,7 @@ from family_erp.api.tier1 import (  # noqa: F401
 	mark_all_jes_reviewed,
 	get_tx_comments,
 	add_tx_comment,
+	link_all_safe_pending_matches,
 )
 
 from family_erp.api.tier2 import (  # noqa: F401
@@ -4182,6 +4185,8 @@ from family_erp.api.extras import (  # noqa: F401
 	get_gyftr_config,
 	save_gyftr_config,
 	preview_gyftr_email_parse,
+	seed_budgets_from_median,
+	clear_noise_unmatched_logs,
 )
 
 from family_erp.api.insights import (  # noqa: F401

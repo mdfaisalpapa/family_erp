@@ -390,7 +390,12 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			"sort_priority": 1,
 		})
 
-	# 4. Active Lease Agreements (expected rent inflows on day 5 of each upcoming month)
+	# 4. Active Lease Agreements (skip synthetic rent inflow if an active Income recurring rule already covers this property/amount)
+	income_rules_meta = [
+		(str(r.rule_name or "").lower(), flt(r.amount))
+		for r in rules
+		if (r.tx_type or "") == "Income"
+	]
 	leases = frappe.get_all(
 		"Lease Agreement",
 		filters={"owner_company": company, "status": "Active"},
@@ -400,6 +405,13 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 	for l in leases:
 		rent = flt(l.monthly_rent)
 		if rent <= 0:
+			continue
+		prop_low = str(l.property or "").strip().lower()
+		already_in_recurring = any(
+			("rent" in rname) and (prop_low and prop_low in rname or abs(ramt - rent) <= 1.0)
+			for rname, ramt in income_rules_meta
+		)
+		if already_in_recurring:
 			continue
 		l_end = getdate(l.end_date) if l.end_date else end_d
 		m_cur = date(today_d.year, today_d.month, min(5, 28))
@@ -447,6 +459,46 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 	}
 
 
+def _forecast_only_key(company):
+	return f"family_forecast_only_rules::{company}"
+
+
+@frappe.whitelist()
+def get_forecast_only_rules():
+	"""Return list of rule names marked Forecast-Only (excluded from auto-posting, kept in Cash Flow)."""
+	import json
+	company, can_write = _resolve_portal_company()
+	raw = frappe.db.get_default(_forecast_only_key(company)) or "[]"
+	try:
+		items = json.loads(raw) if isinstance(raw, str) else []
+	except Exception:
+		items = []
+	return {"ok": True, "can_write": can_write, "rules": sorted(set(items))}
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_forecast_only_rule(rule_name, forecast_only=1):
+	"""Toggle whether a Family Recurring Rule is Forecast-Only (no ledger auto-post)."""
+	import json
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if not frappe.db.exists("Family Recurring Rule", {"name": rule_name, "company": company}):
+		frappe.throw(_("Recurring rule not found."), frappe.DoesNotExistError)
+	raw = frappe.db.get_default(_forecast_only_key(company)) or "[]"
+	try:
+		s = set(json.loads(raw)) if isinstance(raw, str) else set()
+	except Exception:
+		s = set()
+	if cint(forecast_only):
+		s.add(str(rule_name))
+	else:
+		s.discard(str(rule_name))
+	frappe.db.set_default(_forecast_only_key(company), json.dumps(sorted(s)))
+	frappe.db.commit()
+	return {"ok": True, "rule_name": rule_name, "forecast_only": bool(cint(forecast_only)), "rules": sorted(s)}
+
+
 def _predict_excl_key(company):
 	return f"family_predict_exclusions::{company}"
 
@@ -459,9 +511,10 @@ def _read_predict_exclusions(company):
 		return {
 			"accounts": set(d.get("accounts") or []),
 			"vouchers": set(d.get("vouchers") or []),
+			"rules": set(d.get("rules") or []),
 		}
 	except Exception:
-		return {"accounts": set(), "vouchers": set()}
+		return {"accounts": set(), "vouchers": set(), "rules": set()}
 
 
 def _write_predict_exclusions(company, excl):
@@ -469,6 +522,7 @@ def _write_predict_exclusions(company, excl):
 	payload = {
 		"accounts": sorted(excl["accounts"])[:500],
 		"vouchers": sorted(excl["vouchers"])[:1000],
+		"rules": sorted(excl.get("rules") or set())[:200],
 	}
 	frappe.db.set_default(_predict_excl_key(company), json.dumps(payload))
 	frappe.db.commit()
@@ -476,19 +530,19 @@ def _write_predict_exclusions(company, excl):
 
 @frappe.whitelist(methods=["POST"])
 def toggle_predict_exclusion(kind, ref_id, excluded=1, reset=0):
-	"""Include/exclude a category account or one-off voucher from Auto-Predict, and return updated prediction."""
+	"""Include/exclude a category account, one-off voucher, or recurring rule from Auto-Predict, and return updated prediction."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	if cint(reset):
-		_write_predict_exclusions(company, {"accounts": set(), "vouchers": set()})
+		_write_predict_exclusions(company, {"accounts": set(), "vouchers": set(), "rules": set()})
 		return predict_monthly_expense(6)
 	kind = str(kind or "").strip()
 	ref_id = str(ref_id or "").strip()
-	if kind not in ("account", "voucher") or not ref_id:
+	if kind not in ("account", "voucher", "rule") or not ref_id:
 		frappe.throw(_("Invalid exclusion parameters."))
 	excl = _read_predict_exclusions(company)
-	bucket = "accounts" if kind == "account" else "vouchers"
+	bucket = {"account": "accounts", "voucher": "vouchers", "rule": "rules"}[kind]
 	if cint(excluded):
 		excl[bucket].add(ref_id)
 	else:
@@ -510,6 +564,7 @@ def predict_monthly_expense(months=6):
 	excl = _read_predict_exclusions(company)
 	excl_accts = excl["accounts"]
 	excl_vouchers = excl["vouchers"]
+	excl_rules = excl["rules"]
 
 	gl_rows = frappe.db.sql(
 		"""SELECT gle.posting_date,
@@ -610,31 +665,44 @@ def predict_monthly_expense(months=6):
 	weights = list(range(1, len(filt_totals) + 1))
 	weighted_recent = round(sum(v * w for v, w in zip(filt_totals, weights)) / sum(weights), 2) if filt_totals else 0.0
 
-	# Subtract monthly equivalent of active recurring expense rules to prevent double-counting
+	# Subtract monthly equivalent of included active recurring expense rules to prevent double-counting
 	rec_rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "tx_type": "Expense"},
-		fields=["amount", "frequency", "repeat_interval"],
+		fields=["name", "rule_name", "amount", "frequency", "repeat_interval"],
 		ignore_permissions=True,
 	)
 	rec_monthly = 0.0
+	rec_rules_list = []
 	for rr in rec_rules:
 		amt = flt(rr.amount)
 		iv = max(1, cint(rr.repeat_interval or 1))
 		f = str(rr.frequency or "Monthly").strip().lower()
 		if f == "daily":
-			rec_monthly += (amt * 30.0) / iv
+			mo_eq = (amt * 30.0) / iv
 		elif f == "weekly":
-			rec_monthly += (amt * 4.33) / iv
+			mo_eq = (amt * 4.33) / iv
 		elif f == "bi-weekly":
-			rec_monthly += (amt * 2.16) / iv
+			mo_eq = (amt * 2.16) / iv
 		elif f == "quarterly":
-			rec_monthly += amt / (3.0 * iv)
+			mo_eq = amt / (3.0 * iv)
 		elif f == "yearly":
-			rec_monthly += amt / (12.0 * iv)
+			mo_eq = amt / (12.0 * iv)
 		else:
-			rec_monthly += amt / iv
+			mo_eq = amt / iv
+		is_r_excl = rr.name in excl_rules
+		if not is_r_excl:
+			rec_monthly += mo_eq
+		rec_rules_list.append({
+			"name": rr.name,
+			"rule_name": rr.rule_name or rr.name,
+			"frequency": rr.frequency,
+			"amount": round(amt, 2),
+			"monthly_equiv": round(mo_eq, 2),
+			"excluded": is_r_excl,
+		})
 	rec_monthly = round(rec_monthly, 2)
+	rec_rules_list.sort(key=lambda x: -x["monthly_equiv"])
 
 	cat_list = []
 	for c in cats.values():
@@ -668,6 +736,8 @@ def predict_monthly_expense(months=6):
 		"excluded_total": round(excluded_total, 2),
 		"excluded_accounts_count": len(excl_accts),
 		"excluded_vouchers_count": len(excl_vouchers),
+		"excluded_rules_count": len(excl_rules),
+		"recurring_rules": rec_rules_list,
 		"categories": cat_list,
 	}
 

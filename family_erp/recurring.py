@@ -166,6 +166,27 @@ def run_daily_recurring_transactions(target_date=None):
 			frappe.db.commit()
 			continue
 
+		# Forecast-Only rules drive Cash Flow / Fund Flow without auto-posting duplicate JEs
+		try:
+			import json
+			fo_raw = frappe.db.get_default(f"family_forecast_only_rules::{rule.company}") or "[]"
+			fo_set = set(json.loads(fo_raw)) if isinstance(fo_raw, str) else set()
+		except Exception:
+			fo_set = set()
+		if rule.name in fo_set:
+			next_date = advance_run_date(
+				rule.next_run_date,
+				rule.frequency,
+				interval=rule.repeat_interval,
+				day_of_month=rule.day_of_month,
+			)
+			rule.next_run_date = next_date
+			if _should_deactivate(rule, next_date):
+				rule.is_active = 0
+			rule.save(ignore_permissions=True)
+			frappe.db.commit()
+			continue
+
 		try:
 			created_doctype, created_name = execute_recurring_rule(rule, posting_date=rule.next_run_date)
 			next_date = advance_run_date(

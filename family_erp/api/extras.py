@@ -311,3 +311,72 @@ def preview_gyftr_email_parse(subject="", body=""):
 		"voucher_account": cfg["voucher_account"],
 		"discount_account": cfg["discount_account"],
 	}
+
+
+# ---------- 5. 1-Click Seed Budgets from 6-Mo Median & Clear Noise Email Logs ----------
+@frappe.whitelist(methods=["POST"])
+def seed_budgets_from_median(top_n=10):
+	"""Create monthly Family Budget Limit rows from 6-month category medians (skipping excluded/existing categories)."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	from family_erp.api.planning import predict_monthly_expense
+	pred = predict_monthly_expense(6)
+	cats = [c for c in (pred.get("categories") or []) if not c.get("excluded") and flt(c.get("included_total")) > 0]
+	months = max(1, int(pred.get("months_analyzed") or 1))
+	existing = set(
+		frappe.get_all(
+			"Family Budget Limit",
+			filters={"company": company, "is_active": 1},
+			pluck="expense_account",
+			ignore_permissions=True,
+		)
+	)
+	created = []
+	for c in cats:
+		if len(created) >= max(1, min(25, int(flt(top_n or 10)))):
+			break
+		acct = c["account"]
+		if acct in existing:
+			continue
+		mo_avg = flt(c["included_total"]) / months
+		# Round up to nearest ₹500 (minimum ₹500)
+		limit_amt = max(500.0, round((mo_avg + 249.0) / 500.0) * 500.0)
+		doc = frappe.get_doc({
+			"doctype": "Family Budget Limit",
+			"company": company,
+			"budget_name": (c.get("account_name") or acct)[:60],
+			"expense_account": acct,
+			"limit_amount": limit_amt,
+			"period_type": "Monthly",
+			"alert_pct": 80,
+			"is_active": 1,
+		})
+		doc.flags.ignore_permissions = True
+		doc.insert()
+		created.append({"name": doc.name, "account": acct, "limit": limit_amt})
+	frappe.db.commit()
+	return {"ok": True, "created_count": len(created), "created": created}
+
+
+@frappe.whitelist(methods=["POST"])
+def clear_noise_unmatched_logs():
+	"""Delete Unmatched Email Statement Logs sent by Google security/forwarding notifications."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	noise = ["no-reply@accounts.google.com", "no-reply@google.com", "forwarding-noreply@google.com"]
+	logs = frappe.get_all(
+		"Email Statement Log",
+		filters={"company": company, "status": "Unmatched"},
+		fields=["name", "from_address"],
+		ignore_permissions=True,
+	)
+	deleted = 0
+	for lg in logs:
+		fa = (lg.from_address or "").lower()
+		if any(n in fa for n in noise):
+			frappe.delete_doc("Email Statement Log", lg.name, ignore_permissions=True, force=True)
+			deleted += 1
+	frappe.db.commit()
+	return {"ok": True, "deleted": deleted}

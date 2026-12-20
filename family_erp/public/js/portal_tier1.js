@@ -308,7 +308,10 @@
       }
       wrap.style.display = 'block';
       wrap.innerHTML = `<details open style="margin-bottom:0.75rem;border:1px solid rgba(104,151,232,0.4);border-radius:8px;padding:0.55rem 0.7rem;background:var(--bg-soft);">
-        <summary style="cursor:pointer;font-size:0.8rem;font-weight:700;color:var(--primary);">Possible Matches Found (${matches.length}) — Link to existing Journal Entries instead of duplicating</summary>
+        <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.8rem;font-weight:700;color:var(--primary);">
+          <span>Possible Matches Found (${matches.length}) — Link to existing Journal Entries instead of duplicating</span>
+          <button type="button" class="btn btn-primary" style="padding:0.16rem 0.55rem;font-size:0.71rem;" onclick="event.preventDefault();event.stopPropagation();linkAllSafeMatchesUI()">Link All Safe (&plusmn;2d)</button>
+        </summary>
         <div style="display:grid;gap:0.45rem;margin-top:0.5rem;">${matches.map((m) => `<div style="display:grid;grid-template-columns:1fr auto 1fr auto;gap:0.5rem;align-items:center;border:1px solid var(--border-color);border-radius:8px;padding:0.45rem 0.6rem;background:var(--card-bg);font-size:0.75rem;">
           <div style="min-width:0;"><strong>Statement Row</strong> · ${esc(m.tx_date)} · <strong>${esc(inr(m.amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.narration || '-')} (${esc(m.target_account)})</div></div>
           <div style="font-weight:700;color:var(--primary);">&harr;</div>
@@ -338,6 +341,24 @@
       if (typeof window.loadPendingInbox === 'function') window.loadPendingInbox();
     } catch (_) {
       toast('Network error linking row', 'error');
+    }
+  };
+
+  window.linkAllSafeMatchesUI = async function () {
+    if (!confirm('Link all pending rows whose amount matches an existing Journal Entry within ±2 days?')) return;
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.link_all_safe_pending_matches', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ max_days_diff: 2 }),
+      });
+      const j = await r.json();
+      const linked = (j.message && j.message.linked) || 0;
+      toast(`Bulk-linked ${linked} safe match(es)`, linked > 0 ? 'success' : 'info');
+      if (typeof window.loadPendingInbox === 'function') window.loadPendingInbox();
+    } catch (_) {
+      toast('Network error bulk-linking matches', 'error');
     }
   };
 

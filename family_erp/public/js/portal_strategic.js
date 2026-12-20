@@ -63,7 +63,7 @@
             <div class="aging-tile"><span>Less: Municipal Tax</span><strong>${esc(inr(r24.municipal_tax))}</strong></div>
             <div class="aging-tile"><span>NAV</span><strong>${esc(inr(r24.nav))}</strong></div>
             <div class="aging-tile"><span>30% Std Ded (24a)</span><strong>${esc(inr(r24.std_deduction_30pct))}</strong></div>
-            <div class="aging-tile"><span>Home Loan Int (24b)</span><strong>${esc(inr(r24.home_loan_interest_24b))}</strong></div>
+            <div class="aging-tile"><span>Home Loan Int (24b)</span><strong>${esc(inr(r24.home_loan_interest_24b))}</strong>${r24.est_annual_24b_from_loans > 0 ? `<div style="font-size:0.67rem;color:var(--text-muted);">Loans est: ${esc(inr(r24.est_annual_24b_from_loans))}/yr</div>` : ''}</div>
             <div class="aging-tile"><span>Net Taxable Rent</span><strong>${esc(inr(r24.net_taxable_rent))}</strong></div>
           </div>
         </div>

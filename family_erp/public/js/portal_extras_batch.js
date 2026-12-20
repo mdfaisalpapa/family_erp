@@ -204,4 +204,99 @@
       Cr <strong>Bank/Card</strong>: ${esc(inr(p.amount_paid))}${p.discount > 0 ? `<br>Cr <strong>${esc(m.discount_account)}</strong>: ${esc(inr(p.discount))}` : ''}
     </div>`;
   };
+
+  // ---------- 6. 1-Click Budget Seeder, Noise Log Cleaner & Forecast-Only Recurring Manager ----------
+  window.seedBudgetsFromMedianUI = async function () {
+    if (!confirm('Create starter Monthly Budgets from your top 10 expense categories (using 6-month history, skipping excluded categories)?')) return;
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.seed_budgets_from_median', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ top_n: 10 }),
+      });
+      const j = await r.json();
+      const cnt = (j.message && j.message.created_count) || 0;
+      toast(`Created ${cnt} starter monthly budget(s)`, cnt > 0 ? 'success' : 'info');
+      if (typeof window.loadBudgets === 'function') window.loadBudgets();
+    } catch (_) {
+      toast('Error seeding budgets', 'error');
+    }
+  };
+
+  window.clearNoiseLogsUI = async function () {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.clear_noise_unmatched_logs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+      });
+      const j = await r.json();
+      const cnt = (j.message && j.message.deleted) || 0;
+      toast(`Cleared ${cnt} Google/forwarding noise log(s)`, cnt > 0 ? 'success' : 'info');
+      if (typeof window.loadStatementData === 'function') window.loadStatementData();
+    } catch (_) {
+      toast('Error clearing noise logs', 'error');
+    }
+  };
+
+  window.openForecastOnlyModal = async function () {
+    let m = document.getElementById('forecast-only-modal');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'forecast-only-modal';
+      m.className = 'modal-backdrop';
+      m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
+      document.body.appendChild(m);
+    }
+    m.innerHTML = `<div class="modal-dialog" style="max-width:520px;width:96%;">
+      <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Forecast-Only Recurring Rules</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('forecast-only-modal').classList.remove('open')">&times;</button></div>
+      <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.65rem;">Checked rules are used <strong>only for Cash Flow / Fund Flow</strong> and will NOT auto-post duplicate Journal Entries (best for items arriving in auto-imported bank statements).</div>
+      <div id="forecast-only-list" style="display:grid;gap:0.3rem;max-height:55vh;overflow-y:auto;font-size:0.78rem;">Loading rules...</div>
+    </div>`;
+    m.classList.add('open');
+
+    const [rr, fr] = await Promise.all([
+      fetch('/api/method/family_erp.api.portal.list_recurring_rules', { credentials: 'same-origin' }),
+      fetch('/api/method/family_erp.api.portal.get_forecast_only_rules', { credentials: 'same-origin' }),
+    ]);
+    const rj = await rr.json();
+    const fj = await fr.json();
+    const rules = (rj.message && (rj.message.rules || rj.message.items)) || [];
+    const foSet = new Set((fj.message && fj.message.rules) || []);
+    const canW = Boolean(fj.message && fj.message.can_write);
+    const body = document.getElementById('forecast-only-list');
+    if (!body) return;
+    if (!rules.length) {
+      body.innerHTML = '<div style="color:var(--text-muted);">No recurring rules configured.</div>';
+      return;
+    }
+    body.innerHTML = rules.map((r) => {
+      const checked = foSet.has(r.name);
+      return `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.38rem 0.55rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);cursor:pointer;">
+        <input type="checkbox" ${checked ? 'checked' : ''} ${canW ? '' : 'disabled'} onchange="toggleForecastOnlyRuleUI('${esc(r.name)}', this.checked)">
+        <span style="flex:1;min-width:0;"><strong>${esc(r.rule_name || r.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(r.tx_type)} · ${esc(r.frequency)} · ${esc(inr(r.amount))}</div></span>
+        <span class="acct-group-badge">${checked ? 'Forecast Only' : 'Auto-Post'}</span>
+      </label>`;
+    }).join('');
+  };
+
+  window.toggleForecastOnlyRuleUI = async function (ruleName, isFo) {
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.toggle_forecast_only_rule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ rule_name: ruleName, forecast_only: isFo ? 1 : 0 }),
+      });
+      if (r.ok) {
+        toast(isFo ? 'Marked Forecast-Only (no auto-post)' : 'Re-enabled Auto-Post', 'success');
+        window.openForecastOnlyModal();
+      } else {
+        toast('Failed to update rule mode', 'error');
+      }
+    } catch (_) {
+      toast('Network error updating rule mode', 'error');
+    }
+  };
 })();
