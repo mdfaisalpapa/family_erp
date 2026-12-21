@@ -345,6 +345,14 @@ def _pos_values(rule, t_type):
 	]
 
 
+def _neg_values(rule, t_type):
+	return [
+		("" if t.get("trigger_value") is None else str(t.get("trigger_value")).strip().lower())
+		for t in (rule.get("triggers") or [])
+		if (t.get("trigger_type") or "").strip() == t_type and cint(t.get("negated"))
+	]
+
+
 def _tokens_overlap(vals_a, vals_b):
 	toks_a = [tok for v in vals_a for tok in (_pipe_tokens(v) or [v]) if tok]
 	toks_b = [tok for v in vals_b for tok in (_pipe_tokens(v) or [v]) if tok]
@@ -361,11 +369,37 @@ def _rules_disjoint(r1, r2):
 		v2 = set(_pos_values(r2, t_type)) - {""}
 		if v1 and v2 and not (v1 & v2):
 			return True
+		if cint(r2.get("match_all", 1)) and (v1 & (set(_neg_values(r2, t_type)) - {""})):
+			return True
+		if cint(r1.get("match_all", 1)) and (v2 & (set(_neg_values(r1, t_type)) - {""})):
+			return True
 
 	a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
 	a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]
 	if a1 and a2 and not (set(a1) & set(a2)):
 		return True
+	na1 = {flt(v, 2) for v in _neg_values(r1, "amount_is") if v}
+	na2 = {flt(v, 2) for v in _neg_values(r2, "amount_is") if v}
+	if cint(r2.get("match_all", 1)) and a1 and (set(a1) & na2):
+		return True
+	if cint(r1.get("match_all", 1)) and a2 and (set(a2) & na1):
+		return True
+
+	# Explicit NOT description_contains covering every overlapping description_contains token
+	if cint(r1.get("match_all", 1)):
+		neg_d1 = [tok for v in _neg_values(r1, "description_contains") for tok in _pipe_tokens(v)]
+		pos_d1 = [tok for v in _pos_values(r1, "description_contains") for tok in _pipe_tokens(v)]
+		pos_d2 = [tok for v in _pos_values(r2, "description_contains") for tok in _pipe_tokens(v)]
+		ov_d2 = [pd for pd in pos_d2 if not pos_d1 or any(p1 in pd or pd in p1 for p1 in pos_d1)]
+		if neg_d1 and ov_d2 and all(any(nd in pd for nd in neg_d1) for pd in ov_d2):
+			return True
+	if cint(r2.get("match_all", 1)):
+		neg_d2 = [tok for v in _neg_values(r2, "description_contains") for tok in _pipe_tokens(v)]
+		pos_d2 = [tok for v in _pos_values(r2, "description_contains") for tok in _pipe_tokens(v)]
+		pos_d1 = [tok for v in _pos_values(r1, "description_contains") for tok in _pipe_tokens(v)]
+		ov_d1 = [pd for pd in pos_d1 if not pos_d2 or any(p2 in pd or pd in p2 for p2 in pos_d2)]
+		if neg_d2 and ov_d1 and all(any(nd in pd for nd in neg_d2) for pd in ov_d1):
+			return True
 
 	n1 = [v for v in _pos_values(r1, "notes_contains") if v]
 	n2 = [v for v in _pos_values(r2, "notes_contains") if v]
@@ -518,6 +552,107 @@ def find_rule_conflicts(candidate_rule, existing_rules, exclude_name=None):
 			}
 		)
 	return conflicts
+
+
+def _norm_actions_key(rule):
+	acts = []
+	for a in (rule.get("actions") or []):
+		at = (a.get("action_type") or "").strip().lower()
+		av = "" if a.get("action_value") is None else str(a.get("action_value")).strip().lower()
+		if at:
+			acts.append((at, av))
+	return tuple(sorted(acts))
+
+
+def _merge_pipe_values(existing_val, new_val):
+	merged = []
+	seen = set()
+	for raw in (existing_val, new_val):
+		for part in str(raw or "").split("|"):
+			clean = part.strip()
+			if clean and clean.lower() not in seen:
+				seen.add(clean.lower())
+				merged.append(clean)
+	return " | ".join(merged)
+
+
+def find_mergeable_rules(candidate_rule, existing_rules, exclude_name=None):
+	"""
+	Finds existing rules with the exact same actions where adding a '|' value
+	to description_contains, source_account_is, or destination_account_is would suffice
+	instead of creating a brand-new rule.
+	"""
+	cand_actions = _norm_actions_key(candidate_rule)
+	if not cand_actions or not cint(candidate_rule.get("match_all", 1)):
+		return []
+	cand_trigs = candidate_rule.get("triggers") or []
+	if not cand_trigs or any(cint(t.get("negated")) for t in cand_trigs):
+		return []
+
+	def _sig(trigs, skip_type):
+		return tuple(sorted(
+			(
+				(t.get("trigger_type") or "").strip(),
+				"" if t.get("trigger_value") is None else str(t.get("trigger_value")).strip().lower(),
+			)
+			for t in trigs
+			if (t.get("trigger_type") or "").strip() != skip_type
+		))
+
+	def _single_val(trigs, t_type):
+		vals = [
+			"" if t.get("trigger_value") is None else str(t.get("trigger_value")).strip()
+			for t in trigs
+			if (t.get("trigger_type") or "").strip() == t_type
+		]
+		return vals[0] if len(vals) == 1 and vals[0] else None
+
+	suggestions = []
+	for ex in (existing_rules or []):
+		ex_name = ex.get("name")
+		if exclude_name and ex_name == exclude_name:
+			continue
+		if not cint(ex.get("is_active", 1)) or not cint(ex.get("match_all", 1)):
+			continue
+		if _norm_actions_key(ex) != cand_actions:
+			continue
+		ex_trigs = ex.get("triggers") or []
+		if not ex_trigs or any(cint(t.get("negated")) for t in ex_trigs):
+			continue
+
+		for field_type, label in (
+			("description_contains", "Description Contains"),
+			("source_account_is", "Source Account Is"),
+			("destination_account_is", "Destination Account Is"),
+		):
+			cand_v = _single_val(cand_trigs, field_type)
+			ex_v = _single_val(ex_trigs, field_type)
+			if not cand_v or not ex_v:
+				continue
+			if _sig(cand_trigs, field_type) != _sig(ex_trigs, field_type):
+				continue
+			merged = _merge_pipe_values(ex_v, cand_v)
+			if merged.lower() == ex_v.lower():
+				# Existing rule already contains the exact token(s)
+				reason = f"Already covered by {label} (same actions)"
+			else:
+				reason = f"Same actions — extend {label} with '|' instead of creating a new rule"
+			suggestions.append(
+				{
+					"rule_name": ex_name,
+					"title": ex.get("title") or "",
+					"rule_group": ex.get("rule_group") or "",
+					"is_active": cint(ex.get("is_active", 1)),
+					"kind": "merge_suggestion",
+					"merge_field": field_type,
+					"existing_value": ex_v,
+					"suggested_value": merged,
+					"reason": reason,
+					"actions_summary": _actions_summary(ex),
+				}
+			)
+			break
+	return suggestions
 
 
 def compute_all_rule_conflicts(rules):

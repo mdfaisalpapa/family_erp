@@ -10259,28 +10259,59 @@ function _hasRuleForLog(log) {
       };
     }
 
+    function openAndMergeIntoExistingRule(ruleName, mergeField, suggestedValue) {
+      if (!ruleName) return;
+      openRuleEditorModal(ruleName);
+      if (mergeField && suggestedValue) {
+        setTimeout(() => {
+          const rows = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-editor-row'));
+          for (const row of rows) {
+            const sel = row.querySelector('.re-trig-type');
+            const val = row.querySelector('.re-trig-val');
+            if (sel && sel.value === mergeField && val) {
+              val.value = suggestedValue;
+              val.focus();
+              showToast('Pre-filled merged value — review and click Save Rule.', 'info');
+              break;
+            }
+          }
+        }, 80);
+      }
+    }
+
     function renderConflictBanner(containerId, conflicts, opts) {
       const el = document.getElementById(containerId);
       if (!el) return;
-      if (!conflicts || !conflicts.length) {
+      const options = opts || {};
+      const suggestions = options.suggestions || [];
+      const allItems = (conflicts || []).concat(suggestions);
+      if (!allItems.length) {
         el.style.display = 'none';
         el.innerHTML = '';
         return;
       }
-      const options = opts || {};
-      const itemsHtml = conflicts.map(c => {
+      const itemsHtml = allItems.map(c => {
+        const rName = c.rule_name || c.name || '';
         const st = Number(c.is_active) === 1 ? 'Active' : 'Inactive';
-        const acts = (c.actions || []).map(a => _formatActionChip(a).text).join(', ');
-        const editBtn = CAN_WRITE && c.name
+        const acts = c.actions_summary || (c.actions || []).map(a => _formatActionChip(a).text).join(', ');
+        const isMerge = c.kind === 'merge_suggestion';
+        const editBtn = CAN_WRITE && rName
           ? '<button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" onclick="' +
             (options.closeModalFn ? options.closeModalFn + '();' : '') +
-            'openRuleEditorModal(\'' + escHtml(c.name) + '\')">Edit Existing</button>'
+            'openRuleEditorModal(\'' + escHtml(rName) + '\')">Edit Existing</button>'
           : '';
-        return '<div class="rule-conflict-item">' +
-          '<div><strong>' + escHtml(c.title || c.name) + '</strong> (' + st + ', ' + escHtml(c.kind || 'overlap') + ') &mdash; ' + escHtml(c.reason || '') +
-          (acts ? '<div style="font-size:0.72rem;color:#92400e;">Actions: ' + escHtml(acts) + '</div>' : '') +
+        const mergeBtn = CAN_WRITE && isMerge && rName && c.suggested_value && c.suggested_value !== c.existing_value
+          ? '<button type="button" class="btn btn-primary" style="padding:0.15rem 0.5rem;font-size:0.72rem;" data-rname="' + escHtml(rName) + '" data-field="' + escHtml(c.merge_field || '') + '" data-val="' + escHtml(c.suggested_value || '') + '" onclick="openAndMergeIntoExistingRule(this.dataset.rname, this.dataset.field, this.dataset.val)">Merge into Existing</button>'
+          : '';
+        const suggestedLine = isMerge && c.suggested_value
+          ? '<div style="font-size:0.72rem;color:#1d4ed8;margin-top:0.15rem;">Suggested: <code>' + escHtml(c.suggested_value) + '</code></div>'
+          : '';
+        return '<div class="rule-conflict-item" style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;flex-wrap:wrap;">' +
+          '<div style="flex:1 1 220px;"><strong>' + escHtml(c.title || rName) + '</strong> (' + st + ', ' + escHtml(isMerge ? 'can merge' : (c.kind || 'overlap')) + ') &mdash; ' + escHtml(c.reason || '') +
+          suggestedLine +
+          (acts ? '<div style="font-size:0.72rem;color:' + (isMerge ? '#1e40af' : '#92400e') + ';">Actions: ' + escHtml(acts) + '</div>' : '') +
           '</div>' +
-          editBtn +
+          '<div style="display:flex;gap:0.3rem;flex-shrink:0;">' + mergeBtn + editBtn + '</div>' +
         '</div>';
       }).join('');
 
@@ -10290,8 +10321,15 @@ function _hasRuleForLog(log) {
           '</div>'
         : '';
 
+      const hasHard = (conflicts || []).length > 0;
+      const heading = hasHard
+        ? 'Potential duplicate or conflicting rule(s) detected:'
+        : 'Existing rule(s) with the same action can be extended instead:';
       el.className = 'rule-conflict-banner';
-      el.innerHTML = '<div style="font-weight:700;margin-bottom:0.35rem;">Potential duplicate or conflicting rule(s) detected:</div>' + itemsHtml + saveAnywayBtn;
+      el.style.background = hasHard ? '' : '#eff6ff';
+      el.style.borderColor = hasHard ? '' : '#bfdbfe';
+      el.style.color = hasHard ? '' : '#1e3a8a';
+      el.innerHTML = '<div style="font-weight:700;margin-bottom:0.35rem;">' + heading + '</div>' + itemsHtml + saveAnywayBtn;
       el.style.display = 'block';
     }
 
@@ -10310,14 +10348,13 @@ function _hasRuleForLog(log) {
             credentials: 'same-origin',
             body: JSON.stringify({
               exclude_name: ruleEditorState.mode === 'edit' ? ruleEditorState.name : null,
-              match_all: payload.match_all,
-              triggers: payload.triggers,
-              actions: payload.actions
+              rule_data: payload
             })
           });
           const json = await res.json();
           const conflicts = json.message?.conflicts || [];
-          renderConflictBanner('rule-editor-conflict-banner', conflicts);
+          const suggestions = ruleEditorState.mode === 'edit' ? [] : (json.message?.suggestions || []);
+          renderConflictBanner('rule-editor-conflict-banner', conflicts, { suggestions });
         } catch (e) {
           // ignore live check errors
         }
@@ -10387,8 +10424,9 @@ function _hasRuleForLog(log) {
         const msg = json.message;
         if (msg && msg.needs_confirmation) {
           renderConflictBanner('rule-editor-conflict-banner', msg.conflicts || [], {
+            suggestions: msg.suggestions || [],
             saveAnywayFn: 'submitRuleEditor(null, true)',
-            saveAnywayLabel: 'Save Anyway'
+            saveAnywayLabel: (msg.conflicts && msg.conflicts.length) ? 'Save Anyway' : 'Save as New Anyway'
           });
           return;
         }

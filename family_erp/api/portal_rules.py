@@ -14,6 +14,7 @@ from family_erp.utils.rules_engine import (
 	clear_rules_cache,
 	compute_all_rule_conflicts,
 	evaluate_rules,
+	find_mergeable_rules,
 	find_rule_conflicts,
 	serialize_rule_doc,
 )
@@ -182,13 +183,18 @@ def get_automation_rules():
 
 @frappe.whitelist(methods=["POST"])
 def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
-	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates/conflicts."""
+	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates, conflicts, and mergeable rules."""
 	require_portal_write()
 	data = _parse_json_dict(rule_data)
 	excl = (exclude_name or data.get("name") or "").strip() or None
 	existing = _load_all_serialized_rules()
 	conflicts = find_rule_conflicts(data, existing, exclude_name=excl)
-	return {"conflicts": conflicts}
+	conflict_names = {c.get("rule_name") for c in conflicts}
+	suggestions = [
+		s for s in find_mergeable_rules(data, existing, exclude_name=excl)
+		if s.get("rule_name") not in conflict_names
+	]
+	return {"conflicts": conflicts, "suggestions": suggestions}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -253,12 +259,25 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 
 	existing = _load_all_serialized_rules()
 	conflicts = find_rule_conflicts(candidate, existing, exclude_name=rule_name or None)
-	if conflicts and not cint(allow_conflicts):
+	conflict_names = {c.get("rule_name") for c in conflicts}
+	suggestions = []
+	if not rule_name:
+		suggestions = [
+			s for s in find_mergeable_rules(candidate, existing, exclude_name=None)
+			if s.get("rule_name") not in conflict_names
+		]
+	if (conflicts or suggestions) and not cint(allow_conflicts):
+		msg_parts = []
+		if conflicts:
+			msg_parts.append(f"{len(conflicts)} potential duplicate or conflicting rule(s)")
+		if suggestions:
+			msg_parts.append(f"{len(suggestions)} existing rule(s) you can extend with '|'")
 		return {
 			"ok": False,
 			"needs_confirmation": True,
 			"conflicts": conflicts,
-			"message": _("Found {0} potential duplicate or conflicting rule(s).").format(len(conflicts)),
+			"suggestions": suggestions,
+			"message": _("Found {0}.").format(" and ".join(msg_parts)),
 		}
 
 	if rule_name:
