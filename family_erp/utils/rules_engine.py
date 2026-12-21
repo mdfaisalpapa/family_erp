@@ -153,6 +153,18 @@ def _pipe_tokens(raw_val):
 _BLANK_ACCT_TOKENS = {"blank", "empty", "(blank)", "none"}
 
 
+def _match_expr_contains(haystack, raw_val, collapse_ws=False):
+	"""Matches pipe-separated OR groups where '&' requires ALL terms in a group."""
+	hay = re.sub(r"\s+", " ", haystack).strip() if collapse_ws else haystack
+	for or_group in _pipe_tokens(raw_val):
+		and_terms = [p.strip() for p in or_group.split("&") if p.strip()]
+		if collapse_ws:
+			and_terms = [re.sub(r"\s+", " ", p).strip() for p in and_terms]
+		if and_terms and all(term in hay for term in and_terms):
+			return True
+	return False
+
+
 def _match_account_trigger(acct_val, raw_val):
 	"""Matches an account against a value or pipe-separated list (e.g. 'blank | (no name) - FH')."""
 	val_s = "" if raw_val is None else str(raw_val).strip()
@@ -184,9 +196,7 @@ def _match_trigger(trigger, payload):
 	if t_type == "transaction_type":
 		matched = tx_type == val_l
 	elif t_type == "description_contains":
-		desc_norm = re.sub(r"\s+", " ", desc_l).strip()
-		tokens = [re.sub(r"\s+", " ", tok).strip() for tok in _pipe_tokens(raw_val)]
-		matched = any(tok and tok in desc_norm for tok in tokens)
+		matched = _match_expr_contains(desc_l, raw_val, collapse_ws=True)
 	elif t_type == "description_is":
 		matched = desc_l == val_l
 	elif t_type == "description_starts":
@@ -200,8 +210,7 @@ def _match_trigger(trigger, payload):
 	elif t_type == "destination_account_is":
 		matched = _match_account_trigger(dst_acct, raw_val)
 	elif t_type == "notes_contains":
-		tokens = _pipe_tokens(raw_val)
-		matched = any(tok in notes_l for tok in tokens)
+		matched = _match_expr_contains(notes_l, raw_val, collapse_ws=False)
 	elif t_type == "amount_is":
 		amt_raw = payload.get("amount")
 		if amt_raw is not None and raw_val:

@@ -2455,7 +2455,7 @@
             <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxDetailEditType('Transfer', this)">Transfer</button>
             <button type="button" class="pill-btn" id="txd-edit-btn-family" data-type="Family" onclick="setTxDetailEditType('Family', this)" style="display: none;">Family</button>
           </div>
-          <label style="display:inline-flex;align-items:center;gap:0.4rem;margin-top:0.5rem;font-size:0.8rem;font-weight:600;color:#92400e;cursor:pointer;">
+          <label id="txd-edit-refund-toggle-wrap" style="display:none;align-items:center;gap:0.4rem;margin-top:0.5rem;font-size:0.8rem;font-weight:600;color:#92400e;cursor:pointer;">
             <input type="checkbox" id="txd-edit-is-refund" onchange="toggleEditTxRefundMode(this.checked)"> This is a Refund transaction (offset an Expense account &amp; link original entry)
           </label>
         </div>
@@ -6817,6 +6817,16 @@ function _hasRuleForLog(log) {
       const toLbl = document.getElementById('txd-edit-to-label');
       let curFrom = preserveFrom !== undefined ? preserveFrom : (fromSel ? fromSel.value : '');
       const curTo = preserveTo !== undefined ? preserveTo : (toSel ? toSel.value : '');
+      const refundToggleWrap = document.getElementById('txd-edit-refund-toggle-wrap');
+      const refundChk = document.getElementById('txd-edit-is-refund');
+      const refundBox = document.getElementById('txd-edit-refund-box');
+      if (type === 'Income') {
+        if (refundToggleWrap) refundToggleWrap.style.display = 'inline-flex';
+      } else {
+        if (refundToggleWrap) refundToggleWrap.style.display = 'none';
+        if (refundChk) refundChk.checked = false;
+        if (refundBox) refundBox.style.display = 'none';
+      }
 
       if (type === 'Family') {
         const toHit = _findFamilyMappingForAccount(curTo);
@@ -9432,7 +9442,7 @@ function _hasRuleForLog(log) {
     let rulesLoadedOnce = false;
     const expandedRuleGroups = new Set();
 
-    function _formatTriggerChip(t) {
+    function _formatTriggerChipHtml(t) {
       const map = {
         transaction_type: 'type',
         description_contains: 'desc has',
@@ -9446,8 +9456,25 @@ function _hasRuleForLog(log) {
         tag_is: 'tag'
       };
       const lbl = map[t.trigger_type] || t.trigger_type;
-      const neg = Number(t.negated) === 1 ? 'NOT ' : '';
-      return neg + lbl + ': ' + (t.trigger_value || '');
+      const isNeg = Number(t.negated) === 1;
+      const negHtml = isNeg ? '<span style="background:#fee2e2;color:#b91c1c;padding:0 0.3rem;border-radius:4px;font-weight:700;font-size:0.68rem;margin-right:0.25rem;">NOT</span>' : '';
+      const raw = String(t.trigger_value || '');
+      const isAcct = t.trigger_type === 'source_account_is' || t.trigger_type === 'destination_account_is';
+      const parts = RULE_OR_TRIGGER_TYPES.has(t.trigger_type) ? raw.split('|').map(s => s.trim()).filter(Boolean) : [raw];
+      if (!parts.length && isAcct) {
+        return '<span class="rule-chip">' + negHtml + '<strong>' + escHtml(lbl) + ':</strong> <span style="font-style:italic;color:var(--text-muted);">(blank)</span></span>';
+      }
+      const supportsAnd = RULE_AND_TRIGGER_TYPES.has(t.trigger_type);
+      const valHtml = parts.map(p => {
+        if (supportsAnd && p.includes('&')) {
+          const andParts = p.split('&').map(s => s.trim()).filter(Boolean);
+          return andParts.map(ap => '<span style="background:white;border:1px solid #cbd5e1;border-radius:4px;padding:0 0.3rem;">' + escHtml(ap) + '</span>')
+            .join(' <span style="font-size:0.65rem;font-weight:800;color:#7c3aed;">AND</span> ');
+        }
+        const disp = (isAcct && /^(blank|empty|\(blank\)|none)$/i.test(p)) ? '(blank)' : p;
+        return '<span style="background:white;border:1px solid #cbd5e1;border-radius:4px;padding:0 0.3rem;">' + escHtml(disp) + '</span>';
+      }).join(' <span style="font-size:0.65rem;font-weight:800;color:#2563eb;">OR</span> ');
+      return '<span class="rule-chip" style="display:inline-flex;align-items:center;gap:0.22rem;flex-wrap:wrap;">' + negHtml + '<strong>' + escHtml(lbl) + ':</strong> ' + valHtml + '</span>';
     }
 
     function _formatActionChip(a) {
@@ -9567,7 +9594,7 @@ function _hasRuleForLog(log) {
               '</div>';
             }).join('') + '</div>';
           }
-          const trigsHtml = (r.triggers || []).map(t => '<span class="rule-chip">' + escHtml(_formatTriggerChip(t)) + '</span>').join('');
+          const trigsHtml = (r.triggers || []).map(t => _formatTriggerChipHtml(t)).join('');
           const actsHtml = (r.actions || []).map(a => {
             const fmt = _formatActionChip(a);
             return '<span class="rule-chip ' + fmt.cls + '">' + escHtml(fmt.text) + '</span>';
@@ -10068,35 +10095,285 @@ function _hasRuleForLog(log) {
       return '';
     }
 
+    const RULE_OR_TRIGGER_TYPES = new Set([
+      'description_contains',
+      'description_starts',
+      'description_ends',
+      'notes_contains',
+      'source_account_is',
+      'destination_account_is'
+    ]);
+    const RULE_AND_TRIGGER_TYPES = new Set([
+      'description_contains',
+      'notes_contains'
+    ]);
+
+    function _parseRuleExprTokens(raw, allowAnd) {
+      // Returns array of { val, op } where op is operator before this token ('|' or '&', null for first)
+      const s = String(raw || '');
+      if (!s.trim()) return [];
+      const out = [];
+      const orGroups = s.split('|');
+      orGroups.forEach((grp) => {
+        const gClean = grp.trim();
+        if (!gClean) return;
+        const andParts = allowAnd ? gClean.split('&').map(x => x.trim()).filter(Boolean) : [gClean];
+        andParts.forEach((part, aIdx) => {
+          out.push({ val: part, op: out.length === 0 ? null : (aIdx === 0 ? '|' : '&') });
+        });
+      });
+      return out;
+    }
+
+    function _joinRuleExprTokens(items) {
+      return (items || []).reduce((acc, item, idx) => {
+        if (!item.val) return acc;
+        if (idx === 0 || !acc) return item.val;
+        const op = item.op === '&' ? ' & ' : ' | ';
+        return acc + op + item.val;
+      }, '');
+    }
+
+    function _splitRulePipeValues(raw) {
+      return String(raw || '').split('|').map(s => s.trim()).filter(Boolean);
+    }
+
+    function _renderRuleTriggerValEditor(row, trigType, rawVal) {
+      const wrap = row.querySelector('.rule-trig-val-wrap');
+      if (!wrap) return;
+      const listId = _triggerValueListAttr(trigType);
+      const isMulti = RULE_OR_TRIGGER_TYPES.has(trigType);
+      const allowAnd = RULE_AND_TRIGGER_TYPES.has(trigType);
+      const isAcct = trigType === 'source_account_is' || trigType === 'destination_account_is';
+      if (!isMulti) {
+        wrap.innerHTML =
+          '<input type="text" class="date-input rule-trig-val" style="width:100%;" value="' + escHtml(rawVal || '') + '"' +
+          (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">';
+        return;
+      }
+      const items = _parseRuleExprTokens(rawVal, allowAnd);
+      const joined = _joinRuleExprTokens(items);
+      const chipsHtml = items.map((item, idx) => {
+        const isBlank = isAcct && /^(blank|empty|\(blank\)|none)$/i.test(item.val);
+        const disp = isBlank ? '(blank)' : item.val;
+        let sepHtml = '';
+        if (idx > 0) {
+          const isAnd = item.op === '&';
+          if (allowAnd) {
+            sepHtml = '<button type="button" data-idx="' + idx + '" onclick="toggleRuleTriggerChipOp(this)" title="Click to switch between OR and AND" style="font-size:0.65rem;font-weight:800;padding:0.08rem 0.35rem;border-radius:4px;cursor:pointer;border:1px solid ' + (isAnd ? '#ddd6fe' : '#bfdbfe') + ';background:' + (isAnd ? '#f5f3ff' : '#eff6ff') + ';color:' + (isAnd ? '#7c3aed' : '#2563eb') + ';">' + (isAnd ? 'AND' : 'OR') + '</button>';
+          } else {
+            sepHtml = '<span style="font-size:0.65rem;font-weight:800;color:#2563eb;padding:0 0.1rem;">OR</span>';
+          }
+        }
+        return sepHtml +
+          '<span style="display:inline-flex;align-items:center;gap:0.25rem;background:#eff6ff;color:#1e3a8a;border:1px solid #bfdbfe;border-radius:999px;padding:0.12rem 0.45rem;font-size:0.75rem;max-width:100%;word-break:break-word;">' +
+            '<span data-idx="' + idx + '" onclick="editRuleTriggerChip(this)" title="Click to edit value" style="cursor:pointer;">' + escHtml(disp) + '</span>' +
+            '<button type="button" style="border:none;background:transparent;color:#1d4ed8;cursor:pointer;font-size:0.82rem;line-height:1;padding:0;" data-idx="' + idx + '" onclick="removeRuleTriggerChip(this)" title="Remove">&times;</button>' +
+          '</span>';
+      }).join('');
+      const blankBtn = isAcct
+        ? '<button type="button" class="btn btn-outline" style="padding:0.18rem 0.45rem;font-size:0.72rem;white-space:nowrap;" onclick="addRuleTriggerChipToken(this, \'blank\')" title="Match empty/blank account">+ Blank</button>'
+        : '';
+      const addAndBtn = allowAnd && items.length
+        ? '<button type="button" class="btn btn-outline" style="padding:0.18rem 0.45rem;font-size:0.72rem;white-space:nowrap;border-color:#c4b5fd;color:#6d28d9;" onclick="commitRuleTriggerChipInput(this, \'&\')" title="Require this term AND previous term">+ AND</button>'
+        : '';
+      wrap.innerHTML =
+        '<input type="hidden" class="rule-trig-val" value="' + escHtml(joined) + '">' +
+        '<div style="display:flex;flex-direction:column;gap:0.3rem;width:100%;">' +
+          (items.length ? '<div class="rule-trig-chips" style="display:flex;flex-wrap:wrap;align-items:center;gap:0.25rem;">' + chipsHtml + '</div>' : '') +
+          '<div style="display:flex;align-items:center;gap:0.3rem;flex-wrap:nowrap;">' +
+            '<input type="text" class="date-input rule-trig-chip-input" style="flex:1;min-width:120px;"' +
+              (listId ? ' list="' + listId + '"' : '') +
+              ' placeholder="' + (items.length ? 'Add another value...' : 'Type value & press Enter...') + '"' +
+              ' onkeydown="onRuleTriggerChipKeydown(event, this)">' +
+            '<button type="button" class="btn btn-outline" style="padding:0.18rem 0.48rem;font-size:0.72rem;white-space:nowrap;border-color:#bfdbfe;color:#1d4ed8;" onclick="commitRuleTriggerChipInput(this, \'|\')" title="Match this value OR previous values">' + (items.length ? '+ OR' : '+ Add') + '</button>' +
+            addAndBtn +
+            blankBtn +
+          '</div>' +
+        '</div>';
+    }
+
+    function toggleRuleTriggerChipOp(btn) {
+      const row = btn.closest('.rule-builder-row');
+      if (!row) return;
+      const idx = Number(btn.dataset.idx);
+      const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+      const hidden = row.querySelector('.rule-trig-val');
+      const items = _parseRuleExprTokens(hidden ? hidden.value : '', RULE_AND_TRIGGER_TYPES.has(trigType));
+      if (!isNaN(idx) && items[idx]) {
+        items[idx].op = items[idx].op === '&' ? '|' : '&';
+      }
+      _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(items));
+      scheduleRuleConflictCheck();
+    }
+
+    function addRuleTriggerChipToken(btnOrEl, token) {
+      const row = btnOrEl.closest('.rule-builder-row');
+      if (!row) return;
+      const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+      const hidden = row.querySelector('.rule-trig-val');
+      const clean = String(token || '').trim();
+      if (!clean) return;
+      const allowAnd = RULE_AND_TRIGGER_TYPES.has(trigType);
+      const items = _parseRuleExprTokens(hidden ? hidden.value : '', allowAnd);
+      if (!items.some(t => t.val.toLowerCase() === clean.toLowerCase())) {
+        items.push({ val: clean, op: items.length ? '|' : null });
+      }
+      _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(items));
+      scheduleRuleConflictCheck();
+    }
+
+    function commitRuleTriggerChipInput(btnOrInput, opChar) {
+      const row = btnOrInput.closest('.rule-builder-row');
+      if (!row) return;
+      const inp = row.querySelector('.rule-trig-chip-input');
+      if (!inp) return;
+      const raw = (inp.value || '').trim();
+      if (!raw) return;
+      const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+      const allowAnd = RULE_AND_TRIGGER_TYPES.has(trigType);
+      const hidden = row.querySelector('.rule-trig-val');
+      const items = _parseRuleExprTokens(hidden ? hidden.value : '', allowAnd);
+      const incoming = _parseRuleExprTokens(raw, allowAnd);
+      const effOp = (allowAnd && opChar === '&') ? '&' : '|';
+      incoming.forEach((p, idx) => {
+        if (!items.some(t => t.val.toLowerCase() === p.val.toLowerCase())) {
+          items.push({ val: p.val, op: items.length === 0 ? null : (idx === 0 ? effOp : (p.op || effOp)) });
+        }
+      });
+      _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(items));
+      const nextInp = row.querySelector('.rule-trig-chip-input');
+      if (nextInp) nextInp.focus();
+      scheduleRuleConflictCheck();
+    }
+
+    function onRuleTriggerChipKeydown(ev, inp) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        commitRuleTriggerChipInput(inp, '|');
+      }
+    }
+
+    function editRuleTriggerChip(spanEl) {
+      const row = spanEl.closest('.rule-builder-row');
+      if (!row || spanEl.querySelector('input')) return;
+      const idx = Number(spanEl.dataset.idx);
+      const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+      const allowAnd = RULE_AND_TRIGGER_TYPES.has(trigType);
+      const hidden = row.querySelector('.rule-trig-val');
+      const items = _parseRuleExprTokens(hidden ? hidden.value : '', allowAnd);
+      if (isNaN(idx) || !items[idx]) return;
+      const origVal = items[idx].val;
+      const listId = _triggerValueListAttr(trigType);
+
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.value = origVal;
+      inp.className = 'date-input';
+      if (listId) inp.setAttribute('list', listId);
+      inp.style.cssText = 'padding:0.12rem 0.35rem;font-size:0.76rem;min-width:160px;max-width:420px;height:auto;background:white;color:#0f172a;';
+
+      let done = false;
+      const finish = (save) => {
+        if (done) return;
+        done = true;
+        if (save) {
+          const nextVal = inp.value.trim();
+          const curItems = _parseRuleExprTokens(hidden ? hidden.value : '', allowAnd);
+          if (!nextVal) {
+            curItems.splice(idx, 1);
+            if (curItems.length) curItems[0].op = null;
+          } else if (curItems[idx]) {
+            curItems[idx].val = nextVal;
+          }
+          _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(curItems));
+          scheduleRuleConflictCheck();
+        } else {
+          _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(items));
+        }
+      };
+
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          finish(true);
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          finish(false);
+        }
+      });
+      inp.addEventListener('blur', () => finish(true));
+
+      spanEl.textContent = '';
+      spanEl.appendChild(inp);
+      inp.focus();
+      inp.select();
+    }
+
+    function removeRuleTriggerChip(btn) {
+      const row = btn.closest('.rule-builder-row');
+      if (!row) return;
+      const idx = Number(btn.dataset.idx);
+      const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+      const hidden = row.querySelector('.rule-trig-val');
+      const items = _parseRuleExprTokens(hidden ? hidden.value : '', RULE_AND_TRIGGER_TYPES.has(trigType));
+      if (!isNaN(idx)) items.splice(idx, 1);
+      if (items.length) items[0].op = null;
+      _renderRuleTriggerValEditor(row, trigType, _joinRuleExprTokens(items));
+      scheduleRuleConflictCheck();
+    }
+
+    function toggleRuleTriggerNegatePill(btn) {
+      const row = btn.closest('.rule-builder-row');
+      if (!row) return;
+      const chk = row.querySelector('.rule-trig-invert');
+      if (!chk) return;
+      chk.checked = !chk.checked;
+      _syncRuleTriggerNegatePill(btn, chk.checked);
+      scheduleRuleConflictCheck();
+    }
+
+    function _syncRuleTriggerNegatePill(btn, isNeg) {
+      btn.textContent = isNeg ? 'NOT' : 'IS';
+      btn.style.background = isNeg ? '#fee2e2' : '#f1f5f9';
+      btn.style.color = isNeg ? '#b91c1c' : '#475569';
+      btn.style.borderColor = isNeg ? '#fecaca' : '#cbd5e1';
+      btn.title = isNeg ? 'Negated: must NOT match (click for IS)' : 'Must match (click for NOT)';
+    }
+
     function addRuleTriggerRow(t) {
       const box = document.getElementById('rule-editor-triggers');
       if (!box) return;
       const item = t || { trigger_type: 'description_contains', trigger_value: '', invert: 0 };
+      const isNeg = Number(item.negated ?? item.invert) === 1;
       const row = document.createElement('div');
       row.className = 'rule-builder-row';
+      row.style.alignItems = 'flex-start';
       const opts = RULE_TRIGGER_TYPES.map(o =>
         '<option value="' + o.value + '"' + (o.value === item.trigger_type ? ' selected' : '') + '>' + escHtml(o.label) + '</option>'
       ).join('');
-      const listId = _triggerValueListAttr(item.trigger_type);
       row.innerHTML =
-        '<select class="date-input rule-trig-type" style="flex:1 1 160px;" onchange="onRuleTriggerTypeChange(this)">' + opts + '</select>' +
-        '<label style="display:flex;align-items:center;gap:0.25rem;font-size:0.76rem;cursor:pointer;">' +
-          '<input type="checkbox" class="rule-trig-invert"' + (Number(item.negated ?? item.invert) === 1 ? ' checked' : '') + ' onchange="scheduleRuleConflictCheck()">' +
-          '<span>NOT</span>' +
-        '</label>' +
-        '<input type="text" class="date-input rule-trig-val" style="flex:2 1 180px;" value="' + escHtml(item.trigger_value || '') + '"' +
-          (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">' +
+        '<select class="date-input rule-trig-type" style="flex:0 0 165px;" onchange="onRuleTriggerTypeChange(this)">' + opts + '</select>' +
+        '<input type="checkbox" class="rule-trig-invert" style="display:none;"' + (isNeg ? ' checked' : '') + '>' +
+        '<button type="button" class="rule-trig-neg-pill" onclick="toggleRuleTriggerNegatePill(this)" style="padding:0.26rem 0.5rem;font-size:0.72rem;font-weight:800;border-radius:6px;border:1px solid ' + (isNeg ? '#fecaca' : '#cbd5e1') + ';background:' + (isNeg ? '#fee2e2' : '#f1f5f9') + ';color:' + (isNeg ? '#b91c1c' : '#475569') + ';cursor:pointer;min-width:44px;margin-top:0.06rem;" title="' + (isNeg ? 'Negated: must NOT match (click for IS)' : 'Must match (click for NOT)') + '">' + (isNeg ? 'NOT' : 'IS') + '</button>' +
+        '<div class="rule-trig-val-wrap" style="flex:2 1 220px;min-width:0;"></div>' +
         '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>';
       box.appendChild(row);
+      _renderRuleTriggerValEditor(row, item.trigger_type, item.trigger_value || '');
     }
 
     function onRuleTriggerTypeChange(sel) {
       const row = sel.closest('.rule-builder-row');
-      const valInput = row ? row.querySelector('.rule-trig-val') : null;
-      if (valInput) {
-        const listId = _triggerValueListAttr(sel.value);
-        if (listId) valInput.setAttribute('list', listId);
-        else valInput.removeAttribute('list');
+      if (row) {
+        const curHidden = row.querySelector('.rule-trig-val');
+        const curDraft = row.querySelector('.rule-trig-chip-input');
+        const tokens = _splitRulePipeValues(curHidden ? curHidden.value : '');
+        if (curDraft && curDraft.value.trim()) {
+          _splitRulePipeValues(curDraft.value).forEach(p => {
+            if (!tokens.some(x => x.toLowerCase() === p.toLowerCase())) tokens.push(p);
+          });
+        }
+        _renderRuleTriggerValEditor(row, sel.value, tokens.join(' | '));
       }
       scheduleRuleConflictCheck();
     }
@@ -10232,11 +10509,23 @@ function _hasRuleForLog(log) {
     }
 
     function _collectRuleEditorPayload() {
-      const triggers = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-builder-row')).map(row => ({
-        trigger_type: row.querySelector('.rule-trig-type')?.value || 'description_contains',
-        invert: row.querySelector('.rule-trig-invert')?.checked ? 1 : 0,
-        trigger_value: (row.querySelector('.rule-trig-val')?.value || '').trim()
-      })).filter(t => t.trigger_value !== '');
+      const triggers = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-builder-row')).map(row => {
+        const trigType = row.querySelector('.rule-trig-type')?.value || 'description_contains';
+        let trigVal = (row.querySelector('.rule-trig-val')?.value || '').trim();
+        const draftInp = row.querySelector('.rule-trig-chip-input');
+        if (draftInp && draftInp.value.trim()) {
+          const tokens = _splitRulePipeValues(trigVal);
+          _splitRulePipeValues(draftInp.value).forEach(part => {
+            if (!tokens.some(t => t.toLowerCase() === part.toLowerCase())) tokens.push(part);
+          });
+          trigVal = tokens.join(' | ');
+        }
+        return {
+          trigger_type: trigType,
+          invert: row.querySelector('.rule-trig-invert')?.checked ? 1 : 0,
+          trigger_value: trigVal
+        };
+      }).filter(t => t.trigger_value !== '');
 
       const actions = Array.from(document.querySelectorAll('#rule-editor-actions .rule-builder-row')).map(row => {
         const at = row.querySelector('.rule-act-type')?.value || 'add_tag';
@@ -10264,13 +10553,13 @@ function _hasRuleForLog(log) {
       openRuleEditorModal(ruleName);
       if (mergeField && suggestedValue) {
         setTimeout(() => {
-          const rows = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-editor-row'));
+          const rows = Array.from(document.querySelectorAll('#rule-editor-triggers .rule-builder-row'));
           for (const row of rows) {
-            const sel = row.querySelector('.re-trig-type');
-            const val = row.querySelector('.re-trig-val');
-            if (sel && sel.value === mergeField && val) {
-              val.value = suggestedValue;
-              val.focus();
+            const sel = row.querySelector('.rule-trig-type');
+            if (sel && sel.value === mergeField) {
+              _renderRuleTriggerValEditor(row, mergeField, suggestedValue);
+              const focusEl = row.querySelector('.rule-trig-chip-input') || row.querySelector('.rule-trig-val');
+              if (focusEl) focusEl.focus();
               showToast('Pre-filled merged value — review and click Save Rule.', 'info');
               break;
             }
