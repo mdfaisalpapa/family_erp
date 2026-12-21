@@ -15,7 +15,7 @@ _DISCOUNT_RE = re.compile(r"(?:Discount|Instant\s*Discount|Cashback|Savings?)\s*
 _PAID_RE = re.compile(r"(?:Amount\s*Paid|Total\s*Paid|Net\s*Payable|Total\s*Amount|Paid)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _MULTI_VOUCHER_RE = re.compile(
 	r"([A-Za-z0-9 &.+/\-'()]+?)\s+Code\s+\S+\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
-	r"(?:\s+(?:PIN|Reference\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
+	r"(?:\s+(?:PIN|Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
 	re.I,
 )
 
@@ -34,7 +34,7 @@ def _strip_html(text):
 def _clean_brand(raw_brand):
 	b = re.sub(r"^.*?(?:details below:|voucher details\.|Instant Voucher details)\s*", "", (raw_brand or "").strip(), flags=re.I)
 	b = re.sub(r"^.*?Click Here\s*", "", b, flags=re.I)
-	b = re.sub(r"^.*?(?:Reference\s*ID|GCID)\s+\S+\s+Valid\s*Till\s+\d+\s+\w+\s+\d{4}\s*", "", b, flags=re.I)
+	b = re.sub(r"^.*?(?:Reference\s*ID|Voucher\s*ID|GCID)\s+\S+\s+Valid\s*Till\s+\d+\s+\w+\s+\d{4}\s*", "", b, flags=re.I)
 	b = re.sub(r"^.*?Valid\s*Till\s+\d+\s+\w+\s+\d{4}\s*", "", b, flags=re.I)
 	return b.strip(" ,.-:")[:60] or "GyFTR Voucher"
 
@@ -44,7 +44,7 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 
 	Supports both real multi-voucher SmartBuy/PayZapp templates (`<Brand> Code ... Value 2000 PIN 6014...`)
 	and single-voucher order confirmation summaries (`Order ID`, `Denomination`, `Discount`, `Amount Paid`).
-	Always prefers the voucher PIN / Reference ID / GCID as `reference_no` when available.
+	Always prefers the voucher PIN / Reference ID / Voucher ID / GCID as `reference_no` when available.
 	"""
 	plain_body = _strip_html(body or "")
 	text = f"{subject or ''}\n{plain_body}"
