@@ -2288,6 +2288,12 @@
             <span>Re-run rules on all Pending inbox rows after saving</span>
           </label>
         </div>
+        <div style="margin-top:0.35rem;">
+          <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.8rem;color:var(--text-muted);cursor:pointer;">
+            <input type="checkbox" id="rule-editor-apply-existing">
+            <span>Apply this rule to matching existing transactions after saving</span>
+          </label>
+        </div>
         <div id="rule-editor-preview-panel" style="display:none;margin-top:0.75rem;padding:0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);font-size:0.77rem;"></div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-top:0.85rem;padding-top:0.65rem;border-top:1px solid var(--border-color);flex-wrap:wrap;">
           <button type="button" id="rule-editor-test-btn" class="btn btn-outline" onclick="previewRuleEditorMatches()">Test Rule</button>
@@ -9406,6 +9412,8 @@ function _hasRuleForLog(log) {
       if (banner) { banner.style.display = 'none'; banner.innerHTML = ''; }
       const reparseWrap = document.getElementById('rule-editor-reparse-wrap');
       const reparseChk = document.getElementById('rule-editor-reparse');
+      const applyExistingChk = document.getElementById('rule-editor-apply-existing');
+      if (applyExistingChk) applyExistingChk.checked = Boolean(prefill && prefill.applyExistingChecked);
 
       const found = ruleName ? _findRuleInCache(ruleName) : null;
       if (found) {
@@ -9528,9 +9536,80 @@ function _hasRuleForLog(log) {
       return at === 'remove_all_tags' || at === 'skip_transaction';
     }
 
+    function _actionIsTagPicker(at) {
+      return at === 'add_tag' || at === 'remove_tag';
+    }
+
     function _actionValueListAttr(at) {
       if (at === 'set_destination_account' || at === 'set_source_account' || at === 'convert_transfer') return 'rule-accounts-datalist';
       return '';
+    }
+
+    function _renderRuleActionTagPicker(row) {
+      const picker = row && row.querySelector('.rule-act-tag-picker');
+      const valInput = row && row.querySelector('.rule-act-val');
+      if (!picker || !valInput) return;
+      const cur = (valInput.value || '').trim();
+      const selHtml = cur
+        ? '<span class="selected-tag-pill">' + escHtml(cur) + ' <button type="button" class="selected-tag-remove" title="Remove tag" onclick="setRuleActionTag(this, \'\')">&times;</button></span>'
+        : '<span style="color:var(--text-muted);font-size:0.74rem;">No tag selected</span>';
+      const chipsHtml = (tagsCache || []).map(t => {
+        const name = t.tag_name || '';
+        const isActive = cur && cur.toLowerCase() === name.toLowerCase();
+        return '<button type="button" class="chip-btn" style="' + (isActive ? 'background:#1d4ed8;color:#fff;border-color:#1d4ed8;' : '') + '" data-tag="' + escHtml(name) + '" onclick="setRuleActionTag(this, this.dataset.tag)">' + (isActive ? '' : '+ ') + escHtml(name) + '</button>';
+      }).join('');
+      const newBtnHtml = CAN_WRITE
+        ? '<button type="button" class="chip-btn" onclick="createRuleActionInlineTag(this)">+ New Tag</button>'
+        : '';
+      picker.innerHTML =
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:0.35rem;margin-bottom:0.3rem;">' + selHtml + '</div>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:0.3rem;">' + chipsHtml + newBtnHtml + '</div>';
+    }
+
+    function setRuleActionTag(el, tagName) {
+      const row = el && el.closest ? el.closest('.rule-builder-row') : null;
+      const valInput = row ? row.querySelector('.rule-act-val') : null;
+      if (!valInput) return;
+      valInput.value = (tagName || '').trim();
+      _renderRuleActionTagPicker(row);
+      scheduleRuleConflictCheck();
+    }
+
+    async function createRuleActionInlineTag(btn) {
+      if (!CAN_WRITE) {
+        showToast('Read-only access: cannot create tags', 'error');
+        return;
+      }
+      const raw = prompt('New tag name (e.g. JK Ladakh):');
+      if (raw === null) return;
+      const tagName = raw.trim();
+      if (!tagName || tagName.includes(',')) {
+        showToast('Enter a valid tag name without commas', 'error');
+        return;
+      }
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.save_tag', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            tag_name: tagName,
+            color: '#2563eb',
+            is_todo: 0,
+            company: PORTAL_COMPANY
+          })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc) {
+          showToast('Failed to create tag', 'error');
+          return;
+        }
+        if (typeof loadTags === 'function') await loadTags();
+        setRuleActionTag(btn, tagName);
+        document.querySelectorAll('#rule-editor-actions .rule-builder-row').forEach(r => _renderRuleActionTagPicker(r));
+      } catch (e) {
+        showToast('Failed to create tag', 'error');
+      }
     }
 
     function addRuleActionRow(a) {
@@ -9539,25 +9618,35 @@ function _hasRuleForLog(log) {
       const item = a || { action_type: 'add_tag', action_value: '' };
       const row = document.createElement('div');
       row.className = 'rule-builder-row';
+      row.style.flexWrap = 'wrap';
+      row.style.alignItems = 'flex-start';
       const opts = RULE_ACTION_TYPES.map(o =>
         '<option value="' + o.value + '"' + (o.value === item.action_type ? ' selected' : '') + '>' + escHtml(o.label) + '</option>'
       ).join('');
       const noVal = _actionNeedsNoValue(item.action_type);
+      const isTag = _actionIsTagPicker(item.action_type);
       const listId = _actionValueListAttr(item.action_type);
       row.innerHTML =
         '<select class="date-input rule-act-type" style="flex:1 1 180px;" onchange="onRuleActionTypeChange(this)">' + opts + '</select>' +
-        '<input type="text" class="date-input rule-act-val" style="flex:2 1 180px;' + (noVal ? 'display:none;' : '') + '" value="' + escHtml(noVal ? '' : (item.action_value || '')) + '"' +
+        '<input type="text" class="date-input rule-act-val" style="flex:2 1 180px;' + ((noVal || isTag) ? 'display:none;' : '') + '" value="' + escHtml(noVal ? '' : (item.action_value || '')) + '"' +
           (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">' +
-        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>';
+        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>' +
+        '<div class="rule-act-tag-picker" style="flex:1 1 100%;margin-top:0.25rem;' + (isTag ? '' : 'display:none;') + '"></div>';
       box.appendChild(row);
+      if (isTag) _renderRuleActionTagPicker(row);
     }
 
     function onRuleActionTypeChange(sel) {
       const row = sel.closest('.rule-builder-row');
       const valInput = row ? row.querySelector('.rule-act-val') : null;
+      const picker = row ? row.querySelector('.rule-act-tag-picker') : null;
+      const noVal = _actionNeedsNoValue(sel.value);
+      const isTag = _actionIsTagPicker(sel.value);
       if (valInput) {
-        if (_actionNeedsNoValue(sel.value)) {
+        if (noVal) {
           valInput.value = '';
+          valInput.style.display = 'none';
+        } else if (isTag) {
           valInput.style.display = 'none';
         } else {
           valInput.style.display = '';
@@ -9565,6 +9654,10 @@ function _hasRuleForLog(log) {
           if (listId) valInput.setAttribute('list', listId);
           else valInput.removeAttribute('list');
         }
+      }
+      if (picker) {
+        picker.style.display = isTag ? '' : 'none';
+        if (isTag) _renderRuleActionTagPicker(row);
       }
       scheduleRuleConflictCheck();
     }
@@ -9675,7 +9768,7 @@ function _hasRuleForLog(log) {
       panel.style.display = 'block';
       panel.innerHTML = '<span style="color:var(--text-muted);">Scanning recent pending rows and journal entries...</span>';
       try {
-        const data = await _stmtPost('preview_automation_rule', { rule_data: JSON.stringify(payload), limit: 150 });
+        const data = await _stmtPost('preview_automation_rule', { rule_data: JSON.stringify(payload), limit: 5000 });
         const total = (data.matched_staged || 0) + (data.matched_jes || 0);
         const hdr = `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.4rem;flex-wrap:wrap;"><strong>${total} match${total === 1 ? '' : 'es'}</strong><span style="color:var(--text-muted);font-size:0.72rem;">Staged: ${data.matched_staged}/${data.scanned_staged} · JEs: ${data.matched_jes}/${data.scanned_jes}</span></div>`;
         if (!data.matches || !data.matches.length) {
@@ -9744,8 +9837,29 @@ function _hasRuleForLog(log) {
           throw new Error(errMsg);
         }
         closeRuleEditorModal();
+        const savedRuleName = msg.rule_name || msg.name || ruleEditorState.name || '';
+        const shouldApplyExisting = Boolean(document.getElementById('rule-editor-apply-existing')?.checked);
         showToast(ruleEditorState.mode === 'edit' ? 'Automation rule updated' : 'Automation rule created', 'success');
         await loadAutomationRules();
+        if (shouldApplyExisting && savedRuleName) {
+          try {
+            const appRes = await _stmtPost('apply_rule_to_existing_transactions', { rule_name: savedRuleName, limit: 5000 });
+            const parts = [];
+            if (appRes.amended) parts.push(`${appRes.amended} amended`);
+            if (appRes.tags_only) parts.push(`${appRes.tags_only} tagged`);
+            if (appRes.skipped_multi_leg) parts.push(`${appRes.skipped_multi_leg} split skipped`);
+            showToast(
+              appRes.updated
+                ? `Applied rule to ${appRes.updated} existing tx (${parts.join(', ')})`
+                : `No existing transactions needed changes (${appRes.matched || 0} matched)`,
+              appRes.updated ? 'success' : 'info'
+            );
+            if (typeof loadTransactions === 'function') await loadTransactions(false);
+            if (typeof loadAccountsOverview === 'function') loadAccountsOverview();
+          } catch (appErr) {
+            showToast('Rule saved, but failed to apply to existing transactions: ' + (appErr?.message || appErr), 'error');
+          }
+        }
         if (ruleEditorState.reparseLogName && document.getElementById('rule-editor-reparse')?.checked) {
           await _stmtPost('parse_statement_log_portal', { log_name: ruleEditorState.reparseLogName });
           await loadStatementData();
@@ -9761,16 +9875,22 @@ function _hasRuleForLog(log) {
 
     function openCreateRuleFromTx(voucherNo) {
       const tx = txCacheByVoucher[voucherNo] || {};
-      const desc = (tx.description || '').trim();
-      const snippet = desc ? desc.split(/[|\/]/)[0].trim().slice(0, 40) : voucherNo;
+      const rawDesc = (tx.description || '').trim();
+      // Remove [Firefly #1234] prefix and trailing | Cat: ... | Tags: ... metadata, keeping the full narration intact
+      const fullNarr = rawDesc
+        .replace(/^\[Firefly\s+#\d+\]\s*/i, '')
+        .split(/\s*\|\s*(?:Cat|Tags)\s*:/i)[0]
+        .trim();
+      const triggerVal = fullNarr || voucherNo;
+      const titleSnippet = fullNarr ? fullNarr.replace(/\s+/g, ' ').slice(0, 48) : voucherNo;
       const triggers = [];
-      if (snippet) triggers.push({ trigger_type: 'description_contains', trigger_value: snippet, invert: 0 });
+      if (triggerVal) triggers.push({ trigger_type: 'description_contains', trigger_value: triggerVal, invert: 0 });
       if (tx.from_account) triggers.push({ trigger_type: 'source_account_is', trigger_value: tx.from_account, invert: 0 });
       const rawTags = Array.isArray(tx.tags) ? tx.tags : String(tx.tags || '').split(',');
       const actions = rawTags.map(t => String(t || '').trim()).filter(Boolean).map(tag => ({ action_type: 'add_tag', action_value: tag }));
       openRuleEditorModal(null, {
         modalTitle: 'New Automation Rule',
-        title: 'Auto Rule: ' + snippet,
+        title: 'Auto Rule: ' + titleSnippet,
         match_all: triggers.length > 1 ? 1 : 0,
         is_active: 1,
         triggers,

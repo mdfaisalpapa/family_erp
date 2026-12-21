@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import copy
+import re
 import frappe
 from frappe.utils import cint, flt
 
@@ -166,8 +167,9 @@ def _match_trigger(trigger, payload):
 	if t_type == "transaction_type":
 		matched = tx_type == val_l
 	elif t_type == "description_contains":
-		tokens = _pipe_tokens(raw_val)
-		matched = any(tok in desc_l for tok in tokens)
+		desc_norm = re.sub(r"\s+", " ", desc_l).strip()
+		tokens = [re.sub(r"\s+", " ", tok).strip() for tok in _pipe_tokens(raw_val)]
+		matched = any(tok and tok in desc_norm for tok in tokens)
 	elif t_type == "description_is":
 		matched = desc_l == val_l
 	elif t_type == "description_starts":

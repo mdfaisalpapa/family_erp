@@ -3424,7 +3424,7 @@ def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 
 
 @frappe.whitelist(methods=["POST"])
-def preview_automation_rule(rule_data, limit=150):
+def preview_automation_rule(rule_data, limit=5000):
 	"""Dry-run an unsaved or edited automation rule against recent pending staged rows and Journal Entries."""
 	from family_erp.utils.rules_engine import evaluate_rules
 
@@ -3458,7 +3458,7 @@ def preview_automation_rule(rule_data, limit=150):
 		],
 	}
 
-	lim = max(10, min(cint(limit or 150), 300))
+	lim = max(10, min(cint(limit or 5000), 10000))
 	matches = []
 	matched_staged = 0
 	matched_jes = 0
@@ -3523,6 +3523,10 @@ def preview_automation_rule(rule_data, limit=150):
 	)
 	if je_rows:
 		je_names = [j.name for j in je_rows]
+		acct_roots = {
+			a.name: a.root_type
+			for a in frappe.get_all("Account", filters={"company": company}, fields=["name", "root_type"], limit_page_length=0)
+		}
 		je_accts_map = {}
 		for row in frappe.get_all(
 			"Journal Entry Account",
@@ -3541,9 +3545,19 @@ def preview_automation_rule(rule_data, limit=150):
 					src_acc = ln.account
 				if flt(ln.debit_in_account_currency) > 0 and not dst_acc:
 					dst_acc = ln.account
+			src_root = acct_roots.get(src_acc, "")
+			dst_root = acct_roots.get(dst_acc, "")
+			if dst_root == "Expense":
+				inferred_tx_type = "Expense"
+			elif src_root == "Income":
+				inferred_tx_type = "Income"
+			elif src_root in ("Asset", "Liability") and dst_root in ("Asset", "Liability"):
+				inferred_tx_type = "Transfer"
+			else:
+				inferred_tx_type = ""
 			payload = {
 				"company": company,
-				"transaction_type": "",
+				"transaction_type": inferred_tx_type,
 				"description": (j.user_remark or j.name).strip(),
 				"amount": flt(j.total_debit or 0),
 				"source_account": src_acc,
@@ -3561,7 +3575,7 @@ def preview_automation_rule(rule_data, limit=150):
 							"source": j.name,
 							"date": str(j.posting_date or ""),
 							"amount": flt(j.total_debit or 0),
-							"tx_type": "",
+							"tx_type": inferred_tx_type,
 							"after_type": after.get("transaction_type") or "",
 							"description": (j.user_remark or j.name)[:90],
 							"after_account": after.get("destination_account") or "",
@@ -3577,6 +3591,176 @@ def preview_automation_rule(rule_data, limit=150):
 		"matched_staged": matched_staged,
 		"matched_jes": matched_jes,
 		"matches": matches,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_rule_to_existing_transactions(rule_name, limit=5000):
+	"""Apply a saved Family Automation Rule to matching submitted Journal Entries.
+
+	- Tag-only changes update DocTags in place without cancelling the JE.
+	- Account changes on 2-leg JEs use update_transaction() (cancel + amend + re-submit).
+	- Multi-leg split JEs are skipped for account changes to preserve splits.
+	"""
+	from family_erp.utils.rules_engine import evaluate_rules
+
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	rule_name = (rule_name or "").strip()
+	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
+		frappe.throw(_("Automation Rule not found."), frappe.DoesNotExistError)
+
+	rule_doc = frappe.get_doc("Family Automation Rule", rule_name)
+	rule_company = getattr(rule_doc, "company", None)
+	if rule_company and rule_company != company:
+		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+
+	lim = max(1, min(int(limit or 5000), 10000))
+	synthetic_rule = {
+		"name": rule_doc.name,
+		"title": rule_doc.title or rule_doc.name,
+		"rule_group": rule_doc.rule_group or "",
+		"match_all": 1 if cint(rule_doc.match_all) else 0,
+		"stop_processing": 0,
+		"triggers": [
+			{
+				"trigger_type": t.trigger_type,
+				"trigger_value": t.trigger_value,
+				"invert": 1 if cint(getattr(t, "negated", 0)) else 0,
+			}
+			for t in (rule_doc.triggers or [])
+		],
+		"actions": [
+			{
+				"action_type": a.action_type,
+				"action_value": a.action_value or "",
+			}
+			for a in (rule_doc.actions or [])
+		],
+	}
+
+	je_rows = frappe.get_all(
+		"Journal Entry",
+		filters={"company": company, "docstatus": 1},
+		fields=["name", "posting_date", "user_remark", "total_debit"],
+		order_by="posting_date desc, creation desc",
+		limit_page_length=lim,
+	)
+	if not je_rows:
+		return {"ok": True, "scanned": 0, "matched": 0, "updated": 0, "amended": 0, "tags_only": 0, "skipped_multi_leg": 0, "errors": []}
+
+	je_names = [j.name for j in je_rows]
+	acct_roots = {
+		a.name: a.root_type
+		for a in frappe.get_all("Account", filters={"company": company}, fields=["name", "root_type"], limit_page_length=0)
+	}
+	je_accts_map = {}
+	for row in frappe.get_all(
+		"Journal Entry Account",
+		filters={"parent": ["in", je_names]},
+		fields=["parent", "account", "debit_in_account_currency", "credit_in_account_currency"],
+		limit_page_length=0,
+	):
+		je_accts_map.setdefault(row.parent, []).append(row)
+
+	dt_tags = DocTags("Journal Entry")
+	tags_by_je = {}
+	for t_row in frappe.get_all(
+		"Tag Link",
+		filters={"document_type": "Journal Entry", "document_name": ["in", je_names]},
+		fields=["document_name", "tag"],
+		limit_page_length=0,
+	):
+		tags_by_je.setdefault(t_row.document_name, []).append(t_row.tag)
+
+	matched = 0
+	updated = 0
+	amended = 0
+	tags_only = 0
+	skipped_multi_leg = 0
+	errors = []
+
+	for j in je_rows:
+		lines = je_accts_map.get(j.name) or []
+		src_acc = ""
+		dst_acc = ""
+		for ln in lines:
+			if flt(ln.credit_in_account_currency) > 0 and not src_acc:
+				src_acc = ln.account
+			if flt(ln.debit_in_account_currency) > 0 and not dst_acc:
+				dst_acc = ln.account
+		src_root = acct_roots.get(src_acc, "")
+		dst_root = acct_roots.get(dst_acc, "")
+		if dst_root == "Expense":
+			inferred_tx_type = "Expense"
+		elif src_root == "Income":
+			inferred_tx_type = "Income"
+		elif src_root in ("Asset", "Liability") and dst_root in ("Asset", "Liability"):
+			inferred_tx_type = "Transfer"
+		else:
+			inferred_tx_type = ""
+
+		cur_tags = list(tags_by_je.get(j.name) or [])
+		payload = {
+			"company": company,
+			"transaction_type": inferred_tx_type,
+			"description": (j.user_remark or j.name).strip(),
+			"amount": flt(j.total_debit or 0),
+			"source_account": src_acc,
+			"destination_account": dst_acc,
+			"notes": (j.user_remark or "").strip(),
+			"tags": list(cur_tags),
+		}
+		res = evaluate_rules(payload, company=company, rules=[synthetic_rule])
+		if not res.get("matched_rules"):
+			continue
+		matched += 1
+		after = res.get("payload") or {}
+		new_src = (after.get("source_account") or src_acc).strip()
+		new_dst = (after.get("destination_account") or dst_acc).strip()
+		new_tags = [t.strip() for t in (after.get("tags") or []) if t and t.strip()]
+		acct_changed = (new_src != src_acc) or (new_dst != dst_acc)
+		tags_changed = set(cur_tags) != set(new_tags)
+		if not acct_changed and not tags_changed:
+			continue
+		try:
+			if acct_changed:
+				if len(lines) != 2:
+					skipped_multi_leg += 1
+					continue
+				update_transaction(
+					voucher=j.name,
+					posting_date=str(j.posting_date),
+					amount=flt(j.total_debit or 0),
+					source_account=new_src,
+					destination_account=new_dst,
+					description=j.user_remark or "",
+					tags=",".join(new_tags) if new_tags else "",
+					tx_type=after.get("transaction_type") or inferred_tx_type or "Expense",
+				)
+				amended += 1
+				updated += 1
+			elif tags_changed:
+				for t in set(cur_tags) - set(new_tags):
+					dt_tags.remove(j.name, t)
+				for t in set(new_tags) - set(cur_tags):
+					dt_tags.add(j.name, t)
+				tags_only += 1
+				updated += 1
+		except Exception as exc:
+			errors.append(f"{j.name}: {exc}")
+
+	frappe.db.commit()
+	return {
+		"ok": True,
+		"scanned": len(je_rows),
+		"matched": matched,
+		"updated": updated,
+		"amended": amended,
+		"tags_only": tags_only,
+		"skipped_multi_leg": skipped_multi_leg,
+		"errors": errors[:10],
 	}
 
 
