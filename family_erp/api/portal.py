@@ -513,8 +513,35 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 	}
 
 
+def _parse_multi_param(raw_value, fallback=""):
+	"""Parse a list/tuple, JSON array string, or comma-separated string into unique stripped items."""
+	selected = []
+	if raw_value:
+		if isinstance(raw_value, (list, tuple)):
+			raw_items = list(raw_value)
+		else:
+			raw_str = str(raw_value).strip()
+			if raw_str.startswith("["):
+				try:
+					parsed = frappe.parse_json(raw_str)
+					raw_items = parsed if isinstance(parsed, list) else [raw_str]
+				except Exception:
+					raw_items = raw_str.split(",")
+			else:
+				raw_items = raw_str.split(",")
+		for item in raw_items:
+			cleaned = str(item or "").strip()
+			if cleaned and cleaned not in selected:
+				selected.append(cleaned)
+	elif fallback:
+		cleaned = str(fallback or "").strip()
+		if cleaned and cleaned not in selected:
+			selected.append(cleaned)
+	return selected
+
+
 @frappe.whitelist()
-def get_transactions(search="", account="", tx_type="", tag="", tags="", from_date=None, to_date=None, limit=50, offset=0):
+def get_transactions(search="", search_mode="or", account="", accounts="", tx_type="", tx_types="", tag="", tags="", from_date=None, to_date=None, limit=50, offset=0):
 	"""
 	Queries non-cancelled Journal Entries for the locked company and returns structured transactions with tags.
 	"""
@@ -524,28 +551,20 @@ def get_transactions(search="", account="", tx_type="", tag="", tags="", from_da
 	offset = max(cint(offset) or 0, 0)
 	search = (search or "").strip()
 	account = (account or "").strip()
+	selected_accounts = _parse_multi_param(accounts, account)
+	if account and account not in selected_accounts:
+		selected_accounts.insert(0, account)
+
 	tx_type = _normalize_tx_type(tx_type)
+	raw_tx_types = _parse_multi_param(tx_types, tx_type)
+	selected_tx_types = []
+	for t_val in raw_tx_types:
+		norm_t = _normalize_tx_type(t_val)
+		if norm_t and norm_t not in selected_tx_types:
+			selected_tx_types.append(norm_t)
+
 	tag = (tag or "").strip()
-	selected_tags = []
-	if tags:
-		if isinstance(tags, (list, tuple)):
-			raw_tags = list(tags)
-		else:
-			raw_str = str(tags).strip()
-			if raw_str.startswith("["):
-				try:
-					parsed = frappe.parse_json(raw_str)
-					raw_tags = parsed if isinstance(parsed, list) else [raw_str]
-				except Exception:
-					raw_tags = raw_str.split(",")
-			else:
-				raw_tags = raw_str.split(",")
-		for item in raw_tags:
-			cleaned = str(item or "").strip()
-			if cleaned and cleaned not in selected_tags:
-				selected_tags.append(cleaned)
-	elif tag and tag not in selected_tags:
-		selected_tags.append(tag)
+	selected_tags = _parse_multi_param(tags, tag)
 
 	conds = ["je.company = %(company)s", "je.docstatus = 1"]
 	params = {"company": company}
@@ -555,11 +574,17 @@ def get_transactions(search="", account="", tx_type="", tag="", tags="", from_da
 		params["from_date"] = str(getdate(from_date))
 	conds.append("je.posting_date <= %(to_date)s")
 	params["to_date"] = str(getdate(to_date)) if to_date else today()
-	if account:
+	if selected_accounts:
+		acct_placeholders = []
+		for idx, acct_name in enumerate(selected_accounts):
+			a_key = f"filter_acct_{idx}"
+			acct_placeholders.append(f"%({a_key})s")
+			params[a_key] = acct_name
 		conds.append(
-			"EXISTS (SELECT 1 FROM `tabJournal Entry Account` j WHERE j.parent = je.name AND j.account = %(account)s)"
+			"EXISTS (SELECT 1 FROM `tabJournal Entry Account` j WHERE j.parent = je.name AND j.account IN ("
+			+ ", ".join(acct_placeholders)
+			+ "))"
 		)
-		params["account"] = account
 	if selected_tags:
 		tag_clauses = []
 		for idx, t_name in enumerate(selected_tags):
@@ -567,24 +592,31 @@ def get_transactions(search="", account="", tx_type="", tag="", tags="", from_da
 			tag_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({t_key})s, ',%%')")
 			params[t_key] = t_name
 		conds.append("(" + " OR ".join(tag_clauses) + ")")
-	if search:
-		conds.append(
-			"""(
-				je.name LIKE %(search)s
-				OR COALESCE(je.user_remark, '') LIKE %(search)s
-				OR COALESCE(je.remark, '') LIKE %(search)s
-				OR COALESCE(je._user_tags, '') LIKE %(search)s
-				OR EXISTS (
-					SELECT 1 FROM `tabJournal Entry Account` j
-					WHERE j.parent = je.name AND j.account LIKE %(search)s
-				)
-			)"""
-		)
-		params["search"] = f"%{search}%"
+	search_terms = [t.strip() for t in search.split(",") if t.strip()]
+	if search_terms:
+		joiner = " AND " if str(search_mode or "or").strip().lower() == "and" else " OR "
+		term_clauses = []
+		for idx, term in enumerate(search_terms):
+			s_key = f"search_{idx}"
+			term_clauses.append(
+				f"""(
+					je.name LIKE %({s_key})s
+					OR COALESCE(je.user_remark, '') LIKE %({s_key})s
+					OR COALESCE(je.remark, '') LIKE %({s_key})s
+					OR COALESCE(je._user_tags, '') LIKE %({s_key})s
+					OR EXISTS (
+						SELECT 1 FROM `tabJournal Entry Account` j
+						WHERE j.parent = je.name AND j.account LIKE %({s_key})s
+					)
+				)"""
+			)
+			params[s_key] = f"%{term}%"
+		conds.append("(" + joiner.join(term_clauses) + ")")
 
 	where_sql = " AND ".join(conds)
 
-	if tx_type:
+	if selected_tx_types:
+		tx_type_set = set(selected_tx_types)
 		je_rows = frappe.db.sql(
 			f"""
 			SELECT je.name, je.posting_date, je.user_remark, je.remark, je._user_tags
@@ -596,7 +628,7 @@ def get_transactions(search="", account="", tx_type="", tag="", tags="", from_da
 			as_dict=True,
 		)
 		hydrated = _hydrate_je_list(je_rows)
-		filtered = [item for item in hydrated if item["tx_type"] == tx_type]
+		filtered = [item for item in hydrated if item["tx_type"] in tx_type_set]
 		total_count = len(filtered)
 		items = filtered[offset : offset + limit]
 	else:

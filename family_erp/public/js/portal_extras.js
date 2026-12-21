@@ -853,6 +853,11 @@
     if (f) f.value = '';
     if (t) t.value = '';
     if (s) s.value = '';
+    if (typeof txAccountFilter !== 'undefined') txAccountFilter = '';
+    if (typeof txAccountsFilter !== 'undefined') txAccountsFilter = [];
+    if (typeof txAccountLabel !== 'undefined') txAccountLabel = '';
+    if (typeof txTypeFilters !== 'undefined') txTypeFilters = [];
+    if (typeof _syncTxAcctFilterUI === 'function') _syncTxAcctFilterUI();
     if (typeof clearTxTagsFilter === 'function') clearTxTagsFilter();
     const allPill = document.querySelector('#tx-type-pills .pill-btn[data-type=""]');
     if (typeof setTxTypeFilter === 'function') setTxTypeFilter('', allPill);
@@ -1005,6 +1010,7 @@
       from_date: document.getElementById('tx-from-date')?.value || '',
       to_date: document.getElementById('tx-to-date')?.value || '',
       search: document.getElementById('tx-search')?.value || '',
+      search_mode: typeof txSearchMode !== 'undefined' ? txSearchMode : 'or',
     });
   };
 
@@ -1382,12 +1388,21 @@
     const name = (prompt('Name for this saved filter view:', '') || '').trim();
     if (!name) return;
     const views = _getSavedTxViews();
+    const activeTypes = (typeof txTypeFilters !== 'undefined' && Array.isArray(txTypeFilters)) ? txTypeFilters.slice() : [];
+    const activeAccounts = [];
+    if (typeof txAccountFilter !== 'undefined' && txAccountFilter) activeAccounts.push(txAccountFilter);
+    if (typeof txAccountsFilter !== 'undefined' && Array.isArray(txAccountsFilter)) {
+      txAccountsFilter.forEach((a) => { if (a && !activeAccounts.includes(a)) activeAccounts.push(a); });
+    }
     views.push({
       name,
       tx_type: typeof txTypeFilter !== 'undefined' ? txTypeFilter : '',
+      tx_types: activeTypes,
+      accounts: activeAccounts,
       from_date: document.getElementById('tx-from-date')?.value || '',
       to_date: document.getElementById('tx-to-date')?.value || '',
       search: document.getElementById('tx-search')?.value || '',
+      search_mode: typeof txSearchMode !== 'undefined' ? txSearchMode : 'or',
       tags: Array.isArray(typeof txSelectedTags !== 'undefined' ? txSelectedTags : null) ? txSelectedTags.slice() : [],
     });
     _setSavedTxViews(views);
@@ -1401,12 +1416,30 @@
     if (document.getElementById('tx-from-date')) document.getElementById('tx-from-date').value = v.from_date || '';
     if (document.getElementById('tx-to-date')) document.getElementById('tx-to-date').value = v.to_date || '';
     if (document.getElementById('tx-search')) document.getElementById('tx-search').value = v.search || '';
+    if (typeof txSearchMode !== 'undefined') {
+      txSearchMode = (v.search_mode === 'and') ? 'and' : 'or';
+      if (typeof _syncTxSearchModeBtn === 'function') _syncTxSearchModeBtn();
+    }
     if (Array.isArray(v.tags) && typeof txSelectedTags !== 'undefined') {
       txSelectedTags = v.tags.slice();
+      if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
     }
-    const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${v.tx_type || ''}"]`);
-    if (typeof setTxTypeFilter === 'function') setTxTypeFilter(v.tx_type || '', pill);
-    else if (typeof loadTransactions === 'function') loadTransactions(false);
+    if (typeof txAccountsFilter !== 'undefined') {
+      txAccountFilter = '';
+      txAccountLabel = '';
+      txAccountsFilter = Array.isArray(v.accounts) ? v.accounts.slice() : [];
+      if (typeof _syncTxAcctFilterUI === 'function') _syncTxAcctFilterUI();
+    }
+    if (Array.isArray(v.tx_types) && typeof txTypeFilters !== 'undefined') {
+      txTypeFilters = v.tx_types.slice();
+      txTypeFilter = txTypeFilters.length === 1 ? txTypeFilters[0] : '';
+      if (typeof _syncTxTypePillsUI === 'function') _syncTxTypePillsUI();
+      if (typeof loadTransactions === 'function') loadTransactions(false);
+    } else {
+      const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${v.tx_type || ''}"]`);
+      if (typeof setTxTypeFilter === 'function') setTxTypeFilter(v.tx_type || '', pill);
+      else if (typeof loadTransactions === 'function') loadTransactions(false);
+    }
   };
 
   window.deleteCustomTxView = function (idx) {

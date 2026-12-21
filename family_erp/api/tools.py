@@ -28,7 +28,7 @@ def _csv_response(filename, headers, rows):
 
 
 @frappe.whitelist()
-def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=None):
+def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=None, search_mode="or"):
 	"""Download filtered Journal Entry lines for the user's locked company as CSV."""
 	company, _can_write = _resolve_portal_company()
 	where = ["je.company = %s", "je.docstatus = 1"]
@@ -39,10 +39,17 @@ def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=N
 	if to_date:
 		where.append("je.posting_date <= %s")
 		params.append(str(to_date))
-	if search and str(search).strip():
-		like = f"%{str(search).strip()}%"
-		where.append("(COALESCE(je.user_remark, '') LIKE %s OR je.name LIKE %s)")
-		params.extend([like, like])
+	search_terms = [t.strip() for t in str(search or "").split(",") if t.strip()]
+	if search_terms:
+		joiner = " AND " if str(search_mode or "or").strip().lower() == "and" else " OR "
+		term_clauses = []
+		for term in search_terms:
+			like = f"%{term}%"
+			term_clauses.append(
+				"(COALESCE(je.user_remark, '') LIKE %s OR COALESCE(je.remark, '') LIKE %s OR je.name LIKE %s OR COALESCE(je._user_tags, '') LIKE %s OR jea.account LIKE %s)"
+			)
+			params.extend([like, like, like, like, like])
+		where.append("(" + joiner.join(term_clauses) + ")")
 
 	rows = frappe.db.sql(
 		f"""SELECT je.posting_date, je.name, je.voucher_type, je.cheque_no,
