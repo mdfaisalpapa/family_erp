@@ -131,7 +131,6 @@ def set_je_clearance_date(voucher_no, clearance_date=None):
 		getdate(clr_val)  # validate format
 
 	frappe.db.set_value("Journal Entry", voucher_no, "clearance_date", clr_val, update_modified=True)
-	frappe.db.commit()
 	return {"ok": True, "voucher_no": voucher_no, "clearance_date": clr_val or ""}
 
 
@@ -495,7 +494,6 @@ def toggle_forecast_only_rule(rule_name, forecast_only=1):
 	else:
 		s.discard(str(rule_name))
 	frappe.db.set_default(_forecast_only_key(company), json.dumps(sorted(s)))
-	frappe.db.commit()
 	return {"ok": True, "rule_name": rule_name, "forecast_only": bool(cint(forecast_only)), "rules": sorted(s)}
 
 
@@ -525,7 +523,6 @@ def _write_predict_exclusions(company, excl):
 		"rules": sorted(excl.get("rules") or set())[:200],
 	}
 	frappe.db.set_default(_predict_excl_key(company), json.dumps(payload))
-	frappe.db.commit()
 
 
 @frappe.whitelist(methods=["POST"])

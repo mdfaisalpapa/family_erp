@@ -112,6 +112,32 @@ def parse_balance_alert_email(subject="", body="", received_on=""):
 	}
 
 
+def parse_balance_alert_emails(subject="", body="", received_on=""):
+	"""Parse one or more balance alert snapshots from a single or bulk-forwarded (<hr>-split) email."""
+	raw_body = body or ""
+	hr_chunks = [c.strip() for c in re.split(r"<hr\b[^>]*>", raw_body, flags=re.I) if c and c.strip()]
+	if len(hr_chunks) < 2:
+		# Fallback to splitting on "Dear Customer" boundaries for plain-text forwarded digests
+		clean_body = _strip_html(raw_body)
+		dc_chunks = [c.strip() for c in _ALERT_SPLIT_RE.split(clean_body) if re.match(r"^Dear\s+Customer\b", c.strip(), re.I)]
+		chunks = dc_chunks if len(dc_chunks) >= 2 else [raw_body]
+	else:
+		chunks = hr_chunks
+
+	out = []
+	seen = set()
+	for ch in chunks:
+		parsed = parse_balance_alert_email(subject=subject if len(chunks) == 1 else "", body=ch, received_on=received_on)
+		if not parsed:
+			continue
+		key = (parsed.get("account_suffix"), parsed.get("balance"), parsed.get("as_on"))
+		if key in seen:
+			continue
+		seen.add(key)
+		out.append(parsed)
+	return out
+
+
 _IGNORE_RE = re.compile(
 	r"\b(otp|one[\s-]?time\s+password|verification\s+code|statement\s+(?:is\s+)?(?:ready|generated|attached)|e-?statement|login\s+alert|security\s+alert)\b",
 	re.I,

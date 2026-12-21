@@ -56,6 +56,31 @@ def resolve_portal_company():
 	return company, can_write
 
 
+def require_portal_write(msg=None):
+	"""Returns the locked Company if caller has portal write access; raises PermissionError otherwise."""
+	company, can_write = resolve_portal_company()
+	if not can_write:
+		frappe.throw(
+			_(msg or "You do not have write permission on this portal."),
+			frappe.PermissionError,
+		)
+	return company
+
+
+def require_system_manager(msg=None):
+	"""Restricts global/cross-company operations to System Manager; returns resolved Company."""
+	user = frappe.session.user
+	if not user or user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	if "System Manager" not in set(frappe.get_roles(user)):
+		frappe.throw(
+			_(msg or "Only System Managers can manage global automation rules."),
+			frappe.PermissionError,
+		)
+	company, _can_write = resolve_portal_company()
+	return company
+
+
 def parse_csv_list(raw, split_newlines=False):
 	return parse_tags(raw, split_newlines=split_newlines)
 

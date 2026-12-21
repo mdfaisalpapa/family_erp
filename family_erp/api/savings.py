@@ -143,7 +143,6 @@ def save_savings_goal(goal_data):
 	doc.notes = (data.get("notes") or "").strip()
 	doc.is_active = 1
 	doc.save()
-	frappe.db.commit()
 	return {"ok": True, "name": doc.name}
 
 
@@ -164,7 +163,6 @@ def adjust_savings_goal(name, delta):
 	new_amt = round(max(0.0, flt(doc.current_amount or 0) + flt(delta or 0)), 2)
 	doc.current_amount = new_amt
 	doc.save()
-	frappe.db.commit()
 	return {"ok": True, "name": doc.name, "current_amount": new_amt}
 
 
@@ -181,5 +179,4 @@ def delete_savings_goal(name):
 	if frappe.db.get_value("Family Savings Goal", clean_name, "company") != company:
 		frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
 	frappe.delete_doc("Family Savings Goal", clean_name)
-	frappe.db.commit()
 	return {"ok": True}

@@ -138,6 +138,290 @@ _NOISE_SENDERS = {
 }
 
 
+def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+    """Handle attachment-free GyFTR, tx alert, and balance alert emails.
+
+    Returns True if the message was processed and logged, else False.
+    """
+    import json
+
+    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
+    is_gyftr_email = (
+        "gyftr" in outer_email
+        or "gyftr" in subj_txt.lower()
+        or ("gifts@gyftr.com" in body_txt.lower())
+        or ("gyftr via hdfc" in body_txt.lower())
+    )
+    if is_gyftr_email:
+        from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
+        g_vouchers = parse_gyftr_email_vouchers(
+            subject=subj_txt,
+            body=body_txt,
+            tx_date=str(msg.get("received_on") or "")[:10],
+        )
+        if g_vouchers:
+            cfg_raw = frappe.db.get_default(f"family_gyftr_config::{inbox_company}") or "{}"
+            try:
+                cfg = json.loads(cfg_raw)
+            except Exception as exc:
+                frappe.logger("family_erp").warning(f"Invalid GyFTR config JSON for {inbox_company}: {exc}")
+                cfg = {}
+            v_acct = cfg.get("voucher_account") or frappe.db.get_value(
+                "Account", {"company": inbox_company, "is_group": 0, "name": ["like", "%Gyftr%"]}, "name"
+            )
+            seen_g = {}
+            staged_g = []
+            skipped_g = 0
+            for g_idx, g_parsed in enumerate(g_vouchers, start=1):
+                base_rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=1)
+                occ = seen_g.get(base_rh, 0) + 1
+                seen_g[base_rh] = occ
+                rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=occ)
+                dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ)
+                suggested_g = ""
+                rule_note = ""
+                is_amazon_voucher = "amazon" in (g_parsed.get("brand") or "").lower()
+                if not dup_why and not is_amazon_voucher:
+                    g_res = evaluate_rules(
+                        {
+                            "transaction_type": "Expense",
+                            "description": g_parsed.get("narration") or "",
+                            "amount": flt(g_parsed.get("amount_paid")),
+                            "source_account": v_acct or "",
+                            "destination_account": "",
+                            "notes": g_parsed.get("narration") or "",
+                            "tags": [],
+                        },
+                        company=inbox_company,
+                    )
+                    g_mut = g_res.get("payload") or {}
+                    suggested_g = (g_mut.get("destination_account") or "").strip()
+                    g_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (g_res.get("matched_rules") or []))
+                    if g_titles:
+                        rule_note = f"Rule: {g_titles}"
+                if dup_why:
+                    skipped_g += 1
+                base_note = f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})"
+                final_note = _merge_row_note(base_note, dup_why or rule_note)
+                staged_g.append({
+                    "line_no": g_idx,
+                    "tx_date": g_parsed.get("tx_date"),
+                    "tx_type": "Expense",
+                    "orig_tx_type": "Expense",
+                    "amount": g_parsed.get("amount_paid"),
+                    "narration": g_parsed.get("narration"),
+                    "target_account": v_acct,
+                    "suggested_account": suggested_g,
+                    "reference_no": g_parsed.get("reference_no"),
+                    "row_hash": rh,
+                    "stage_status": "Duplicate" if dup_why else "Pending",
+                    "notes": final_note,
+                })
+            g_log = frappe.get_doc({
+                "doctype": "Email Statement Log",
+                "message_id": mid,
+                "received_on": msg.get("received_on"),
+                "from_address": (msg.get("from_address") or "").strip(),
+                "subject": subj_txt,
+                "company": inbox_company,
+                "target_account": v_acct,
+                "status": "Parsed",
+                "rows_parsed": len(staged_g),
+                "rows_skipped": skipped_g,
+                "staged_rows": staged_g,
+            })
+            g_log.insert(ignore_permissions=True)
+            return True
+
+    if msg.get("attachments"):
+        return False
+
+    from family_erp.tasks.parsers.tx_alerts import parse_balance_alert_emails, parse_tx_alert_emails
+
+    # Prefer full HTML content: Frappe's text_content omits bodies of forwarded rfc822 alerts
+    full_body = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
+    received_date = str(msg.get("received_on") or "")[:10]
+    a_items = parse_tx_alert_emails(
+        subject=subj_txt,
+        body=full_body,
+        from_address=outer_email,
+        received_on=received_date,
+    )
+    if a_items:
+        staged_a = []
+        skipped_a = 0
+        seen_a = {}
+        matched_accts = []
+        unmatched_sufs = []
+        for a_idx, a_parsed in enumerate(a_items, start=1):
+            suf = a_parsed.get("account_suffix") or ""
+            t_acct = _resolve_account_by_suffix(inbox_company, suf, rules=rules)
+            if t_acct:
+                if t_acct not in matched_accts:
+                    matched_accts.append(t_acct)
+                base_rh = _compute_row_hash(t_acct, a_parsed, occurrence=1)
+                occ = seen_a.get(base_rh, 0) + 1
+                seen_a[base_rh] = occ
+                rh = _compute_row_hash(t_acct, a_parsed, occurrence=occ)
+                dup_why = _duplicate_reason(t_acct, a_parsed, rh, occurrence=occ)
+                if dup_why:
+                    skipped_a += 1
+                stage_status = "Duplicate" if dup_why else "Pending"
+                note_txt = dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else "")
+            else:
+                if suf and suf not in unmatched_sufs:
+                    unmatched_sufs.append(suf)
+                rh = _compute_row_hash("", a_parsed, occurrence=a_idx)
+                stage_status = "Pending"
+                note_txt = f"Unmatched account/card suffix XX{suf or '????'} — set Account Number or Card/Add-on Aliases"
+            staged_a.append({
+                "line_no": a_idx,
+                "tx_date": a_parsed["tx_date"],
+                "tx_type": a_parsed["tx_type"],
+                "orig_tx_type": a_parsed["tx_type"],
+                "amount": a_parsed["amount"],
+                "narration": a_parsed["narration"],
+                "target_account": t_acct,
+                "reference_no": a_parsed["reference_no"],
+                "row_hash": rh,
+                "stage_status": stage_status,
+                "notes": note_txt,
+            })
+        primary_acct = matched_accts[0] if matched_accts else None
+        log_status = "Parsed" if matched_accts else "Unmatched"
+        err_txt = f"Unmatched suffixes: {', '.join('XX' + s for s in unmatched_sufs)}" if unmatched_sufs else ""
+        a_log = frappe.get_doc({
+            "doctype": "Email Statement Log",
+            "message_id": mid,
+            "received_on": msg.get("received_on"),
+            "from_address": (msg.get("from_address") or "").strip(),
+            "subject": subj_txt,
+            "company": inbox_company,
+            "target_account": primary_acct,
+            "status": log_status,
+            "error_log": err_txt,
+            "rows_parsed": len(staged_a),
+            "rows_skipped": skipped_a,
+            "staged_rows": staged_a,
+        })
+        a_log.insert(ignore_permissions=True)
+        return True
+
+    # Balance-only alert snapshots (when not already staged as tx alerts)
+    b_items = parse_balance_alert_emails(
+        subject=subj_txt,
+        body=full_body,
+        received_on=received_date,
+    )
+    if b_items:
+        matched_accts = []
+        unmatched_sufs = []
+        summaries = []
+        last_meta = None
+        for b_parsed in b_items:
+            suf = b_parsed.get("account_suffix") or ""
+            bal_val = round(flt(b_parsed.get("balance") or 0), 2)
+            as_on = b_parsed.get("as_on") or received_date
+            t_acct = _resolve_account_by_suffix(inbox_company, suf, rules=rules)
+            meta = {
+                "live_balance": bal_val,
+                "as_on": as_on,
+                "account_suffix": suf,
+                "captured_on": str(frappe.utils.now_datetime()),
+                "source_kind": "balance_alert",
+            }
+            if t_acct:
+                if t_acct not in matched_accts:
+                    matched_accts.append(t_acct)
+                frappe.db.set_default(f"family_acct_live_bal::{t_acct}", json.dumps(meta))
+                last_meta = meta
+                summaries.append(f"{t_acct} (XX{suf}): ₹{bal_val:,.2f} as on {as_on}")
+            else:
+                if suf and suf not in unmatched_sufs:
+                    unmatched_sufs.append(suf)
+                summaries.append(f"Unmatched XX{suf}: ₹{bal_val:,.2f} as on {as_on}")
+        primary_acct = matched_accts[0] if matched_accts else None
+        log_status = "Parsed" if matched_accts else "Unmatched"
+        note_parts = [f"Balance alert: {'; '.join(summaries)}"]
+        if unmatched_sufs:
+            note_parts.append(f"Unmatched suffixes: {', '.join('XX' + s for s in unmatched_sufs)}")
+        b_log = frappe.get_doc({
+            "doctype": "Email Statement Log",
+            "message_id": mid,
+            "received_on": msg.get("received_on"),
+            "from_address": (msg.get("from_address") or "").strip(),
+            "subject": subj_txt,
+            "company": inbox_company,
+            "target_account": primary_acct,
+            "status": log_status,
+            "error_log": " | ".join(note_parts),
+            "rows_parsed": 0,
+            "rows_skipped": 0,
+        })
+        b_log.insert(ignore_permissions=True)
+        if last_meta:
+            frappe.db.set_default(f"family_stmt_live_bal::{b_log.name}", json.dumps(last_meta))
+        return True
+
+    return False
+
+
+def poll_and_import_alerts(company=None):
+    """Hourly lightweight poller for attachment-free alert emails (GyFTR, tx alerts, balance alerts)."""
+    inboxes = _resolve_company_inboxes(company=company)
+    if not inboxes:
+        return 0
+
+    rule_filters = {"enabled": 1}
+    if company:
+        rule_filters["company"] = company
+    all_rules = frappe.get_all(
+        "Statement Email Rule",
+        filters=rule_filters,
+        fields=[
+            "name", "priority", "company", "target_account",
+            "from_pattern", "subject_pattern", "filename_pattern",
+            "parser_key", "date_format", "debit_tx_type", "credit_tx_type",
+            "default_counter_account", "auto_import", "account_mappings"
+        ],
+        order_by="priority asc, name asc"
+    )
+
+    processed = 0
+    for inbox_company, email_account in inboxes:
+        rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
+        forwarders = _get_company_forwarders(inbox_company)
+        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account), start=1):
+            mid = (msg.get("message_id") or "").strip()
+            if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
+                continue
+            if msg.get("attachments"):
+                continue
+
+            sp_name = f"poll_alert_msg_{idx}"
+            try:
+                frappe.db.savepoint(sp_name)
+                outer_email = _extract_bare_email(msg.get("from_address"))
+                if outer_email in _NOISE_SENDERS:
+                    continue
+                sender_trusted = (not forwarders) or (outer_email in forwarders)
+                if not sender_trusted:
+                    continue
+                if rules and _match_rule(rules, msg):
+                    continue
+                subj_txt = (msg.get("subject") or "").strip()
+                if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    processed += 1
+            except Exception as exc:
+                frappe.db.rollback(save_point=sp_name)
+                frappe.log_error(
+                    title=f"Alert poll failed: {mid[:80]}",
+                    message=f"{exc}\n{frappe.get_traceback()}"
+                )
+                continue
+    return processed
+
+
 def poll_and_import_statements(company=None):
     rule_filters = {"enabled": 1}
     if company:
@@ -191,169 +475,8 @@ def poll_and_import_statements(company=None):
                 else:
                     matched = _match_rule(rules, msg)
 
-                # Auto-stage GyFTR voucher confirmation emails when no PDF rule matched
-                body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
-                is_gyftr_email = (
-                    sender_trusted
-                    and (not matched)
-                    and (
-                        "gyftr" in outer_email
-                        or "gyftr" in subj_txt.lower()
-                        or ("gifts@gyftr.com" in body_txt.lower())
-                        or ("gyftr via hdfc" in body_txt.lower())
-                    )
-                )
-                if is_gyftr_email:
-                    from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
-                    g_vouchers = parse_gyftr_email_vouchers(
-                        subject=subj_txt,
-                        body=body_txt,
-                        tx_date=str(msg.get("received_on") or "")[:10],
-                    )
-                    if g_vouchers:
-                        import json
-                        cfg_raw = frappe.db.get_default(f"family_gyftr_config::{inbox_company}") or "{}"
-                        try:
-                            cfg = json.loads(cfg_raw)
-                        except Exception:
-                            cfg = {}
-                        v_acct = cfg.get("voucher_account") or frappe.db.get_value(
-                            "Account", {"company": inbox_company, "is_group": 0, "name": ["like", "%Gyftr%"]}, "name"
-                        )
-                        seen_g = {}
-                        staged_g = []
-                        skipped_g = 0
-                        for g_idx, g_parsed in enumerate(g_vouchers, start=1):
-                            base_rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=1)
-                            occ = seen_g.get(base_rh, 0) + 1
-                            seen_g[base_rh] = occ
-                            rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=occ)
-                            dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ)
-                            suggested_g = ""
-                            rule_note = ""
-                            is_amazon_voucher = "amazon" in (g_parsed.get("brand") or "").lower()
-                            if not dup_why and not is_amazon_voucher:
-                                g_res = evaluate_rules(
-                                    {
-                                        "transaction_type": "Expense",
-                                        "description": g_parsed.get("narration") or "",
-                                        "amount": flt(g_parsed.get("amount_paid")),
-                                        "source_account": v_acct or "",
-                                        "destination_account": "",
-                                        "notes": g_parsed.get("narration") or "",
-                                        "tags": [],
-                                    },
-                                    company=inbox_company,
-                                )
-                                g_mut = g_res.get("payload") or {}
-                                suggested_g = (g_mut.get("destination_account") or "").strip()
-                                g_titles = ", ".join(r.get("title") or r.get("rule_name") or "" for r in (g_res.get("matched_rules") or []))
-                                if g_titles:
-                                    rule_note = f"Rule: {g_titles}"
-                            if dup_why:
-                                skipped_g += 1
-                            base_note = f"GyFTR auto-parsed (Face ₹{g_parsed.get('face_value')}, Disc ₹{g_parsed.get('discount')})"
-                            final_note = _merge_row_note(base_note, dup_why or rule_note)
-                            staged_g.append({
-                                "line_no": g_idx,
-                                "tx_date": g_parsed.get("tx_date"),
-                                "tx_type": "Expense",
-                                "orig_tx_type": "Expense",
-                                "amount": g_parsed.get("amount_paid"),
-                                "narration": g_parsed.get("narration"),
-                                "target_account": v_acct,
-                                "suggested_account": suggested_g,
-                                "reference_no": g_parsed.get("reference_no"),
-                                "row_hash": rh,
-                                "stage_status": "Duplicate" if dup_why else "Pending",
-                                "notes": final_note,
-                            })
-                        g_log = frappe.get_doc({
-                            "doctype": "Email Statement Log",
-                            "message_id": mid,
-                            "received_on": msg.get("received_on"),
-                            "from_address": (msg.get("from_address") or "").strip(),
-                            "subject": subj_txt,
-                            "company": inbox_company,
-                            "target_account": v_acct,
-                            "status": "Parsed",
-                            "rows_parsed": len(staged_g),
-                            "rows_skipped": skipped_g,
-                            "staged_rows": staged_g,
-                        })
-                        g_log.insert(ignore_permissions=True)
-                        processed += 1
-                        continue
-
-                # Auto-stage instant bank/card/UPI transaction email alerts (single or bulk-forwarded)
-                if sender_trusted and (not matched) and not (msg.get("attachments") or []):
-                    from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_emails
-                    # Prefer full HTML content: Frappe's text_content omits bodies of forwarded rfc822 alerts
-                    body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
-                    a_items = parse_tx_alert_emails(
-                        subject=subj_txt,
-                        body=body_txt,
-                        from_address=outer_email,
-                        received_on=str(msg.get("received_on") or "")[:10],
-                    )
-                    if a_items:
-                        staged_a = []
-                        skipped_a = 0
-                        seen_a = {}
-                        matched_accts = []
-                        unmatched_sufs = []
-                        for a_idx, a_parsed in enumerate(a_items, start=1):
-                            suf = a_parsed.get("account_suffix") or ""
-                            t_acct = _resolve_account_by_suffix(inbox_company, suf, rules=rules)
-                            if t_acct:
-                                if t_acct not in matched_accts:
-                                    matched_accts.append(t_acct)
-                                base_rh = _compute_row_hash(t_acct, a_parsed, occurrence=1)
-                                occ = seen_a.get(base_rh, 0) + 1
-                                seen_a[base_rh] = occ
-                                rh = _compute_row_hash(t_acct, a_parsed, occurrence=occ)
-                                dup_why = _duplicate_reason(t_acct, a_parsed, rh, occurrence=occ)
-                                if dup_why:
-                                    skipped_a += 1
-                                stage_status = "Duplicate" if dup_why else "Pending"
-                                note_txt = dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else "")
-                            else:
-                                if suf and suf not in unmatched_sufs:
-                                    unmatched_sufs.append(suf)
-                                rh = _compute_row_hash("", a_parsed, occurrence=a_idx)
-                                stage_status = "Pending"
-                                note_txt = f"Unmatched account/card suffix XX{suf or '????'} — set Account Number or Card/Add-on Aliases"
-                            staged_a.append({
-                                "line_no": a_idx,
-                                "tx_date": a_parsed["tx_date"],
-                                "tx_type": a_parsed["tx_type"],
-                                "orig_tx_type": a_parsed["tx_type"],
-                                "amount": a_parsed["amount"],
-                                "narration": a_parsed["narration"],
-                                "target_account": t_acct,
-                                "reference_no": a_parsed["reference_no"],
-                                "row_hash": rh,
-                                "stage_status": stage_status,
-                                "notes": note_txt,
-                            })
-                        primary_acct = matched_accts[0] if len(matched_accts) == 1 else (matched_accts[0] if matched_accts else None)
-                        log_status = "Parsed" if matched_accts else "Unmatched"
-                        err_txt = f"Unmatched suffixes: {', '.join('XX' + s for s in unmatched_sufs)}" if unmatched_sufs else ""
-                        a_log = frappe.get_doc({
-                            "doctype": "Email Statement Log",
-                            "message_id": mid,
-                            "received_on": msg.get("received_on"),
-                            "from_address": (msg.get("from_address") or "").strip(),
-                            "subject": subj_txt,
-                            "company": inbox_company,
-                            "target_account": primary_acct,
-                            "status": log_status,
-                            "error_log": err_txt,
-                            "rows_parsed": len(staged_a),
-                            "rows_skipped": skipped_a,
-                            "staged_rows": staged_a,
-                        })
-                        a_log.insert(ignore_permissions=True)
+                if sender_trusted and (not matched):
+                    if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
                         processed += 1
                         continue
                 log_doc = frappe.get_doc({
@@ -2246,8 +2369,8 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
                         ocr_txt = pytesseract.image_to_string(img) or ""
                         lines = [line.split("  ") for line in ocr_txt.splitlines() if line.strip()]
                         page_rows.extend(_normalize_table_rows(lines, eff_rule))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        frappe.logger("family_erp").warning(f"OCR fallback failed for statement page: {exc}")
 
             if override:
                 for r in page_rows:

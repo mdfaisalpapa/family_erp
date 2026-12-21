@@ -1,8 +1,11 @@
 /* Family ERP Portal Extras — modular UI features loaded from /assets/family_erp/js/portal_extras.js */
 (function () {
-  const esc = (s) => (typeof escHtml === 'function' ? escHtml(s) : String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
-  const inr = (n) => (typeof fmtInr === 'function' ? fmtInr(n) : '₹' + Number(n || 0).toFixed(2));
-  const toast = (m, t) => (typeof showToast === 'function' ? showToast(m, t) : console.log(t, m));
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => (typeof escHtml === 'function' ? escHtml(s) : String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))));
+  const escJs = _core.escJs || ((s) => (typeof escJsAttr === 'function' ? escJsAttr(s) : esc(String(s ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n'))));
+  const inr = _core.inr || ((n) => (typeof fmtInr === 'function' ? fmtInr(n) : '₹' + Number(n || 0).toFixed(2)));
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((m, t) => (typeof showToast === 'function' ? showToast(m, t) : console.log(t, m)));
 
   // ---------- 1. Pending Inbox: Re-run Rules & Quick +Rule & JE Transfer Matches ----------
   window.rerunRulesOnPendingUI = async function () {
@@ -51,8 +54,8 @@
       } else {
         box.innerHTML = `<div style="font-size:0.75rem;font-weight:700;margin-bottom:0.25rem;">${hits.length} Match${hits.length === 1 ? '' : 'es'} vs Existing Submitted JEs</div>` +
           hits.slice(0, 15).map((m) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.28rem 0;border-top:1px solid #dbeafe;flex-wrap:wrap;font-size:0.72rem;">
-            <div style="min-width:0;"><strong>${esc(inr(m.amount))}</strong> · ${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.target_account, m.target_account, true) : esc(m.target_account)} (${esc(m.tx_date)}) ↔ <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(m.je_name)}')"><strong>${esc(m.je_name)}</strong></button> (${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.je_account, m.je_account, true) : esc(m.je_account)}, ${esc(m.je_date)})<div style="color:var(--text-muted);font-size:0.68rem;">${esc(m.narration)}</div></div>
-            ${data.can_write ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${esc(m.row_name)}'])">Skip Duplicate</button>` : ''}
+            <div style="min-width:0;"><strong>${esc(inr(m.amount))}</strong> · ${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.target_account, m.target_account, true) : esc(m.target_account)} (${esc(m.tx_date)}) ↔ <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(m.je_name)}')"><strong>${esc(m.je_name)}</strong></button> (${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(m.je_account, m.je_account, true) : esc(m.je_account)}, ${esc(m.je_date)})<div style="color:var(--text-muted);font-size:0.68rem;">${esc(m.narration)}</div></div>
+            ${data.can_write ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escJs(m.row_name)}'])">Skip Duplicate</button>` : ''}
           </div>`).join('');
       }
       panel.appendChild(box);
@@ -688,7 +691,7 @@
       const warn = d.warning ? `<div style="color:#b45309;font-weight:600;margin-top:0.2rem;">⚠ ${esc(d.warning)}</div>` : '';
       let actionBtn = '';
       if (d.split_mode !== 'Sub-meter' && d.share_amount > 0) {
-        actionBtn = ` <button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="applyTnebShareToBill(${Number(d.share_amount)}, '${esc(d.service_no)}', '${esc(d.split_mode)}')">Apply Share (${esc(inr(d.share_amount))})</button>`;
+        actionBtn = ` <button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="applyTnebShareToBill(${Number(d.share_amount)}, '${escJs(d.service_no)}', '${escJs(d.split_mode)}')">Apply Share (${esc(inr(d.share_amount))})</button>`;
       }
       box.style.display = 'block';
       box.innerHTML = `<div><strong>TNEB ${esc(d.service_no)}</strong> (${esc(d.assessment_date)}) · Main: ${d.main_units}u / <strong>${esc(inr(d.main_amount))}</strong> · Mode: <strong>${esc(d.split_mode)}</strong>${d.shared_count > 1 ? ` (${d.shared_count} portions)` : ''}${actionBtn}</div>${d.split_mode === 'Sub-meter' ? `<div style="color:var(--text-muted);font-size:0.7rem;margin-top:0.15rem;">Enter tenant sub-meter prev/curr readings below. Main bill is shown for reconciliation.</div>` : ''}${warn}`;
@@ -814,7 +817,7 @@
       panel.innerHTML = `<div style="font-size:0.78rem;font-weight:700;margin-bottom:0.4rem;">Suggested Monthly Budgets (3-mo avg)</div>` +
         items.map((s) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.28rem 0;border-top:1px solid var(--border-color);font-size:0.77rem;">
           <div><strong>${esc(s.account_name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">3-mo avg: ${esc(inr(s.avg_monthly))}</div></div>
-          ${data.can_write ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="applySuggestedBudget('${esc(s.account)}','${esc(s.account_name)}',${s.suggested_limit})">Set ${esc(inr(s.suggested_limit))}</button>` : `<strong>${esc(inr(s.suggested_limit))}</strong>`}
+          ${data.can_write ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="applySuggestedBudget('${escJs(s.account)}','${escJs(s.account_name)}',${s.suggested_limit})">Set ${esc(inr(s.suggested_limit))}</button>` : `<strong>${esc(inr(s.suggested_limit))}</strong>`}
         </div>`).join('');
     } catch (e) {
       panel.innerHTML = `<span style="color:#dc2626;font-size:0.8rem;">${esc(e.message || 'Failed to compute suggestions.')}</span>`;
@@ -868,10 +871,10 @@
     const prefix = sign > 0 ? '+' : '−';
     const presets = [500, 1000, 5000];
     box.innerHTML = presets.map((amt) =>
-      `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.71rem;" onclick="applySavingsQuickAdjust('${esc(goalId)}', ${sign * amt})">${prefix}₹${amt.toLocaleString('en-IN')}</button>`
+      `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.71rem;" onclick="applySavingsQuickAdjust('${escJs(goalId)}', ${sign * amt})">${prefix}₹${amt.toLocaleString('en-IN')}</button>`
     ).join('') +
       `<input type="number" min="1" step="1" id="sg-custom-${esc(goalId)}" class="form-control" placeholder="Custom ₹" style="width:88px;padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;">` +
-      `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.71rem;" onclick="const v=Number(document.getElementById('sg-custom-${esc(goalId)}').value||0);if(v>0)applySavingsQuickAdjust('${esc(goalId)}',${sign}*v);">Go</button>`;
+      `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.71rem;" onclick="const v=Number(document.getElementById('sg-custom-${esc(goalId)}').value||0);if(v>0)applySavingsQuickAdjust('${escJs(goalId)}',${sign}*v);">Go</button>`;
   };
 
   window.applySavingsQuickAdjust = async function (goalId, delta) {
@@ -1191,7 +1194,7 @@
         body.innerHTML = rows.length
           ? rows.map((r) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.45rem 0;border-bottom:1px solid var(--border-color);">
               <div><strong>${esc(r.family_company)}</strong><div style="font-size:0.72rem;color:var(--text-muted);">${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(r.clearing_account, r.clearing_account, true) : esc(r.clearing_account)} · ${esc(r.direction)}</div></div>
-              <div style="display:flex;align-items:center;gap:0.5rem;"><strong>${esc(inr(Math.abs(r.balance)))}</strong>${(d.can_write && Math.abs(r.balance) > 0.01) ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openSettleDuesModal('${esc(r.family_company)}', ${r.balance})">Settle</button>` : ''}</div>
+              <div style="display:flex;align-items:center;gap:0.5rem;"><strong>${esc(inr(Math.abs(r.balance)))}</strong>${(d.can_write && Math.abs(r.balance) > 0.01) ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openSettleDuesModal('${escJs(r.family_company)}', ${r.balance})">Settle</button>` : ''}</div>
             </div>`).join('')
           : '<div style="color:var(--text-muted);">No family clearing accounts mapped.</div>';
       } else if (tab === 'dups') {
@@ -1202,8 +1205,8 @@
             dups.map((x) => `<div style="padding:0.4rem 0;border-bottom:1px solid var(--border-color);font-size:0.74rem;">
               <div><strong>${esc(inr(x.amount))}</strong> (${esc(x.side)}) · ${(typeof _acctLinkHtml === 'function') ? _acctLinkHtml(x.account, x.account, true) : esc(x.account)} · ${x.date_diff}d apart</div>
               <div style="color:var(--text-muted);margin-top:0.15rem;">
-                <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(x.je_a)}')">${esc(x.je_a)}</button> (${esc(x.date_a)}) ${esc(x.remark_a)}
-                <br><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(x.je_b)}')">${esc(x.je_b)}</button> (${esc(x.date_b)}) ${esc(x.remark_b)}
+                <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(x.je_a)}')">${esc(x.je_a)}</button> (${esc(x.date_a)}) ${esc(x.remark_a)}
+                <br><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(x.je_b)}')">${esc(x.je_b)}</button> (${esc(x.date_b)}) ${esc(x.remark_b)}
               </div>
             </div>`).join('')
           : '<div style="color:var(--text-muted);">No duplicate Journal Entries detected in the last 90 days.</div>';
@@ -1247,7 +1250,7 @@
       items.slice(0, 6).map((a) => {
         const namePart = prop
           ? `<strong>${esc(a.service_no)}</strong>${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}`
-          : `<button type="button" class="acct-link-btn" style="color:#92400e;font-weight:600;font-size:0.79rem;" onclick="const s=document.getElementById('tneb-property-select');if(s){s.value='${esc(a.property)}';if(typeof renderTnebTable==='function')renderTnebTable();}">${esc(a.property)}</button>${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}`;
+          : `<button type="button" class="acct-link-btn" style="color:#92400e;font-weight:600;font-size:0.79rem;" onclick="const s=document.getElementById('tneb-property-select');if(s){s.value='${escJs(a.property)}';if(typeof renderTnebTable==='function')renderTnebTable();}">${esc(a.property)}</button>${a.meter_label ? ' (' + esc(a.meter_label) + ')' : ''}`;
         return `${namePart}: <strong>${a.units}u</strong> vs avg ${a.avg_units}u (+${a.spike_pct}%)`;
       }).join(' · ');
   };
@@ -1891,7 +1894,7 @@
         const c = colorOf(sn, i);
         const hidden = _tnebChartState.hidden.has(sn);
         const lbl = labelMap[sn] ? ` (${labelMap[sn]})` : '';
-        return `<button type="button" onclick="toggleTnebChartSeries('${esc(sn)}')" title="Click to show/hide" style="display:inline-flex;align-items:center;gap:0.32rem;padding:0.16rem 0.5rem;border-radius:999px;border:1px solid var(--border-color);background:var(--card-bg);font-size:0.72rem;cursor:pointer;opacity:${hidden ? '0.4' : '1'};text-decoration:${hidden ? 'line-through' : 'none'};color:var(--text-main);">
+        return `<button type="button" onclick="toggleTnebChartSeries('${escJs(sn)}')" title="Click to show/hide" style="display:inline-flex;align-items:center;gap:0.32rem;padding:0.16rem 0.5rem;border-radius:999px;border:1px solid var(--border-color);background:var(--card-bg);font-size:0.72rem;cursor:pointer;opacity:${hidden ? '0.4' : '1'};text-decoration:${hidden ? 'line-through' : 'none'};color:var(--text-main);">
           <span style="width:9px;height:9px;border-radius:50%;background:${c};display:inline-block;"></span>
           <span>${esc(sn + lbl)}</span>
         </button>`;
@@ -2036,7 +2039,7 @@
       </div>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
         <button type="button" class="btn btn-outline" onclick="document.getElementById('cover-budget-modal').classList.remove('open')">Cancel</button>
-        <button type="button" class="btn btn-primary" onclick="submitCoverOverspending('${esc(targetBudgetName)}')">Move Money</button>
+        <button type="button" class="btn btn-primary" onclick="submitCoverOverspending('${escJs(targetBudgetName)}')">Move Money</button>
       </div>
     </div>`;
     modal.classList.add('open');
@@ -2136,7 +2139,7 @@
           return;
         }
         _lastPayeeData = msg.last;
-        const chips = (msg.top_accounts || []).map((a) => `<button type="button" class="chip-btn" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="applySuggestedPayeeAccount('${esc(a.account)}', '${esc(a.tx_type)}')">${esc(a.account_name)} (${a.count})</button>`).join(' ');
+        const chips = (msg.top_accounts || []).map((a) => `<button type="button" class="chip-btn" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="applySuggestedPayeeAccount('${escJs(a.account)}', '${escJs(a.tx_type)}')">${esc(a.account_name)} (${a.count})</button>`).join(' ');
         bar.innerHTML = `<div style="min-width:0;flex:1;">Last: <strong>${esc(inr(msg.last.amount))}</strong> (${esc(msg.last.to_account_name)}) on ${esc(msg.last.posting_date)} ${chips ? `<div style="margin-top:0.2rem;display:flex;gap:0.25rem;flex-wrap:wrap;">${chips}</div>` : ''}</div>
           <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;white-space:nowrap;" onclick="applyLastPayeeTx()">Auto-fill</button>`;
         bar.style.display = 'flex';

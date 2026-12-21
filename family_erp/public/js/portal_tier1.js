@@ -1,18 +1,11 @@
 /* Tier-1 bundle UI (Complete): Safe to Spend, Reviewed workflow + bulk + Notes thread, Since Last Run modal + dismiss, Side-by-side Pending Match + Dismiss, Goal Sinking-Fund + pace marker, CC Cycle Progress + Due Dates + Pay Card */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   let _reviewedSet = new Set();
   let _lastDueData = { due_rules: [], unbilled_leases: [], current_month: '' };
@@ -315,10 +308,10 @@
         <div style="display:grid;gap:0.45rem;margin-top:0.5rem;">${matches.map((m) => `<div style="display:grid;grid-template-columns:1fr auto 1fr auto;gap:0.5rem;align-items:center;border:1px solid var(--border-color);border-radius:8px;padding:0.45rem 0.6rem;background:var(--card-bg);font-size:0.75rem;">
           <div style="min-width:0;"><strong>Statement Row</strong> · ${esc(m.tx_date)} · <strong>${esc(inr(m.amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.narration || '-')} (${esc(m.target_account)})</div></div>
           <div style="font-weight:700;color:var(--primary);">&harr;</div>
-          <div style="min-width:0;"><strong><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(m.je_name)}')">${esc(m.je_name)}</button></strong> · ${esc(m.je_date)} · <strong>${esc(inr(m.je_amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.je_remark || '-')}${m.je_ref ? ` · Ref ${esc(m.je_ref)}` : ''}</div></div>
+          <div style="min-width:0;"><strong><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(m.je_name)}')">${esc(m.je_name)}</button></strong> · ${esc(m.je_date)} · <strong>${esc(inr(m.je_amount))}</strong><div style="color:var(--text-muted);overflow-wrap:anywhere;">${esc(m.je_remark || '-')}${m.je_ref ? ` · Ref ${esc(m.je_ref)}` : ''}</div></div>
           <div style="display:flex;gap:0.3rem;white-space:nowrap;">
-            <button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.72rem;" onclick="linkPendingMatchUI('${esc(m.row_name)}', '${esc(m.je_name)}')">Link</button>
-            <button type="button" class="btn btn-outline" style="padding:0.2rem 0.42rem;font-size:0.72rem;" title="Not a match" onclick="dismissPendingMatchUI('${esc(m.row_name)}', '${esc(m.je_name)}')">Dismiss</button>
+            <button type="button" class="btn btn-primary" style="padding:0.2rem 0.5rem;font-size:0.72rem;" onclick="linkPendingMatchUI('${escJs(m.row_name)}', '${escJs(m.je_name)}')">Link</button>
+            <button type="button" class="btn btn-outline" style="padding:0.2rem 0.42rem;font-size:0.72rem;" title="Not a match" onclick="dismissPendingMatchUI('${escJs(m.row_name)}', '${escJs(m.je_name)}')">Dismiss</button>
           </div>
         </div>`).join('')}</div>
       </details>`;
@@ -531,10 +524,10 @@
         return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
-              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${esc(c.account)}')">${esc(c.account_name)}</button></strong> ${dueBadge}
+              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${escJs(c.account)}')">${esc(c.account_name)}</button></strong> ${dueBadge}
               <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${cfg.stmt_day}th` : ''}${cfg.due_day ? ` · Due ${cfg.due_day}th` : ''}</div>
             </div>
-            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="openCcSettingModal('${esc(c.account)}', '${esc(c.account_name)}')">Setup</button>` : ''}
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
           </div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
@@ -554,7 +547,7 @@
             <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
             <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
           </div>
-          ${canW && owed > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="payCreditCardUI('${esc(c.account)}', ${owed})">Pay Card &rarr;</button>` : ''}
+          ${canW && owed > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="payCreditCardUI('${escJs(c.account)}', ${owed})">Pay Card &rarr;</button>` : ''}
         </div>`;
       }).join('');
     } catch (_) {

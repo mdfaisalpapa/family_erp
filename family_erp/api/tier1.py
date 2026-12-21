@@ -30,7 +30,6 @@ def _write_reviewed_set(company, rev_set):
 	# Keep last 2000 voucher IDs to fit comfortably inside DefaultValue text
 	trimmed = sorted(rev_set)[-2000:]
 	frappe.db.set_default(_reviewed_key(company), json.dumps(trimmed))
-	frappe.db.commit()
 
 
 # ---------- 1. Safe to Spend & Reviewed Sign-Off ----------
@@ -295,7 +294,6 @@ def link_pending_row_to_je(row_name, je_name):
 		{"rows_imported": cint(counts.imp), "rows_skipped": cint(counts.skp)},
 		update_modified=True,
 	)
-	frappe.db.commit()
 	return {"ok": True, "row_name": row_name, "je_name": je_name}
 
 
@@ -346,7 +344,6 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None):
 	else:
 		data.pop(account, None)
 	frappe.db.set_default(_cc_settings_key(company), json.dumps(data))
-	frappe.db.commit()
 	return {"ok": True, "account": account, "setting": entry}
 
 
@@ -373,7 +370,6 @@ def dismiss_pending_match(row_name, je_name):
 	dis = _read_dismissed_matches(company)
 	dis.add(f"{row_name}::{je_name}")
 	frappe.db.set_default(_dismissed_matches_key(company), json.dumps(sorted(dis)[-1000:]))
-	frappe.db.commit()
 	return {"ok": True}
 
 
@@ -444,7 +440,6 @@ def add_tx_comment(voucher_no, comment):
 	})
 	c.flags.ignore_permissions = True
 	c.insert()
-	frappe.db.commit()
 	return {"ok": True, "name": c.name, "by": c.owner, "at": str(c.creation), "content": text[:500]}
 
 

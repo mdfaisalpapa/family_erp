@@ -276,7 +276,6 @@ def save_lease_agreement(lease_data):
 		doc.save()
 	else:
 		doc.insert()
-	frappe.db.commit()
 	return {"ok": True, "name": doc.name, "tenant": doc.tenant, "owner_company": doc.owner_company}
 
 
@@ -336,7 +335,6 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 		doc.insert()
 	if cint(submit):
 		doc.submit()
-	frappe.db.commit()
 	return {
 		"ok": True,
 		"name": doc.name,
@@ -372,7 +370,6 @@ def submit_or_cancel_tenant_bill(bill_name, action="submit"):
 	else:
 		frappe.throw(_("Unsupported action '{0}'.").format(action))
 
-	frappe.db.commit()
 	return {"ok": True, "name": doc.name, "docstatus": doc.docstatus, "sales_invoice": doc.sales_invoice or ""}
 
 
@@ -614,7 +611,6 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 			m_je.submit()
 			manager_je_name = m_je.name
 
-		frappe.db.commit()
 		out = {
 			"ok": True,
 			"payment_entry": pe.name,
@@ -772,7 +768,6 @@ def save_property_details(property_data):
 		doc.save()
 	else:
 		doc.insert()
-	frappe.db.commit()
 	return {
 		"ok": True,
 		"name": doc.name,

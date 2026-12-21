@@ -384,8 +384,8 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
             if vdt_m:
                 try:
                     item["value_date"] = _parse_date_val(vdt_m.group(1), "DD/MM/YYYY")
-                except Exception:
-                    pass
+                except Exception as exc:
+                    frappe.logger("family_erp").warning(f"Could not parse bank value_date '{vdt_m.group(1)}': {exc}")
         if not item["value_date"]:
             item["value_date"] = item["tx_date"]
         item["narration"] = body[:240]

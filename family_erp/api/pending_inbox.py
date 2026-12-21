@@ -296,7 +296,6 @@ def bulk_skip_pending_rows(row_names, skip=1):
 			log_doc.flags.ignore_permissions = True
 			log_doc.save()
 
-	frappe.db.commit()
 	return {"ok": True, "updated": updated}
 
 
@@ -477,7 +476,6 @@ def link_and_import_transfer_pair(out_row_name, in_row_name):
 		in_log.flags.ignore_permissions = True
 		in_log.save()
 
-	frappe.db.commit()
 	return {"ok": True, "journal_entry": je.name, "amount": amt, "from_account": src_acc, "to_account": dst_acc}
 
 
@@ -639,7 +637,6 @@ def rerun_rules_on_pending():
 			log_doc.flags.ignore_permissions = True
 			log_doc.save()
 
-	frappe.db.commit()
 	return {"ok": True, "scanned": scanned, "updated": updated, "skipped": skipped}
 
 

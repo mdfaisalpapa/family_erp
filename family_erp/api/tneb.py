@@ -133,9 +133,6 @@ def ingest_tneb_readings(readings):
 		doc.insert()
 		added += 1
 
-	if added:
-		frappe.db.commit()
-
 	return {
 		"ok": True,
 		"added": added,

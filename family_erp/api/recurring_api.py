@@ -198,7 +198,6 @@ def create_recurring_rule(
 	doc.next_run_date = start_str
 	doc.flags.ignore_permissions = True
 	doc.insert()
-	frappe.db.commit()
 
 	return _serialize_recurring_rule(doc.as_dict())
 
@@ -260,7 +259,6 @@ def update_recurring_rule(name, **kwargs):
 
 	doc.flags.ignore_permissions = True
 	doc.save()
-	frappe.db.commit()
 
 	return _serialize_recurring_rule(doc.as_dict())
 
@@ -282,7 +280,6 @@ def toggle_recurring_rule(name, is_active=None):
 	doc.is_active = (0 if cint(doc.is_active) else 1) if is_active is None else cint(is_active)
 	doc.flags.ignore_permissions = True
 	doc.save()
-	frappe.db.commit()
 
 	return _serialize_recurring_rule(doc.as_dict())
 
@@ -331,7 +328,6 @@ def run_recurring_rule_now(name):
 		doc.is_active = 0
 	doc.flags.ignore_permissions = True
 	doc.save()
-	frappe.db.commit()
 	return {
 		"rule": _serialize_recurring_rule(doc.as_dict()),
 		"created_doctype": created_doctype,
@@ -356,7 +352,6 @@ def skip_recurring_rule(name):
 		doc.is_active = 0
 	doc.flags.ignore_permissions = True
 	doc.save()
-	frappe.db.commit()
 	return _serialize_recurring_rule(doc.as_dict())
 
 
@@ -365,5 +360,4 @@ def delete_recurring_rule(name):
 	"""Deletes a Family Recurring Rule belonging to the user's locked Company."""
 	doc = _get_company_recurring_rule(name, require_write=True)
 	frappe.delete_doc("Family Recurring Rule", doc.name, ignore_permissions=True)
-	frappe.db.commit()
 	return {"status": "deleted", "name": name}

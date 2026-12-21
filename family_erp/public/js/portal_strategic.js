@@ -1,18 +1,11 @@
 /* Strategic-batch UI: Indian Tax Readiness Pack + CA Export ZIP, Manual Holdings & Combined Net Worth, Drill-down Breadcrumb Stack & Keyboard Nav */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   // ---------- 1. Section-wise Indian Tax Readiness Pack + CA Export ZIP ----------
   window.loadTaxPack = async function (fy) {
@@ -36,7 +29,7 @@
         const pct = s.cap > 0 ? Math.min(100, Math.round((s.amount / s.cap) * 100)) : 0;
         const fillCls = s.cap > 0 && s.amount >= s.cap ? 'ok' : (pct >= 60 ? 'warning' : '');
         const itemsHtml = (s.items || []).length
-          ? `<details style="margin-top:0.35rem;"><summary style="cursor:pointer;font-size:0.73rem;color:var(--primary);">View ${s.count} matching entr${s.count === 1 ? 'y' : 'ies'}</summary><div style="margin-top:0.3rem;display:grid;gap:0.2rem;font-size:0.73rem;">${s.items.map((it) => `<div style="display:flex;justify-content:space-between;gap:0.4rem;border-bottom:1px solid var(--border-subtle);padding:0.15rem 0;"><span>${esc(it.date)} · <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(it.voucher)}')">${esc(it.voucher)}</button> · ${esc(it.remark || it.account)}</span><strong>${esc(inr(it.amount))}</strong></div>`).join('')}</div></details>`
+          ? `<details style="margin-top:0.35rem;"><summary style="cursor:pointer;font-size:0.73rem;color:var(--primary);">View ${s.count} matching entr${s.count === 1 ? 'y' : 'ies'}</summary><div style="margin-top:0.3rem;display:grid;gap:0.2rem;font-size:0.73rem;">${s.items.map((it) => `<div style="display:flex;justify-content:space-between;gap:0.4rem;border-bottom:1px solid var(--border-subtle);padding:0.15rem 0;"><span>${esc(it.date)} · <button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(it.voucher)}')">${esc(it.voucher)}</button> · ${esc(it.remark || it.account)}</span><strong>${esc(inr(it.amount))}</strong></div>`).join('')}</div></details>`
           : '<div style="font-size:0.72rem;color:var(--text-muted);margin-top:0.2rem;">No matching entries detected for this FY.</div>';
         return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.35rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
@@ -128,12 +121,12 @@
             <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${esc(inr(h.cost_basis))}</td>
             <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(h.current_value))}</td>
             <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;color:${g >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};">${g >= 0 ? '+' : ''}${esc(inr(g))}</td>
-            ${canW ? `<td align="right" style="padding:0.34rem;white-space:nowrap;"><button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openHoldingModal('${esc(h.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="deleteHoldingUI('${esc(h.id)}')">Delete</button></td>` : ''}
+            ${canW ? `<td align="right" style="padding:0.34rem;white-space:nowrap;"><button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openHoldingModal('${escJs(h.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="deleteHoldingUI('${escJs(h.id)}')">Delete</button></td>` : ''}
           </tr>`;
         }).join('')}</tbody></table></div>
         <div class="stmt-rows-mobile-cards">${_holdingsCache.map((h) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
           <div style="display:flex;justify-content:space-between;"><strong>${esc(h.name)}</strong><span class="acct-group-badge">${esc(h.asset_class)}</span></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(inr(h.current_value))}</strong>${canW ? `<div style="display:flex;gap:0.3rem;"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="openHoldingModal('${esc(h.id)}')">Edit</button><button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="deleteHoldingUI('${esc(h.id)}')">Del</button></div>` : ''}</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(inr(h.current_value))}</strong>${canW ? `<div style="display:flex;gap:0.3rem;"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="openHoldingModal('${escJs(h.id)}')">Edit</button><button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="deleteHoldingUI('${escJs(h.id)}')">Del</button></div>` : ''}</div>
         </div>`).join('')}</div>`;
     } catch (_) {
       listEl.innerHTML = 'Error loading holdings.';

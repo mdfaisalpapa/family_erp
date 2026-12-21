@@ -1,18 +1,11 @@
 /* Upgrades 1-4 UI: Reward Points Tracker, Investment Lots/XIRR/STCG-LTCG, Email Alert Parser Tester & Dedup Stats, 1-Click On-Behalf-of-Owner Family Due */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   // ---------- 1. Reward Points Tracker ----------
   let _rewardsCache = [];
@@ -46,10 +39,10 @@
         <div style="display:flex;justify-content:space-between;font-size:0.77rem;"><span>Est. Value</span><strong style="color:var(--success-text);">${esc(inr(c.est_value_inr))}</strong></div>
         ${hist ? `<div style="border-top:1px dashed var(--border-color);padding-top:0.3rem;display:grid;gap:0.15rem;">${hist}</div>` : ''}
         ${canW ? `<div style="display:flex;gap:0.3rem;flex-wrap:wrap;justify-content:flex-end;">
-          <button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="logRewardPointsPrompt('${esc(c.id)}','earn')">+ Earn</button>
-          <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="logRewardPointsPrompt('${esc(c.id)}','redeem')">Redeem</button>
-          <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="openRewardCardModal('${esc(c.id)}')">Edit</button>
-          <button type="button" class="btn btn-danger-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="deleteRewardCardUI('${esc(c.id)}')">Del</button>
+          <button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="logRewardPointsPrompt('${escJs(c.id)}','earn')">+ Earn</button>
+          <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="logRewardPointsPrompt('${escJs(c.id)}','redeem')">Redeem</button>
+          <button type="button" class="btn btn-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="openRewardCardModal('${escJs(c.id)}')">Edit</button>
+          <button type="button" class="btn btn-danger-outline" style="padding:0.14rem 0.42rem;font-size:0.7rem;" onclick="deleteRewardCardUI('${escJs(c.id)}')">Del</button>
         </div>` : ''}
       </div>`;
     }).join('')}</div>`;
@@ -138,7 +131,7 @@
         <tbody>${lots.map((l) => `<tr>
           <td>${esc(l.date)}</td><td><strong>${esc(l.symbol)}</strong></td><td><span class="acct-group-badge">${esc(l.lot_type)}</span></td>
           <td class="num">${l.units}</td><td class="num">${esc(inr(l.price))}</td><td class="num">${esc(inr(l.amount))}</td>
-          ${canW ? `<td class="num"><button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.35rem;font-size:0.68rem;" onclick="deleteInvestmentLotUI('${esc(l.id)}')">&times;</button></td>` : ''}
+          ${canW ? `<td class="num"><button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.35rem;font-size:0.68rem;" onclick="deleteInvestmentLotUI('${escJs(l.id)}')">&times;</button></td>` : ''}
         </tr>`).join('')}</tbody></table></div>` : '<div style="font-size:0.78rem;color:var(--text-muted);">No buy/sell/dividend lots logged yet. Click <strong>+ Log Lot</strong> to track FIFO STCG/LTCG &amp; XIRR.</div>'}`;
   };
 

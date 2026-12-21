@@ -1,18 +1,11 @@
 /* Medium-batch Planning, Reconciliation & Insights UI: BRS, Credit Card Cycles, Cash Flow Forecast, Merchants & Price-Hike Detector */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   // ---------- 1. Bank Reconciliation (BRS) ----------
   let _brsInitialized = false;
@@ -91,12 +84,12 @@
             : (row.clearance_date ? esc(row.clearance_date) : '<span style="color:var(--text-muted);">Uncleared</span>');
           const actBtn = canW
             ? (row.is_cleared
-              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '')">Unmark</button>`
-              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '${esc(row.posting_date)}')">Clear</button>`)
+              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${escJs(row.voucher_no)}', '')">Unmark</button>`
+              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${escJs(row.voucher_no)}', '${escJs(row.posting_date)}')">Clear</button>`)
             : '';
           return `<tr style="border-bottom:1px solid var(--border-color);">
             <td style="padding:0.32rem;white-space:nowrap;">${esc(row.posting_date)}</td>
-            <td style="padding:0.32rem;white-space:nowrap;"><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${esc(row.voucher_no)}')">${esc(row.voucher_no)}</button>${row.cheque_no ? `<div style="font-size:0.67rem;color:var(--text-muted);">Ref: ${esc(row.cheque_no)}</div>` : ''}</td>
+            <td style="padding:0.32rem;white-space:nowrap;"><button type="button" class="acct-link-btn" onclick="openRefOrDesk('${escJs(row.voucher_no)}')">${esc(row.voucher_no)}</button>${row.cheque_no ? `<div style="font-size:0.67rem;color:var(--text-muted);">Ref: ${esc(row.cheque_no)}</div>` : ''}</td>
             <td style="padding:0.32rem;max-width:260px;overflow-wrap:anywhere;">${esc(row.description || '-')}</td>
             <td align="right" style="padding:0.32rem;font-weight:600;color:${amtColor};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(row.net))}</td>
             <td style="padding:0.32rem;">${clrCell}</td>
@@ -109,8 +102,8 @@
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
             <span>Bank Date: ${row.clearance_date ? `<strong>${esc(row.clearance_date)}</strong>` : '<em>Uncleared</em>'}</span>
             ${canW ? (row.is_cleared
-              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '')">Unmark</button>`
-              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${esc(row.voucher_no)}', '${esc(row.posting_date)}')">Clear</button>`) : ''}
+              ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${escJs(row.voucher_no)}', '')">Unmark</button>`
+              : `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="saveBrsClearance('${escJs(row.voucher_no)}', '${escJs(row.posting_date)}')">Clear</button>`) : ''}
           </div>
         </div>`).join('')}</div>`;
     } catch (_) {
@@ -174,10 +167,10 @@
         return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
-              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${esc(c.account)}')">${esc(c.account_name)}</button></strong>
+              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${escJs(c.account)}')">${esc(c.account_name)}</button></strong>
               <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}</div>
             </div>
-            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="setCcLimitPrompt('${esc(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
+            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="setCcLimitPrompt('${escJs(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
@@ -233,7 +226,7 @@
           <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} title="Include in Auto-Predict" onchange="togglePredictExclusionUI('voucher', '${esc(tx.voucher)}', !this.checked)">
           <span style="white-space:nowrap;color:var(--text-muted);">${esc(tx.date.slice(5))}</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(tx.remark)}">
-            <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openRefOrDesk('${esc(tx.voucher)}')">${esc(tx.voucher)}</button>
+            <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openRefOrDesk('${escJs(tx.voucher)}')">${esc(tx.voucher)}</button>
             ${tx.remark ? ` &middot; ${esc(tx.remark)}` : ''}
           </span>
           <strong style="white-space:nowrap;font-variant-numeric:tabular-nums;">${esc(inr(tx.amount))}</strong>
@@ -243,7 +236,7 @@
       const catStyle = c.excluded ? 'opacity:0.55;' : '';
       return `<details ${isOpen ? 'open' : ''} ontoggle="if(this.open){_openPredictCats.add('${esc(c.account)}')}else{_openPredictCats.delete('${esc(c.account)}')}" style="border:1px solid var(--border-color);border-radius:7px;padding:0.32rem 0.5rem;background:var(--bg-soft);${catStyle}">
         <summary style="cursor:pointer;display:flex;align-items:center;gap:0.45rem;list-style:none;font-size:0.77rem;">
-          <input type="checkbox" ${c.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} title="Include entire category in Auto-Predict" onclick="event.stopPropagation();togglePredictExclusionUI('account', '${esc(c.account)}', !this.checked)">
+          <input type="checkbox" ${c.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} title="Include entire category in Auto-Predict" onclick="event.stopPropagation();togglePredictExclusionUI('account', '${escJs(c.account)}', !this.checked)">
           <span style="flex:1;min-width:0;font-weight:600;${c.excluded ? 'text-decoration:line-through;' : ''}">${esc(c.account_name)} <span style="font-weight:400;color:var(--text-muted);font-size:0.7rem;">(${c.count} tx)</span></span>
           <strong style="font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(c.included_total))}</strong>
           ${c.included_total !== c.total ? `<span style="font-size:0.68rem;color:var(--text-muted);text-decoration:line-through;white-space:nowrap;">${esc(inr(c.total))}</span>` : ''}
@@ -273,7 +266,7 @@
       : '';
 
     const applyBtn = _predictCtx.targetInputId
-      ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="applyPredictedExpenseFromModal('${esc(_predictCtx.targetInputId)}', '${esc(_predictCtx.reloadFnName || '')}', ${Number(d.recommended || 0)})">Apply ${esc(inr(d.recommended))}/mo</button>`
+      ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="applyPredictedExpenseFromModal('${escJs(_predictCtx.targetInputId)}', '${escJs(_predictCtx.reloadFnName || '')}', ${Number(d.recommended || 0)})">Apply ${esc(inr(d.recommended))}/mo</button>`
       : '';
 
     body.innerHTML = `
@@ -397,7 +390,7 @@
       _lastPrediction = m;
       if (inp) inp.value = String(Math.round(m.recommended || 0));
       if (hint) {
-        hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openPredictLogicModal('${esc(targetInputId)}','${esc(reloadFnName || '')}')">How it&rsquo;s calculated</button>`;
+        hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openPredictLogicModal('${escJs(targetInputId)}','${escJs(reloadFnName || '')}')">How it&rsquo;s calculated</button>`;
       }
       toast(`Predicted monthly expense: ${inr(m.recommended)}`, 'success');
       if (reloadFnName && typeof window[reloadFnName] === 'function') window[reloadFnName]();

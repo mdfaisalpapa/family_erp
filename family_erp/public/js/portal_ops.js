@@ -1,18 +1,11 @@
 /* Household & Property Operations UI: Compliance, TNEB Paid/Auto-Match, Tenant Statement & Deposit Settle, Document Vault & Nominee Binder, Income Stability, FIRE Planner, Health Check, Quick Rule Learn & Deep Search */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   // ---------- 1. Property Compliance & Renewal Tracker ----------
   let _compCache = [];
@@ -45,7 +38,7 @@
             <td style="white-space:nowrap;">${esc(c.due_date)}</td>
             <td><span class="tx-badge ${stCls}">${esc(stTxt)}</span></td>
             <td class="num">${esc(inr(c.amount))}</td>
-            ${canW ? `<td class="num" style="white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="advanceComplianceUI('${esc(c.id)}')">Paid &rarr;</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" title="Book Family Due on behalf of property owner" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal('', ${Number(c.amount || 0)}, ${JSON.stringify((c.title || '') + (c.property ? ' - ' + c.property : '')).replace(/"/g, '&quot;')})">On Behalf</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openComplianceModal('${esc(c.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="deleteComplianceUI('${esc(c.id)}')">Del</button></td>` : ''}
+            ${canW ? `<td class="num" style="white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="advanceComplianceUI('${escJs(c.id)}')">Paid &rarr;</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" title="Book Family Due on behalf of property owner" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal('', ${Number(c.amount || 0)}, ${JSON.stringify((c.title || '') + (c.property ? ' - ' + c.property : '')).replace(/"/g, '&quot;')})">On Behalf</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openComplianceModal('${escJs(c.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="deleteComplianceUI('${escJs(c.id)}')">Del</button></td>` : ''}
           </tr>`;
         }).join('')}</tbody></table></div>`;
     } catch (_) {
@@ -130,9 +123,9 @@
     const info = _tnebPaidMap[rec.name];
     if (info) {
       const tip = `Paid ${info.paid_on || ''}${info.voucher ? ' (' + info.voucher + ')' : ''} — click to mark unpaid`;
-      return ` <button type="button" title="${esc(tip)}" onclick="event.stopPropagation();toggleTnebPaidUI('${esc(rec.name)}', 0)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--success-text);font-weight:700;font-size:0.72rem;">&#10003;</button>`;
+      return ` <button type="button" title="${esc(tip)}" onclick="event.stopPropagation();toggleTnebPaidUI('${escJs(rec.name)}', 0)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--success-text);font-weight:700;font-size:0.72rem;">&#10003;</button>`;
     }
-    return ` <button type="button" title="Unpaid — click to mark paid" onclick="event.stopPropagation();toggleTnebPaidUI('${esc(rec.name)}', 1)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--text-muted);opacity:0.45;font-size:0.68rem;">&#9675;</button>`;
+    return ` <button type="button" title="Unpaid — click to mark paid" onclick="event.stopPropagation();toggleTnebPaidUI('${escJs(rec.name)}', 1)" style="border:none;background:none;padding:0;cursor:pointer;color:var(--text-muted);opacity:0.45;font-size:0.68rem;">&#9675;</button>`;
   };
   window.toggleTnebPaidUI = async function (readingName, paid) {
     try {
@@ -271,7 +264,7 @@
         <td>${esc(v.nominee || '-')}</td>
         <td>${esc(v.contact || '-')}</td>
         <td>${v.expiry_date ? `${esc(v.expiry_date)}${v.days_left !== null && v.days_left <= 60 ? ` <span class="tx-badge status-pill-warning">${v.days_left}d</span>` : ''}` : '-'}</td>
-        ${canW ? `<td class="num"><button type="button" class="btn btn-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="openVaultModal('${esc(v.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="deleteVaultUI('${esc(v.id)}')">Del</button></td>` : ''}
+        ${canW ? `<td class="num"><button type="button" class="btn btn-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="openVaultModal('${escJs(v.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="deleteVaultUI('${escJs(v.id)}')">Del</button></td>` : ''}
       </tr>`).join('')}</tbody></table></div>`;
   };
 
@@ -394,7 +387,7 @@
     const shortNarr = narr.slice(0, 28);
     const shortAcct = acct.split(' - ')[0];
     bar.innerHTML = `<span style="flex:1;min-width:0;">Always map <strong>"${esc(shortNarr)}"</strong> &rarr; <strong>${esc(shortAcct)}</strong>?</span>
-      <button type="button" class="btn btn-primary" style="padding:0.2rem 0.55rem;font-size:0.72rem;white-space:nowrap;" onclick="quickLearnRuleUI('${esc(narr.replace(/'/g, '&#39;'))}','${esc(acct.replace(/'/g, '&#39;'))}','${esc(txType || 'Expense')}');document.getElementById('quick-learn-rule-bar').style.display='none';">Create Rule</button>
+      <button type="button" class="btn btn-primary" style="padding:0.2rem 0.55rem;font-size:0.72rem;white-space:nowrap;" onclick="quickLearnRuleUI('${escJs(narr.replace(/'/g, '&#39;'))}','${escJs(acct.replace(/'/g, '&#39;'))}','${escJs(txType || 'Expense')}');document.getElementById('quick-learn-rule-bar').style.display='none';">Create Rule</button>
       <button type="button" class="btn btn-outline" style="padding:0.15rem 0.4rem;font-size:0.72rem;" onclick="document.getElementById('quick-learn-rule-bar').style.display='none';">&times;</button>`;
     bar.style.display = 'flex';
   };
@@ -439,13 +432,13 @@
       const d = j.message || {};
       const parts = [];
       if ((d.transactions || []).length) {
-        parts.push('<div style="font-weight:700;margin:0.3rem 0;">Transactions</div>' + d.transactions.map((t) => `<div class="acct-row" style="cursor:pointer;" onclick="document.getElementById('deep-search-modal').classList.remove('open');if(typeof openRefOrDesk==='function') openRefOrDesk('${esc(t.name)}');"><div><strong>${esc(t.name)}</strong> · ${esc(t.posting_date)}<div style="font-size:0.7rem;color:var(--text-muted);">${esc(t.remark)}</div></div><strong>${esc(inr(t.amount))}</strong></div>`).join(''));
+        parts.push('<div style="font-weight:700;margin:0.3rem 0;">Transactions</div>' + d.transactions.map((t) => `<div class="acct-row" style="cursor:pointer;" onclick="document.getElementById('deep-search-modal').classList.remove('open');if(typeof openRefOrDesk==='function') openRefOrDesk('${escJs(t.name)}');"><div><strong>${esc(t.name)}</strong> · ${esc(t.posting_date)}<div style="font-size:0.7rem;color:var(--text-muted);">${esc(t.remark)}</div></div><strong>${esc(inr(t.amount))}</strong></div>`).join(''));
       }
       if ((d.meters || []).length) {
         parts.push('<div style="font-weight:700;margin:0.45rem 0 0.25rem;">TNEB Meters</div>' + d.meters.map((mt) => `<div class="acct-row" style="cursor:pointer;" onclick="document.getElementById('deep-search-modal').classList.remove('open');showTab('tneb');"><strong>${esc(mt.service_no)}</strong><span>${esc(mt.property)} (${esc(mt.owner_company)})</span></div>`).join(''));
       }
       if ((d.tenants || []).length) {
-        parts.push('<div style="font-weight:700;margin:0.45rem 0 0.25rem;">Tenants</div>' + d.tenants.map((tn) => `<div class="acct-row" style="cursor:pointer;" onclick="document.getElementById('deep-search-modal').classList.remove('open');openTenantStatementModal('${esc(tn.name)}');"><strong>${esc(tn.tenant)}</strong><span>${esc(tn.property)} (${esc(inr(tn.monthly_rent))}/mo)</span></div>`).join(''));
+        parts.push('<div style="font-weight:700;margin:0.45rem 0 0.25rem;">Tenants</div>' + d.tenants.map((tn) => `<div class="acct-row" style="cursor:pointer;" onclick="document.getElementById('deep-search-modal').classList.remove('open');openTenantStatementModal('${escJs(tn.name)}');"><strong>${esc(tn.tenant)}</strong><span>${esc(tn.property)} (${esc(inr(tn.monthly_rent))}/mo)</span></div>`).join(''));
       }
       out.innerHTML = parts.length ? parts.join('') : 'No matches found.';
     }, 260);

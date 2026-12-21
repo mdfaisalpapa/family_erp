@@ -90,8 +90,8 @@ def _configure_read_role(role_name, allow_desk=False):
 				frappe.permissions.update_permission_property(
 					dt, role_name, 0, ptype, val, validate=False
 				)
-			except Exception:
-				pass
+			except Exception as exc:
+				frappe.logger("family_erp").warning(f"Failed to update permission property {dt}/{role_name}/{ptype}: {exc}")
 
 	frappe.db.commit()
 	print(f"Configured strict Read + Report permissions for '{role_name}' (desk_access={1 if allow_desk else 0})")

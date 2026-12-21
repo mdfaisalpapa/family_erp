@@ -1,18 +1,11 @@
 /* Tier-2 bundle UI: All-Family Consolidated View, FX Converter, Loan/EMI Amortization & Prepay Simulator, Live MF NAVs, Cash Flow Calendar Grid */
 (function () {
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  }
-  function inr(n) {
-    const v = Number(n || 0);
-    return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
-  function getCsrf() {
-    return (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || ''));
-  }
-  function toast(msg, type) {
-    if (typeof window.showToast === 'function') window.showToast(msg, type || 'info');
-  }
+  const _core = window.FamilyPortalCore || {};
+  const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
+  const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
+  const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
 
   // ---------- 1. All-Family Consolidated View + FX Rate Converter ----------
   let _fxRates = { USD: 84.5, AED: 23.0, EUR: 91.0, GBP: 107.0, SGD: 63.0, INR: 1.0 };
@@ -255,9 +248,9 @@
             </div>
           </div>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;justify-content:flex-end;margin-top:0.15rem;">
-            <button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanPrepayModal('${esc(l.id)}')">What-if Prepay</button>
-            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanModal('${esc(l.id)}')">Edit</button>
-            <button type="button" class="btn btn-danger-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="deleteLoanUI('${esc(l.id)}')">Del</button>` : ''}
+            <button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanPrepayModal('${escJs(l.id)}')">What-if Prepay</button>
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanModal('${escJs(l.id)}')">Edit</button>
+            <button type="button" class="btn btn-danger-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="deleteLoanUI('${escJs(l.id)}')">Del</button>` : ''}
           </div>
         </div>`;
       }).join('')}</div>`;
@@ -356,7 +349,7 @@
       <div style="font-size:0.8rem;color:var(--text-muted);margin-bottom:0.6rem;"><strong>${esc(ln.name)}</strong> · Bal ${esc(inr(ln.principal))} @ ${ln.annual_rate}%</div>
       <div style="display:flex;gap:0.45rem;align-items:center;">
         <input type="number" id="prepay-amt-input" class="form-control" step="1000" min="1000" value="100000">
-        <button type="button" class="btn btn-primary" style="white-space:nowrap;" onclick="runPrepaySim('${esc(lid)}')">Simulate</button>
+        <button type="button" class="btn btn-primary" style="white-space:nowrap;" onclick="runPrepaySim('${escJs(lid)}')">Simulate</button>
       </div>
       <div id="prepay-sim-result" style="margin-top:0.8rem;font-size:0.82rem;color:var(--text-muted);">Click Simulate to see interest saved &amp; tenure cut.</div>
     </div>`;

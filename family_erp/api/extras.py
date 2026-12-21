@@ -206,7 +206,6 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			added += 1
 
 	frappe.db.set_default(key, json.dumps(items))
-	frappe.db.commit()
 	return {"ok": True, "added": added, "updated": updated, "total_holdings": len(items)}
 
 
@@ -293,7 +292,6 @@ def save_gyftr_config(voucher_account, discount_account):
 			frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
 	payload = {"voucher_account": str(voucher_account or "").strip(), "discount_account": str(discount_account or "").strip()}
 	frappe.db.set_default(_gyftr_key(company), json.dumps(payload))
-	frappe.db.commit()
 	return {"ok": True, **payload}
 
 
@@ -355,7 +353,6 @@ def seed_budgets_from_median(top_n=10):
 		doc.flags.ignore_permissions = True
 		doc.insert()
 		created.append({"name": doc.name, "account": acct, "limit": limit_amt})
-	frappe.db.commit()
 	return {"ok": True, "created_count": len(created), "created": created}
 
 
@@ -378,7 +375,6 @@ def clear_noise_unmatched_logs():
 		if any(n in fa for n in noise):
 			frappe.delete_doc("Email Statement Log", lg.name, ignore_permissions=True, force=True)
 			deleted += 1
-	frappe.db.commit()
 	return {"ok": True, "deleted": deleted}
 
 

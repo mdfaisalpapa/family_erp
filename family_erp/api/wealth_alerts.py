@@ -32,7 +32,6 @@ def _rd(key, default):
 
 def _wr(key, val):
 	frappe.db.set_default(key, json.dumps(val))
-	frappe.db.commit()
 
 
 # ---------- 1. Credit Card Reward Points Tracker ----------
@@ -382,7 +381,6 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 		ft.flags.ignore_permissions = True
 		ft.insert()
 		ft.submit()
-		frappe.db.commit()
 		return {"ok": True, "family_transaction": ft.name, "amount": amt, "owner_company": target_owner}
 	finally:
 		frappe.set_user(prev_user)

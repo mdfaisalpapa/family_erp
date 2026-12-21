@@ -171,6 +171,9 @@ after_install = "family_erp.setup.install.after_install"
 # ---------------
 
 scheduler_events = {
+	"hourly": [
+		"family_erp.tasks.email_statements.poll_and_import_alerts"
+	],
 	"daily": [
 		"family_erp.recurring.run_daily_recurring_transactions"
 	],

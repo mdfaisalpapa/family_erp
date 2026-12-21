@@ -427,7 +427,6 @@ def upload_statement_file(filename, content_b64, statement_rule):
 	log_doc.flags.ignore_permissions = True
 	log_doc.insert()
 	parse_statement_log(log_doc.name)
-	frappe.db.commit()
 	refreshed = frappe.get_doc("Email Statement Log", log_doc.name)
 	return {
 		"ok": True,
@@ -466,7 +465,6 @@ def bulk_tag_journal_entries(voucher_nos, tag):
 	for je_name in jes:
 		apply_tags_to_doc("Journal Entry", je_name, tags)
 
-	frappe.db.commit()
 	return {"ok": True, "updated": len(jes), "tags": tags}
 
 
@@ -498,7 +496,6 @@ def bulk_apply_rules_to_jes(voucher_nos):
 		if applied:
 			matched_count += 1
 
-	frappe.db.commit()
 	return {"ok": True, "scanned": len(jes), "matched": matched_count}
 
 
@@ -676,7 +673,6 @@ def move_budget_amount(from_budget, to_budget, amount):
 	dst.flags.ignore_permissions = True
 	src.save()
 	dst.save()
-	frappe.db.commit()
 	return {"ok": True, "from_limit": src.limit_amount, "to_limit": dst.limit_amount, "moved": amt}
 
 

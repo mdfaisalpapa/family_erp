@@ -166,7 +166,6 @@ def _read_loans(company):
 
 def _write_loans(company, items):
 	frappe.db.set_default(_loans_key(company), json.dumps(items))
-	frappe.db.commit()
 
 
 def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months):
@@ -383,8 +382,8 @@ def get_fx_rates(refresh=0):
 			parsed = json.loads(raw)
 			if isinstance(parsed, dict):
 				rates.update({k: flt(v) for k, v in parsed.items() if flt(v) > 0})
-		except Exception:
-			pass
+		except Exception as exc:
+			frappe.logger("family_erp").warning(f"Failed to parse FX rates JSON: {exc}")
 
 	live_error = ""
 	if int(flt(refresh)):
@@ -398,7 +397,6 @@ def get_fx_rates(refresh=0):
 					rates[cur] = round(1.0 / val, 4)
 			rates["INR"] = 1.0
 			frappe.db.set_default(key, json.dumps(rates))
-			frappe.db.commit()
 		except Exception as e:
 			live_error = str(e)
 
@@ -425,10 +423,9 @@ def save_fx_rate(currency, rate):
 			parsed = json.loads(raw)
 			if isinstance(parsed, dict):
 				rates.update({k: flt(v) for k, v in parsed.items() if flt(v) > 0})
-		except Exception:
-			pass
+		except Exception as exc:
+			frappe.logger("family_erp").warning(f"Failed to parse FX rates JSON: {exc}")
 	rates[cur] = val
 	rates["INR"] = 1.0
 	frappe.db.set_default(key, json.dumps(rates))
-	frappe.db.commit()
 	return {"ok": True, "currency": cur, "rate": val, "rates": rates}

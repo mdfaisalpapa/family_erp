@@ -326,7 +326,6 @@ def _read_holdings(company):
 
 def _write_holdings(company, items):
 	frappe.db.set_default(_holdings_key(company), json.dumps(items))
-	frappe.db.commit()
 
 
 @frappe.whitelist()

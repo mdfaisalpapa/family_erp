@@ -40,7 +40,6 @@ def _read_dv_json(key, default):
 
 def _write_dv_json(key, val):
 	frappe.db.set_default(key, json.dumps(val))
-	frappe.db.commit()
 
 
 # ---------- 1. Property Compliance & Renewal Tracker ----------
@@ -66,8 +65,8 @@ def get_compliance_items():
 					urgency = "overdue"
 				elif days_left <= 30:
 					urgency = "due_soon"
-			except Exception:
-				pass
+			except Exception as exc:
+				frappe.logger("family_erp").warning(f"Invalid due date in household_ops: {exc}")
 		enriched.append({**it, "days_left": days_left, "urgency": urgency})
 	enriched.sort(key=lambda x: (x["days_left"] is None, x["days_left"] if x["days_left"] is not None else 9999))
 	return {
@@ -303,8 +302,8 @@ def get_vault_items():
 		if exp:
 			try:
 				days_left = (getdate(exp) - now_d).days
-			except Exception:
-				pass
+			except Exception as exc:
+				frappe.logger("family_erp").warning(f"Invalid expiry date in household_ops: {exc}")
 		enriched.append({**it, "days_left": days_left})
 	enriched.sort(key=lambda x: (x.get("category") or "", x.get("title") or ""))
 	return {
@@ -379,7 +378,6 @@ def upload_vault_file(filename, content_base64):
 	})
 	fdoc.flags.ignore_permissions = True
 	fdoc.insert()
-	frappe.db.commit()
 	return {"ok": True, "file_url": fdoc.file_url, "file_name": fdoc.file_name}
 
 
@@ -411,7 +409,6 @@ def quick_learn_rule(narration, account, tx_type="Expense"):
 	})
 	doc.flags.ignore_permissions = True
 	doc.insert()
-	frappe.db.commit()
 	return {"ok": True, "created": True, "name": doc.name, "keyword": token, "title": title}
 
 
@@ -562,8 +559,8 @@ def run_health_check():
 				newest = max(files, key=os.path.getmtime)
 				import datetime
 				last_backup = datetime.datetime.fromtimestamp(os.path.getmtime(newest)).strftime("%Y-%m-%d %H:%M")
-	except Exception:
-		pass
+	except Exception as exc:
+		frappe.logger("family_erp").warning(f"Failed to check last local DB backup: {exc}")
 	checks.append({"label": "Last Local DB Backup", "value": last_backup, "status": "ok" if last_backup != "Not found" else "warn", "hint": "Run bench backup periodically."})
 
 	return {"ok": True, "checks": checks}
