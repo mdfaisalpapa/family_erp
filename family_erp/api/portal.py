@@ -27,6 +27,33 @@ from family_erp.api.portal_common import (
 CREDIT_CARD_SQL = "(acc.account_name LIKE 'Credit Card%%' OR acc.parent_account LIKE '%%Credit Card%%')"
 
 
+_REFUND_OF_RE = re.compile(r"\[Refund of:\s*([A-Za-z0-9._-]+)\]", re.IGNORECASE)
+_FIREFLY_PREFIX_RE = re.compile(r"^\s*\[Firefly\s*#?\d+\]\s*", re.IGNORECASE)
+_CAT_TAGS_SUFFIX_RE = re.compile(r"\s*\|\s*Cat:.*$", re.IGNORECASE)
+
+
+def _extract_refund_of_voucher(text):
+	if not text:
+		return ""
+	m = _REFUND_OF_RE.search(str(text))
+	return m.group(1).strip() if m else ""
+
+
+def _strip_refund_of_marker(text):
+	if not text:
+		return ""
+	return re.sub(r"\s*\[Refund of:\s*[A-Za-z0-9._-]+\]\s*", " ", str(text), flags=re.IGNORECASE).strip()
+
+
+def _normalize_narration_for_match(text):
+	s = _strip_refund_of_marker(text or "")
+	s = _FIREFLY_PREFIX_RE.sub("", s)
+	s = _CAT_TAGS_SUFFIX_RE.sub("", s)
+	s = re.sub(r"\[Ref[^\]]*\]", " ", s, flags=re.IGNORECASE)
+	s = re.sub(r"[^a-z0-9\s]", " ", s.lower())
+	return re.sub(r"\s+", " ", s).strip()
+
+
 def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 	debits = [r for r in jea_rows if flt(r.debit) > 0]
 	credits = [r for r in jea_rows if flt(r.credit) > 0]
@@ -74,6 +101,12 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 	else:
 		inferred_type = "Transfer"
 
+	desc_text = je.user_remark or je.remark or ""
+	tags_list = _parse_csv_list(je.get("_user_tags"))
+	refund_of_voucher = _extract_refund_of_voucher(desc_text)
+	has_refund_tag = any(t.lower() == "refund" for t in tags_list)
+	is_refund = bool(has_refund_tag or refund_of_voucher)
+
 	return {
 		"name": je.name,
 		"voucher": je.name,
@@ -87,9 +120,11 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 		"to_account": to_account,
 		"destination_account": to_account,
 		"to_account_name": to_account_name,
-		"description": je.user_remark or je.remark or "",
+		"description": desc_text,
 		"attachments_count": attachments_count,
-		"tags": _parse_csv_list(je.get("_user_tags")),
+		"tags": tags_list,
+		"is_refund": is_refund,
+		"refund_of_voucher": refund_of_voucher,
 		"is_family_tx": bool(family_tx),
 		"is_family_primary": bool(family_tx and family_tx.get("primary_journal_entry") == je.name),
 		"family_transaction": family_tx.get("name") if family_tx else "",
@@ -944,6 +979,88 @@ def create_transaction(
 	}
 
 
+@frappe.whitelist()
+def find_refund_expense_candidates(account="", narration="", before_date=None, exclude_voucher="", limit=15):
+	"""
+	Find previous submitted Expense Journal Entries from the same payment account
+	matching the given narration, ranked by similarity for linking a refund.
+	"""
+	company, _can_write = _resolve_portal_company()
+	account = (account or "").strip()
+	exclude_voucher = (exclude_voucher or "").strip()
+	limit = min(max(cint(limit) or 15, 1), 50)
+
+	conds = ["je.company = %(company)s", "je.docstatus = 1"]
+	params = {"company": company}
+	if exclude_voucher:
+		conds.append("je.name != %(exclude_voucher)s")
+		params["exclude_voucher"] = exclude_voucher
+	if before_date:
+		conds.append("je.posting_date <= %(before_date)s")
+		params["before_date"] = str(getdate(before_date))
+	if account:
+		conds.append(
+			"""EXISTS (
+				SELECT 1 FROM `tabJournal Entry Account` j
+				WHERE j.parent = je.name AND j.account = %(account)s AND j.credit > 0
+			)"""
+		)
+		params["account"] = account
+
+	je_rows = frappe.db.sql(
+		f"""
+		SELECT je.name, je.posting_date, je.user_remark, je.remark, je._user_tags
+		FROM `tabJournal Entry` je
+		WHERE {' AND '.join(conds)}
+		ORDER BY je.posting_date DESC, je.creation DESC
+		LIMIT 250
+		""",
+		params,
+		as_dict=True,
+	)
+	hydrated = _hydrate_je_list(je_rows)
+	expenses = [item for item in hydrated if item.get("tx_type") == "Expense"]
+
+	norm_query = _normalize_narration_for_match(narration)
+	query_tokens = {w for w in norm_query.split() if len(w) >= 3}
+
+	scored = []
+	for item in expenses:
+		norm_desc = _normalize_narration_for_match(item.get("description") or "")
+		score = 0
+		match_kind = "same_account"
+		if norm_query and norm_desc:
+			if norm_query == norm_desc:
+				score = 100
+				match_kind = "exact"
+			elif norm_query in norm_desc or norm_desc in norm_query:
+				score = 80
+				match_kind = "exact"
+			elif query_tokens:
+				desc_tokens = {w for w in norm_desc.split() if len(w) >= 3}
+				overlap = query_tokens & desc_tokens
+				if overlap:
+					score = int(round(60 * len(overlap) / max(len(query_tokens), 1)))
+					match_kind = "similar"
+		scored.append({
+			"name": item["name"],
+			"posting_date": item["posting_date"],
+			"amount": item["amount"],
+			"from_account": item["from_account"],
+			"from_account_name": item["from_account_name"],
+			"to_account": item["to_account"],
+			"to_account_name": item["to_account_name"],
+			"description": item["description"],
+			"match_score": score,
+			"match_kind": match_kind,
+		})
+
+	scored.sort(key=lambda x: (-x["match_score"], x["posting_date"] or ""), reverse=False)
+	# Ensure descending date within same score bucket
+	scored.sort(key=lambda x: (x["match_score"], x["posting_date"] or ""), reverse=True)
+	return {"items": scored[:limit], "query": norm_query}
+
+
 @frappe.whitelist(methods=["POST"])
 def update_transaction(
 	voucher,
@@ -957,6 +1074,8 @@ def update_transaction(
 	family_company=None,
 	family_tx_type=None,
 	splits=None,
+	is_refund=0,
+	refund_of_voucher=None,
 ):
 	"""
 	Updates a submitted Journal Entry by cancelling it and creating/submitting an updated
@@ -1046,6 +1165,19 @@ def update_transaction(
 
 	new_desc = (old_je.user_remark or old_je.remark or "") if description is None else str(description).strip()
 	tags_list = hydrated_old.get("tags", []) if tags is None else _parse_csv_list(tags)
+
+	refund_flag = cint(is_refund)
+	refund_ref = (refund_of_voucher or "").strip()
+	if refund_flag:
+		if refund_ref:
+			if not frappe.db.exists("Journal Entry", {"name": refund_ref, "company": company, "docstatus": 1}):
+				frappe.throw(_("Linked Expense Journal Entry '{0}' was not found in '{1}'.").format(refund_ref, company))
+			new_desc = _strip_refund_of_marker(new_desc)
+			new_desc = f"{new_desc} [Refund of: {refund_ref}]".strip()
+		if not any(t.lower() == "refund" for t in tags_list):
+			tags_list.append("Refund")
+	elif refund_of_voucher is not None:
+		new_desc = _strip_refund_of_marker(new_desc)
 	raw_tx_type = (tx_type or "").strip()
 	if raw_tx_type.lower() == "regular":
 		norm_type = "Regular"

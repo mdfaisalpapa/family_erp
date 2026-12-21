@@ -150,6 +150,23 @@ def _pipe_tokens(raw_val):
 	return [tok.strip().lower() for tok in raw_val.split("|") if tok.strip()]
 
 
+_BLANK_ACCT_TOKENS = {"blank", "empty", "(blank)", "none"}
+
+
+def _match_account_trigger(acct_val, raw_val):
+	"""Matches an account against a value or pipe-separated list (e.g. 'blank | (no name) - FH')."""
+	val_s = "" if raw_val is None else str(raw_val).strip()
+	if not val_s:
+		return acct_val == ""
+	for tok in _pipe_tokens(val_s):
+		if tok in _BLANK_ACCT_TOKENS:
+			if acct_val == "":
+				return True
+		elif acct_val == tok:
+			return True
+	return False
+
+
 def _match_trigger(trigger, payload):
 	t_type = (trigger.get("trigger_type") or "").strip()
 	raw_val = "" if trigger.get("trigger_value") is None else str(trigger.get("trigger_value")).strip()
@@ -179,9 +196,9 @@ def _match_trigger(trigger, payload):
 		tokens = _pipe_tokens(raw_val)
 		matched = any(desc_l.endswith(tok) for tok in tokens)
 	elif t_type == "source_account_is":
-		matched = src_acct == val_l
+		matched = _match_account_trigger(src_acct, raw_val)
 	elif t_type == "destination_account_is":
-		matched = dst_acct == val_l
+		matched = _match_account_trigger(dst_acct, raw_val)
 	elif t_type == "notes_contains":
 		tokens = _pipe_tokens(raw_val)
 		matched = any(tok in notes_l for tok in tokens)

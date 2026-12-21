@@ -9,7 +9,7 @@ from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import cint, flt, today
 
 from family_erp.api.portal_common import parse_json_dict as _parse_json_dict
-from family_erp.api.portal_common import require_system_manager
+from family_erp.api.portal_common import require_portal_write, resolve_portal_company
 from family_erp.utils.rules_engine import (
 	clear_rules_cache,
 	compute_all_rule_conflicts,
@@ -82,9 +82,8 @@ def get_automation_rules():
 	"""
 	Returns all Family Rule Groups (ordered by sort_order ASC, title ASC) with their nested
 	Family Automation Rules (ordered by sort_order ASC, title ASC), triggers, and actions.
-	Global across companies — restricted to System Manager.
 	"""
-	require_system_manager()
+	resolve_portal_company()
 
 	groups = frappe.get_all(
 		"Family Rule Group",
@@ -184,7 +183,7 @@ def get_automation_rules():
 @frappe.whitelist(methods=["POST"])
 def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates/conflicts."""
-	require_system_manager()
+	require_portal_write()
 	data = _parse_json_dict(rule_data)
 	excl = (exclude_name or data.get("name") or "").strip() or None
 	existing = _load_all_serialized_rules()
@@ -195,7 +194,7 @@ def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 @frappe.whitelist(methods=["POST"])
 def save_automation_rule(rule_data, allow_conflicts=0):
 	"""Creates or updates a Family Automation Rule with validation and conflict detection."""
-	require_system_manager("Only System Managers can modify global automation rules.")
+	require_portal_write("You do not have write permission to modify automation rules.")
 
 	data = _parse_json_dict(rule_data)
 	rule_name = (data.get("name") or data.get("rule_name") or "").strip()
@@ -287,7 +286,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 @frappe.whitelist(methods=["POST"])
 def delete_automation_rule(rule_name):
 	"""Deletes a Family Automation Rule and clears the rules cache."""
-	require_system_manager("Only System Managers can delete global automation rules.")
+	require_portal_write("You do not have write permission to delete automation rules.")
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
@@ -297,7 +296,7 @@ def delete_automation_rule(rule_name):
 
 
 def _toggle_rule_doc(doctype, docname, is_active):
-	require_system_manager("Only System Managers can modify global automation rules.")
+	require_portal_write("You do not have write permission to modify automation rules.")
 	if not docname or not frappe.db.exists(doctype, docname):
 		frappe.throw(_("{0} '{1}' does not exist.").format(doctype, docname), frappe.DoesNotExistError)
 
@@ -324,7 +323,7 @@ def toggle_rule_group(group_name, is_active):
 @frappe.whitelist(methods=["POST"])
 def save_rule_group(group_data):
 	"""Creates or updates a Family Rule Group from the portal and clears the rules cache."""
-	require_system_manager("Only System Managers can modify global rule groups.")
+	require_portal_write("You do not have write permission to modify rule groups.")
 
 	data = _parse_json_dict(group_data)
 	name = (data.get("name") or "").strip()
@@ -367,7 +366,7 @@ def save_rule_group(group_data):
 @frappe.whitelist(methods=["POST"])
 def delete_rule_group(group_name):
 	"""Deletes an empty Family Rule Group from the portal and clears the rules cache."""
-	require_system_manager("Only System Managers can delete global rule groups.")
+	require_portal_write("You do not have write permission to delete rule groups.")
 
 	group_name = (group_name or "").strip()
 	if not group_name or not frappe.db.exists("Family Rule Group", group_name):
@@ -394,7 +393,7 @@ def test_automation_rule(rule_name, limit=25):
 	"""
 	from family_erp.api.portal import _hydrate_je_list
 
-	company = require_system_manager()
+	company = require_portal_write()
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
@@ -466,7 +465,7 @@ def test_automation_rule(rule_name, limit=25):
 @frappe.whitelist(methods=["POST"])
 def preview_automation_rule(rule_data, limit=5000):
 	"""Dry-run an unsaved or edited automation rule against recent pending staged rows and Journal Entries."""
-	company = require_system_manager()
+	company = require_portal_write()
 	data = _parse_json_dict(rule_data)
 	triggers = [t for t in (data.get("triggers") or []) if (t.get("trigger_value") or "").strip()]
 	if not triggers:
@@ -642,7 +641,7 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 	"""
 	from family_erp.api.portal import update_transaction
 
-	company = require_system_manager("Only System Managers can apply global automation rules.")
+	company = require_portal_write("You do not have write permission to apply automation rules.")
 	rule_name = (rule_name or "").strip()
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Automation Rule not found."), frappe.DoesNotExistError)

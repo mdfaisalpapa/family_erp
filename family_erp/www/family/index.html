@@ -2401,6 +2401,10 @@
             <div class="tx-detail-lbl">Description / Remarks</div>
             <div class="tx-detail-val" id="txd-desc"></div>
           </div>
+          <div class="tx-detail-cell" id="txd-refund-row" style="grid-column: 1 / -1; display: none; background: #fffbeb; border-color: #fde68a;">
+            <div class="tx-detail-lbl" style="color: #92400e;">Refund Of Original Expense</div>
+            <div class="tx-detail-val" id="txd-refund-of"></div>
+          </div>
           <div class="tx-detail-cell" style="grid-column: 1 / -1;">
             <div class="tx-detail-lbl">Tags</div>
             <div class="tx-detail-val" id="txd-tags"></div>
@@ -2430,6 +2434,7 @@
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.6rem; flex-wrap: wrap; margin-top: 0.9rem;">
           <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;" id="txd-write-actions">
             <button type="button" class="btn btn-primary" onclick="switchTxDetailToEdit()">Edit</button>
+            <button type="button" class="btn btn-outline" onclick="if(currentDetailVoucher){const v=currentDetailVoucher;closeTxDetailModal();openCreateRuleFromTx(v);}">Create Rule</button>
             <button type="button" class="btn btn-danger-outline" onclick="deleteFromTxDetailModal()">Delete</button>
           </div>
           <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
@@ -2450,6 +2455,19 @@
             <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxDetailEditType('Transfer', this)">Transfer</button>
             <button type="button" class="pill-btn" id="txd-edit-btn-family" data-type="Family" onclick="setTxDetailEditType('Family', this)" style="display: none;">Family</button>
           </div>
+          <label style="display:inline-flex;align-items:center;gap:0.4rem;margin-top:0.5rem;font-size:0.8rem;font-weight:600;color:#92400e;cursor:pointer;">
+            <input type="checkbox" id="txd-edit-is-refund" onchange="toggleEditTxRefundMode(this.checked)"> This is a Refund transaction (offset an Expense account &amp; link original entry)
+          </label>
+        </div>
+        <div id="txd-edit-refund-box" style="display:none;margin-bottom:0.75rem;padding:0.65rem 0.75rem;border:1px solid #fde68a;border-radius:8px;background:#fffbeb;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;margin-bottom:0.4rem;flex-wrap:wrap;">
+            <span style="font-size:0.78rem;font-weight:700;color:#92400e;">Link Original Expense Entry</span>
+            <button type="button" class="btn btn-outline" style="padding:0.18rem 0.55rem;font-size:0.74rem;background:white;" onclick="fetchRefundExpenseCandidates()">Find Matching Expenses</button>
+          </div>
+          <select id="txd-edit-refund-of" class="form-control" style="font-size:0.8rem;background:white;" onchange="onSelectRefundExpenseCandidate(this.value)">
+            <option value="">-- Optional: Select original expense entry --</option>
+          </select>
+          <div id="txd-edit-refund-hint" style="font-size:0.72rem;color:#92400e;margin-top:0.3rem;">Selecting an expense automatically sets the Refund Category (From account) to that expense's account.</div>
         </div>
         <div class="form-field">
           <label for="txd-edit-amount">Amount (supports math like 120+85 or 500*2)</label>
@@ -2608,11 +2626,15 @@
     function txBadgeHtml(txType, txObj) {
       const raw = (txType || 'Transfer').trim();
       const base = '<span class="tx-badge tx-badge-' + escHtml(raw) + '">' + escHtml(txTypeLabel(raw)) + '</span>';
+      let extra = '';
+      if (txObj && txObj.is_refund) {
+        extra += ' <span class="tx-badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;">Refund</span>';
+      }
       if (txObj && txObj.is_family_tx) {
         const famTip = txObj.family_company ? ' title="' + escHtml(txObj.family_company) + '"' : '';
-        return base + ' <span class="tx-badge" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;"' + famTip + '>Family</span>';
+        extra += ' <span class="tx-badge" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;"' + famTip + '>Family</span>';
       }
-      return base;
+      return base + extra;
     }
 
     function showToast(msg, type) {
@@ -6599,6 +6621,22 @@ function _hasRuleForLog(log) {
       document.getElementById('txd-to').innerHTML = _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false);
       document.getElementById('txd-desc').textContent = tx.description || '-';
 
+      const refundRow = document.getElementById('txd-refund-row');
+      const refundOfEl = document.getElementById('txd-refund-of');
+      if (refundRow && refundOfEl) {
+        if (tx.is_refund || tx.refund_of_voucher) {
+          refundRow.style.display = 'block';
+          if (tx.refund_of_voucher) {
+            refundOfEl.innerHTML = '<button type="button" class="acct-link-btn" style="font-weight:700;color:#92400e;" data-vno="' + escHtml(tx.refund_of_voucher) + '" onclick="openLinkedRefundExpense(this.dataset.vno)">' + escHtml(tx.refund_of_voucher) + ' &rarr;</button>';
+          } else {
+            refundOfEl.innerHTML = '<span style="color:#92400e;font-weight:400;">Not linked yet — click <strong>Edit</strong> to link the original expense entry.</span>';
+          }
+        } else {
+          refundRow.style.display = 'none';
+          refundOfEl.innerHTML = '';
+        }
+      }
+
       const tagsEl = document.getElementById('txd-tags');
       const tags = tx.tags || [];
       tagsEl.innerHTML = tags.length
@@ -6808,9 +6846,14 @@ function _hasRuleForLog(log) {
           _fillEditSelect(fromSel, formOptionsCache.bank_cash, curFrom);
           _fillEditSelect(toSel, formOptionsCache.expense, curTo);
         } else if (type === 'Income') {
-          if (fromLbl) fromLbl.textContent = 'Income Account';
+          const isRefundOn = Boolean(document.getElementById('txd-edit-is-refund')?.checked);
+          if (fromLbl) fromLbl.textContent = isRefundOn ? 'Refund Category (Expense / Income Account)' : 'Income Account';
           if (toLbl) toLbl.textContent = 'Deposit To (Bank/Cash/Card)';
-          _fillEditSelect(fromSel, formOptionsCache.income, curFrom);
+          const fromList = isRefundOn
+            ? (formOptionsCache.expense || []).map(a => ({ name: a.name, account_name: (a.account_name || a.name) + ' [Expense]' }))
+                .concat((formOptionsCache.income || []).map(a => ({ name: a.name, account_name: (a.account_name || a.name) + ' [Income]' })))
+            : formOptionsCache.income;
+          _fillEditSelect(fromSel, fromList, curFrom);
           _fillEditSelect(toSel, formOptionsCache.bank_cash, curTo);
         } else {
           if (fromLbl) fromLbl.textContent = 'From Account';
@@ -6819,6 +6862,106 @@ function _hasRuleForLog(log) {
           _fillEditSelect(fromSel, allTransfer, curFrom);
           _fillEditSelect(toSel, allTransfer, curTo);
         }
+      }
+    }
+
+    let refundCandidatesCache = [];
+
+    async function openLinkedRefundExpense(voucherNo) {
+      if (!voucherNo) return;
+      if (txCacheByVoucher[voucherNo]) {
+        openTxDetailModal(voucherNo);
+        return;
+      }
+      try {
+        const res = await fetch(apiUrl('get_transactions', { search: voucherNo, limit: 5, offset: 0 }), { credentials: 'same-origin' });
+        const json = await res.json();
+        const found = (json.message && json.message.items || []).find(x => x.name === voucherNo);
+        if (!found) { showToast('Linked expense ' + voucherNo + ' not found', 'error'); return; }
+        txCacheByVoucher[found.name] = found;
+        openTxDetailModal(found.name);
+      } catch (e) {
+        showToast('Failed to load linked expense', 'error');
+      }
+    }
+
+    function toggleEditTxRefundMode(enabled) {
+      const box = document.getElementById('txd-edit-refund-box');
+      if (box) box.style.display = enabled ? 'block' : 'none';
+      if (enabled && txDetailEditType !== 'Income') {
+        const curFrom = document.getElementById('txd-edit-from')?.value || '';
+        const curTo = document.getElementById('txd-edit-to')?.value || '';
+        setTxDetailEditType('Income', null, curFrom, curTo);
+      } else {
+        setTxDetailEditType(txDetailEditType, null);
+      }
+      if (enabled) {
+        fetchRefundExpenseCandidates();
+      }
+    }
+
+    async function fetchRefundExpenseCandidates(preselectVoucher) {
+      const sel = document.getElementById('txd-edit-refund-of');
+      const hint = document.getElementById('txd-edit-refund-hint');
+      if (!sel) return;
+      const acct = (document.getElementById('txd-edit-to')?.value || '').trim();
+      const desc = (document.getElementById('txd-edit-desc')?.value || '').trim();
+      const dt = (document.getElementById('txd-edit-date')?.value || '').trim();
+      const curVoucher = (document.getElementById('txd-edit-voucher')?.value || '').trim();
+      sel.innerHTML = '<option value="">Searching matching expenses...</option>';
+      try {
+        const params = { account: acct, narration: desc, before_date: dt, exclude_voucher: curVoucher, limit: 20 };
+        const res = await fetch(apiUrl('find_refund_expense_candidates', params), { credentials: 'same-origin' });
+        const json = await res.json();
+        refundCandidatesCache = (json.message && json.message.items) ? json.message.items : [];
+        let selectedVal = preselectVoucher !== undefined ? preselectVoucher : (sel.dataset.pendingVoucher || '');
+        sel.dataset.pendingVoucher = '';
+        if (!refundCandidatesCache.length) {
+          sel.innerHTML = '<option value="">No previous expense entries found on this account</option>';
+          if (hint) hint.textContent = 'No matching expense entries found on this payment account. You can still pick an Expense account above.';
+          return;
+        }
+        const topExact = refundCandidatesCache.find(c => c.match_kind === 'exact');
+        let autoSelected = false;
+        if (!selectedVal && topExact) {
+          selectedVal = topExact.name;
+          autoSelected = true;
+        }
+        sel.innerHTML = '<option value="">-- Optional: Select original expense entry --</option>' +
+          refundCandidatesCache.map(c => {
+            const tag = c.match_kind === 'exact' ? '[MATCH] ' : (c.match_kind === 'similar' ? '[SIMILAR] ' : '');
+            const label = tag + fmtDate(c.posting_date) + ' • ' + fmtInr(c.amount) + ' • ' + (c.to_account_name || c.to_account) + ' — ' + String(c.description || '').slice(0, 50) + ' (' + c.name + ')';
+            return '<option value="' + escHtml(c.name) + '"' + (c.name === selectedVal ? ' selected' : '') + '>' + escHtml(label) + '</option>';
+          }).join('');
+        if (autoSelected) {
+          onSelectRefundExpenseCandidate(selectedVal);
+          if (hint) {
+            hint.textContent = 'Auto-selected exact match ' + topExact.name + ' (' + fmtDate(topExact.posting_date) + ', ' + fmtInr(topExact.amount) + '). From account set to "' + (topExact.to_account_name || topExact.to_account) + '" — change the dropdown to link a different entry.';
+          }
+        } else {
+          const matchCount = refundCandidatesCache.filter(c => c.match_kind === 'exact' || c.match_kind === 'similar').length;
+          if (hint) {
+            hint.textContent = matchCount
+              ? ('Found ' + matchCount + ' narration match(es) on this account. Selecting one auto-sets the From account to its expense category.')
+              : ('Showing ' + refundCandidatesCache.length + ' recent expense(s) on this account. Selecting one auto-sets the From account to its expense category.');
+          }
+        }
+      } catch (e) {
+        sel.innerHTML = '<option value="">Failed to load matching expenses</option>';
+      }
+    }
+
+    function onSelectRefundExpenseCandidate(voucherNo) {
+      if (!voucherNo) return;
+      const cand = refundCandidatesCache.find(c => c.name === voucherNo);
+      if (!cand || !cand.to_account) return;
+      const fromSel = document.getElementById('txd-edit-from');
+      const curTo = document.getElementById('txd-edit-to')?.value || '';
+      setTxDetailEditType('Income', null, cand.to_account, curTo);
+      if (fromSel) fromSel.value = cand.to_account;
+      const hint = document.getElementById('txd-edit-refund-hint');
+      if (hint) {
+        hint.textContent = 'Linked to ' + cand.name + ' (' + fmtDate(cand.posting_date) + ', ' + fmtInr(cand.amount) + '). From account set to "' + (cand.to_account_name || cand.to_account) + '".';
       }
     }
 
@@ -6888,7 +7031,18 @@ function _hasRuleForLog(log) {
       document.getElementById('txd-edit-desc').value = tx.description || '';
       setSelectedTags('txd-edit-tags', tx.tags || []);
       renderEditTagChips();
-      setTxDetailEditType(initType, null, initFrom, initTo);
+      const refundChk = document.getElementById('txd-edit-is-refund');
+      const refundBox = document.getElementById('txd-edit-refund-box');
+      const refundSel = document.getElementById('txd-edit-refund-of');
+      const isRefundInit = Boolean(tx.is_refund || tx.refund_of_voucher);
+      if (refundChk) refundChk.checked = isRefundInit;
+      if (refundBox) refundBox.style.display = isRefundInit ? 'block' : 'none';
+      if (refundSel) {
+        refundSel.value = tx.refund_of_voucher || '';
+        refundSel.dataset.pendingVoucher = tx.refund_of_voucher || '';
+      }
+      setTxDetailEditType(isRefundInit ? 'Income' : initType, null, initFrom, initTo);
+      if (isRefundInit) fetchRefundExpenseCandidates(tx.refund_of_voucher || '');
 
       document.getElementById('tx-detail-view').style.display = 'none';
       document.getElementById('tx-detail-edit').style.display = 'block';
@@ -6926,7 +7080,9 @@ function _hasRuleForLog(log) {
             tags: getSelectedTagsCsv('txd-edit-tags'),
             tx_type: txDetailEditType,
             family_company: isFam ? document.getElementById('txd-edit-family-company').value : null,
-            family_tx_type: isFam ? document.getElementById('txd-edit-family-tx-type').value : null
+            family_tx_type: isFam ? document.getElementById('txd-edit-family-tx-type').value : null,
+            is_refund: document.getElementById('txd-edit-is-refund')?.checked ? 1 : 0,
+            refund_of_voucher: document.getElementById('txd-edit-is-refund')?.checked ? (document.getElementById('txd-edit-refund-of')?.value || '') : ''
           })
         });
         const json = await res.json();
