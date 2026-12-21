@@ -3176,6 +3176,81 @@ def get_statement_logs(limit=100, offset=0):
 
 
 @frappe.whitelist()
+def get_statement_log_email(log_name):
+	"""Return the full original email (HTML/text + attachments) for an Email Statement Log."""
+	company, _can_write = _resolve_portal_company()
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+
+	mid = (log_doc.message_id or "").strip()
+	comm_name = None
+	if mid:
+		comm_name = frappe.db.get_value("Communication", {"message_id": mid}, "name")
+		if not comm_name and frappe.db.exists("Communication", mid):
+			comm_name = mid
+
+	if not comm_name:
+		atts = []
+		if log_doc.attachment_file:
+			atts.append({
+				"file_name": log_doc.attachment_file.split("/")[-1],
+				"file_url": log_doc.attachment_file,
+			})
+		return {
+			"found": False,
+			"log_name": log_doc.name,
+			"subject": log_doc.subject or "",
+			"sender": log_doc.from_address or "",
+			"communication_date": str(log_doc.received_on) if log_doc.received_on else "",
+			"content": "",
+			"text_content": log_doc.error_log or "",
+			"attachments": atts,
+		}
+
+	comm = frappe.get_doc("Communication", comm_name)
+	files = frappe.get_all(
+		"File",
+		filters={"attached_to_doctype": "Communication", "attached_to_name": comm.name},
+		fields=["name", "file_name", "file_url", "file_size"],
+		order_by="creation asc",
+	)
+	attachments = []
+	seen_urls = set()
+	for f in files:
+		if f.file_url:
+			seen_urls.add(f.file_url)
+			attachments.append({
+				"name": f.name,
+				"file_name": f.file_name or f.file_url.split("/")[-1],
+				"file_url": f.file_url,
+				"file_size": int(f.file_size or 0),
+			})
+	if log_doc.attachment_file and log_doc.attachment_file not in seen_urls:
+		attachments.insert(0, {
+			"file_name": log_doc.attachment_file.split("/")[-1],
+			"file_url": log_doc.attachment_file,
+			"file_size": 0,
+		})
+
+	return {
+		"found": True,
+		"log_name": log_doc.name,
+		"comm_name": comm.name,
+		"subject": comm.subject or log_doc.subject or "",
+		"sender": comm.sender or log_doc.from_address or "",
+		"recipients": comm.recipients or "",
+		"cc": comm.cc or "",
+		"communication_date": str(comm.communication_date or log_doc.received_on or ""),
+		"content": comm.content or "",
+		"text_content": comm.text_content or "",
+		"attachments": attachments,
+	}
+
+
+@frappe.whitelist()
 def parse_statement_log_portal(log_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:

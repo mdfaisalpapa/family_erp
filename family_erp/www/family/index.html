@@ -3772,6 +3772,7 @@
               ${(log.detected_accounts || []).length > 1 ? `<div style="margin-top:0.25rem;display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;font-size:0.74rem;"><span style="background:#fef3c7;color:#92400e;border:1px solid #fcd34d;border-radius:999px;padding:0.1rem 0.5rem;font-weight:600;">Multiple accounts detected (${escHtml(log.detected_accounts.join(', '))})</span>{% if can_write %}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.72rem;" onclick="openLinkAccountsModal(${idx})">Link Accounts</button>{% endif %}</div>` : ''}
             </div>
             <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+              ${log.from_address !== 'tampermonkey@amazon.in' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="openStatementEmailModal(${idx})">View Mail</button>` : ''}
               ${log.status !== 'Unmatched' ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="toggleStatementLogRows(${idx})">Rows (${(log.staged_rows || []).length})</button>` : ''}
               {% if can_write %}
               ${!_hasRuleForLog(log) ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="prefillRuleFromLog(${idx})">Create Rule</button>` : ''}
@@ -3795,6 +3796,101 @@
         </div>
       `;
       }).join('') + loadMoreHtml;
+    }
+
+    let _stmtEmailModalData = null;
+
+    function _renderStmtEmailView(mode) {
+      const iframe = document.getElementById('sem-html-frame');
+      const pre = document.getElementById('sem-text-pre');
+      const htmlBtn = document.getElementById('sem-mode-html');
+      const textBtn = document.getElementById('sem-mode-text');
+      if (!iframe || !pre || !_stmtEmailModalData) return;
+      const d = _stmtEmailModalData;
+      const useHtml = (mode === 'html') && Boolean(d.content);
+      iframe.style.display = useHtml ? 'block' : 'none';
+      pre.style.display = useHtml ? 'none' : 'block';
+      if (htmlBtn) {
+        htmlBtn.className = useHtml ? 'btn btn-primary' : 'btn btn-outline';
+        htmlBtn.disabled = !d.content;
+      }
+      if (textBtn) {
+        textBtn.className = !useHtml ? 'btn btn-primary' : 'btn btn-outline';
+      }
+      if (useHtml) {
+        iframe.srcdoc = d.content;
+      } else {
+        let plain = d.text_content || '';
+        if (!plain && d.content) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = d.content;
+          plain = (tmp.innerText || tmp.textContent || '').trim();
+        }
+        pre.textContent = plain || (d.found ? '(Empty email body)' : 'Original email record not found for this log.');
+      }
+    }
+
+    async function openStatementEmailModal(logIdx) {
+      const log = stmtLogsCache[logIdx];
+      if (!log) return;
+      let modal = document.getElementById('stmt-email-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'stmt-email-modal';
+        modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.5);display:none;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
+        modal.innerHTML = `
+          <div style="background:var(--bg-card,#fff);color:var(--text-primary,#111);border-radius:10px;padding:1rem 1.15rem;max-width:920px;width:100%;height:88vh;box-shadow:0 12px 32px rgba(0,0,0,0.28);display:flex;flex-direction:column;gap:0.6rem;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.75rem;">
+              <div style="min-width:0;flex:1;">
+                <strong id="sem-subject" style="font-size:0.98rem;display:block;overflow-wrap:anywhere;">Loading email...</strong>
+                <div id="sem-meta" style="font-size:0.76rem;color:var(--text-muted);margin-top:0.2rem;overflow-wrap:anywhere;"></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.35rem;flex-shrink:0;">
+                <button type="button" id="sem-mode-html" class="btn btn-primary" style="padding:0.18rem 0.5rem;font-size:0.72rem;" onclick="_renderStmtEmailView('html')">HTML</button>
+                <button type="button" id="sem-mode-text" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.72rem;" onclick="_renderStmtEmailView('text')">Text</button>
+                <button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.75rem;" onclick="document.getElementById('stmt-email-modal').style.display='none'">✕</button>
+              </div>
+            </div>
+            <div id="sem-attachments" style="display:none;flex-wrap:wrap;gap:0.35rem;font-size:0.74rem;padding:0.4rem 0.55rem;background:var(--bg-muted,#f8fafc);border:1px solid var(--border-color);border-radius:6px;max-height:76px;overflow-y:auto;"></div>
+            <div style="flex:1;min-height:0;border:1px solid var(--border-color);border-radius:6px;overflow:hidden;background:#fff;">
+              <iframe id="sem-html-frame" sandbox="" style="width:100%;height:100%;border:0;display:none;background:#fff;"></iframe>
+              <pre id="sem-text-pre" style="margin:0;padding:0.75rem;width:100%;height:100%;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:0.82rem;line-height:1.45;color:var(--text-primary,#111);background:var(--bg-card,#fff);display:block;">Loading email content...</pre>
+            </div>
+          </div>`;
+        modal.addEventListener('click', (ev) => {
+          if (ev.target === modal) modal.style.display = 'none';
+        });
+        document.body.appendChild(modal);
+      }
+      document.getElementById('sem-subject').textContent = log.subject || log.name || 'Email';
+      document.getElementById('sem-meta').textContent = `From: ${log.from_address || '-'} · ${log.received_on || ''}`;
+      const attWrap = document.getElementById('sem-attachments');
+      attWrap.style.display = 'none';
+      attWrap.innerHTML = '';
+      document.getElementById('sem-html-frame').style.display = 'none';
+      const pre = document.getElementById('sem-text-pre');
+      pre.style.display = 'block';
+      pre.textContent = 'Loading complete email...';
+      modal.style.display = 'flex';
+      try {
+        const res = await _stmtGet('get_statement_log_email', { log_name: log.name });
+        _stmtEmailModalData = res || {};
+        document.getElementById('sem-subject').textContent = _stmtEmailModalData.subject || log.subject || log.name;
+        const metaParts = [];
+        if (_stmtEmailModalData.sender) metaParts.push(`From: ${_stmtEmailModalData.sender}`);
+        if (_stmtEmailModalData.recipients) metaParts.push(`To: ${_stmtEmailModalData.recipients}`);
+        if (_stmtEmailModalData.communication_date) metaParts.push(_formatGmailDateTime(_stmtEmailModalData.communication_date) || _stmtEmailModalData.communication_date);
+        document.getElementById('sem-meta').textContent = metaParts.join(' · ');
+        const atts = _stmtEmailModalData.attachments || [];
+        if (atts.length) {
+          attWrap.style.display = 'flex';
+          attWrap.innerHTML = '<span style="font-weight:600;color:var(--text-muted);margin-right:0.2rem;">Attachments:</span>' +
+            atts.map(a => `<a href="${escHtml(a.file_url)}" target="_blank" rel="noopener" style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;text-decoration:none;color:var(--primary);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</a>`).join('');
+        }
+        _renderStmtEmailView(_stmtEmailModalData.content ? 'html' : 'text');
+      } catch (err) {
+        pre.textContent = 'Failed to load email: ' + (err && err.message ? err.message : String(err));
+      }
     }
 
     function openLinkAccountsModal(logIdx) {

@@ -47,6 +47,60 @@ def _get_company_forwarders(company):
     return out
 
 
+def _resolve_account_by_suffix(company, suffix, rules=None):
+    """Resolve a 4-digit bank account / debit card / credit card suffix to a leaf Account.
+
+    Priority:
+      1. Statement Email Rule.account_mappings (rule-specific overrides)
+      2. Account.account_number ending with suffix (digits-only comparison)
+      3. Account.card_last4_aliases (comma/space/semicolon-separated tokens)
+    Returns None if no match is found (never falls back blindly to another account).
+    """
+    suf = re.sub(r"\D", "", str(suffix or ""))[-4:]
+    if not suf:
+        return None
+
+    for rl in (rules or []):
+        mappings = rl.get("account_mappings") or ""
+        for ml in str(mappings).splitlines():
+            trimmed = ml.strip()
+            if not trimmed or trimmed.startswith("#") or "=" not in trimmed:
+                continue
+            lhs, rhs = trimmed.split("=", 1)
+            lhs_digits = re.sub(r"\D", "", lhs)
+            if lhs_digits.endswith(suf):
+                acct = rhs.split("|")[0].strip()
+                if acct:
+                    return acct
+
+    if not company:
+        return None
+
+    has_alias_col = frappe.db.has_column("Account", "card_last4_aliases")
+    fields = ["name", "account_number"] + (["card_last4_aliases"] if has_alias_col else [])
+    accts = frappe.get_all(
+        "Account",
+        filters={"company": company, "is_group": 0},
+        fields=fields,
+    )
+    for a in accts:
+        acct_no_digits = re.sub(r"\D", "", str(a.get("account_number") or ""))
+        if acct_no_digits and acct_no_digits.endswith(suf):
+            return a.get("name")
+
+    if has_alias_col:
+        for a in accts:
+            raw_aliases = str(a.get("card_last4_aliases") or "")
+            if not raw_aliases.strip():
+                continue
+            for tok in re.split(r"[,;\s]+", raw_aliases):
+                tok_digits = re.sub(r"\D", "", tok)
+                if tok_digits and (tok_digits == suf or tok_digits.endswith(suf)):
+                    return a.get("name")
+
+    return None
+
+
 def _resolve_company_inboxes(company=None):
     """Return list of (company, email_account_name) pairs to poll."""
     pairs = []
@@ -231,34 +285,60 @@ def poll_and_import_statements(company=None):
                         processed += 1
                         continue
 
-                # Auto-stage instant bank/card/UPI single-transaction email alerts (no PDF attachment)
+                # Auto-stage instant bank/card/UPI transaction email alerts (single or bulk-forwarded)
                 if sender_trusted and (not matched) and not (msg.get("attachments") or []):
-                    from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
-                    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
-                    a_parsed = parse_tx_alert_email(
+                    from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_emails
+                    # Prefer full HTML content: Frappe's text_content omits bodies of forwarded rfc822 alerts
+                    body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
+                    a_items = parse_tx_alert_emails(
                         subject=subj_txt,
                         body=body_txt,
                         from_address=outer_email,
                         received_on=str(msg.get("received_on") or "")[:10],
                     )
-                    if a_parsed:
-                        target_acct = None
-                        suf = a_parsed.get("account_suffix") or ""
-                        if suf:
-                            for rl in rules:
-                                mappings = rl.get("account_mappings") or ""
-                                for ml in str(mappings).splitlines():
-                                    if "=" in ml:
-                                        lhs, rhs = ml.split("=", 1)
-                                        if lhs.strip().endswith(suf):
-                                            target_acct = rhs.split("|")[0].strip()
-                                            break
-                                if target_acct:
-                                    break
-                        if not target_acct and rules:
-                            target_acct = rules[0].get("target_account")
-                        rh = _compute_row_hash(target_acct or "", a_parsed, occurrence=1)
-                        dup_why = _duplicate_reason(target_acct or "", a_parsed, rh, occurrence=1)
+                    if a_items:
+                        staged_a = []
+                        skipped_a = 0
+                        seen_a = {}
+                        matched_accts = []
+                        unmatched_sufs = []
+                        for a_idx, a_parsed in enumerate(a_items, start=1):
+                            suf = a_parsed.get("account_suffix") or ""
+                            t_acct = _resolve_account_by_suffix(inbox_company, suf, rules=rules)
+                            if t_acct:
+                                if t_acct not in matched_accts:
+                                    matched_accts.append(t_acct)
+                                base_rh = _compute_row_hash(t_acct, a_parsed, occurrence=1)
+                                occ = seen_a.get(base_rh, 0) + 1
+                                seen_a[base_rh] = occ
+                                rh = _compute_row_hash(t_acct, a_parsed, occurrence=occ)
+                                dup_why = _duplicate_reason(t_acct, a_parsed, rh, occurrence=occ)
+                                if dup_why:
+                                    skipped_a += 1
+                                stage_status = "Duplicate" if dup_why else "Pending"
+                                note_txt = dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else "")
+                            else:
+                                if suf and suf not in unmatched_sufs:
+                                    unmatched_sufs.append(suf)
+                                rh = _compute_row_hash("", a_parsed, occurrence=a_idx)
+                                stage_status = "Pending"
+                                note_txt = f"Unmatched account/card suffix XX{suf or '????'} — set Account Number or Card/Add-on Aliases"
+                            staged_a.append({
+                                "line_no": a_idx,
+                                "tx_date": a_parsed["tx_date"],
+                                "tx_type": a_parsed["tx_type"],
+                                "orig_tx_type": a_parsed["tx_type"],
+                                "amount": a_parsed["amount"],
+                                "narration": a_parsed["narration"],
+                                "target_account": t_acct,
+                                "reference_no": a_parsed["reference_no"],
+                                "row_hash": rh,
+                                "stage_status": stage_status,
+                                "notes": note_txt,
+                            })
+                        primary_acct = matched_accts[0] if len(matched_accts) == 1 else (matched_accts[0] if matched_accts else None)
+                        log_status = "Parsed" if matched_accts else "Unmatched"
+                        err_txt = f"Unmatched suffixes: {', '.join('XX' + s for s in unmatched_sufs)}" if unmatched_sufs else ""
                         a_log = frappe.get_doc({
                             "doctype": "Email Statement Log",
                             "message_id": mid,
@@ -266,21 +346,12 @@ def poll_and_import_statements(company=None):
                             "from_address": (msg.get("from_address") or "").strip(),
                             "subject": subj_txt,
                             "company": inbox_company,
-                            "target_account": target_acct,
-                            "status": "Parsed",
-                            "rows_parsed": 1,
-                            "rows_skipped": 1 if dup_why else 0,
-                            "staged_rows": [{
-                                "tx_date": a_parsed["tx_date"],
-                                "tx_type": a_parsed["tx_type"],
-                                "amount": a_parsed["amount"],
-                                "narration": a_parsed["narration"],
-                                "target_account": target_acct,
-                                "reference_no": a_parsed["reference_no"],
-                                "row_hash": rh,
-                                "stage_status": "Duplicate" if dup_why else "Pending",
-                                "notes": dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else ""),
-                            }],
+                            "target_account": primary_acct,
+                            "status": log_status,
+                            "error_log": err_txt,
+                            "rows_parsed": len(staged_a),
+                            "rows_skipped": skipped_a,
+                            "staged_rows": staged_a,
                         })
                         a_log.insert(ignore_permissions=True)
                         processed += 1
@@ -2564,6 +2635,7 @@ def _fetch_unread_statement_messages(email_account=None):
             "from_address": (c.get("sender") or "").strip(),
             "subject": (c.get("subject") or "").strip(),
             "body": body,
+            "html_content": c.get("content") or "",
             "attachments": attachments,
         })
     return messages

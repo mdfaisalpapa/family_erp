@@ -15,10 +15,11 @@ _ALERT_HINT_RE = re.compile(
 	r"\b(debited|credited|spent|transaction\s+alert|upi\s+txn|payment\s+of|withdrawn|deposited|pos\s+txn|card\s+ending|a/c\s+ending|ending\s+\d{4}|inr\s*[\d,]+|rs\.?\s*[\d,]+|₹\s*[\d,]+)\b",
 	re.I,
 )
-_IGNORE_RE = re.compile(
-	r"\b(otp|one[\s-]?time\s+password|verification\s+code|statement\s+(?:is\s+)?(?:ready|generated|attached)|e-?statement|login\s+alert|security\s+alert)\b",
+_IGNORE_BODY_RE = re.compile(
+	r"\b(is\s+the\s+otp\s+for\s+the\s+transaction|one[\s-]?time\s+password|available\s+balance\s+in\s+your\s+account\s+ending)\b",
 	re.I,
 )
+_ALERT_SPLIT_RE = re.compile(r"(?=Dear\s+Customer\b)", re.I)
 
 _AMT_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _REF_RE = re.compile(
@@ -63,6 +64,11 @@ _UPI_SENDER_RE = re.compile(
 	r"Sender\s*:\s*(.+?)(?=\s*\(VPA|\s+[a-z]\.\s+UPI|\s+UPI\s+Ref|$)",
 	re.I,
 )
+_NACH_TOWARDS_RE = re.compile(
+	r"towards\s+([A-Za-z0-9,./\- ]+?)(?=\s+with\s+UMRN|\s+on\s+|$)",
+	re.I,
+)
+_NEXT_MSG_HDR_RE = re.compile(r"\bFrom:\s+(?:HDFC|alerts|\"|[^\n<]*<[^>]*@)", re.I)
 
 
 def _strip_html(text):
@@ -106,6 +112,12 @@ def parse_balance_alert_email(subject="", body="", received_on=""):
 	}
 
 
+_IGNORE_RE = re.compile(
+	r"\b(otp|one[\s-]?time\s+password|verification\s+code|statement\s+(?:is\s+)?(?:ready|generated|attached)|e-?statement|login\s+alert|security\s+alert)\b",
+	re.I,
+)
+
+
 def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 	"""Return structured alert dict if email looks like a single-tx bank/card/UPI alert, else None."""
 	subj = str(subject or "").strip()
@@ -113,7 +125,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 	combined = f"{subj}\n{clean_body}".strip()
 	if not combined:
 		return None
-	if _IGNORE_RE.search(subj):
+	if _IGNORE_RE.search(subj) or _IGNORE_BODY_RE.search(clean_body):
 		return None
 	if not _ALERT_HINT_RE.search(combined):
 		return None
@@ -150,6 +162,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		_UPI_SENDER_RE if tx_type == "Income" else None,
 		_UPI_TOWARDS_VPA_RE,
 		_UPI_PAID_TO_RE,
+		_NACH_TOWARDS_RE,
 		_MERCHANT_RE,
 	):
 		if not pat:
@@ -176,3 +189,28 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		"narration": narration[:140],
 		"source_kind": "alert",
 	}
+
+
+def parse_tx_alert_emails(subject="", body="", from_address="", received_on=""):
+	"""Parse one or more bank/card/UPI alerts from a single or bulk-forwarded email."""
+	clean_body = _strip_html(body or "")
+	chunks = [c.strip() for c in _ALERT_SPLIT_RE.split(clean_body) if re.match(r"^Dear\s+Customer\b", c.strip(), re.I)]
+	if len(chunks) >= 2:
+		out = []
+		seen = set()
+		for ch in chunks:
+			# Strip the next forwarded email's header block (From: ... To: ... Subject: ... Date: ...)
+			hdr_m = _NEXT_MSG_HDR_RE.search(ch)
+			if hdr_m:
+				ch = ch[: hdr_m.start()].strip()
+			parsed = parse_tx_alert_email(subject="", body=ch, from_address=from_address, received_on=received_on)
+			if not parsed:
+				continue
+			key = (parsed.get("tx_date"), parsed.get("tx_type"), parsed.get("amount"), parsed.get("account_suffix"), parsed.get("reference_no"))
+			if parsed.get("reference_no") and key in seen:
+				continue
+			seen.add(key)
+			out.append(parsed)
+		return out
+	single = parse_tx_alert_email(subject=subject, body=body, from_address=from_address, received_on=received_on)
+	return [single] if single else []
