@@ -22,7 +22,7 @@ _IGNORE_RE = re.compile(
 
 _AMT_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _REF_RE = re.compile(
-	r"(?:UPI\s*(?:transaction\s*)?(?:Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|UTR)|UTR\s*(?:Number|No\.?|#)?|RRN|Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|Txn\s*(?:ID|No\.?|#)|IMPS\s*Ref(?:\s*No\.?)?)\s*(?:is\b|[:#\-])?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,32})",
+	r"(?:UPI\s*(?:transaction\s*)?(?:Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|UTR)|UTR\s*(?:Number|No\.?|#)?|RRN|UMRN|Ref(?:erence)?\s*(?:Number|No\.?|ID|#)?|Txn\s*(?:ID|No\.?|#)|IMPS\s*Ref(?:\s*No\.?)?)\s*(?:is\b|[:#\-])?\s*((?=[A-Z0-9]*\d)[A-Z0-9]{6,32})",
 	re.I,
 )
 _SUFFIX_RE = re.compile(
@@ -35,6 +35,34 @@ _MERCHANT_RE = re.compile(
 )
 _DATE_DMY_RE = re.compile(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b")
 _DATE_ISO_RE = re.compile(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b")
+_DATE_TEXT_RE = re.compile(
+	r"\b(\d{1,2})[\s\-]*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,\-]*(20\d{2}|\d{2})\b",
+	re.I,
+)
+_MONTHS = {
+	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_BALANCE_RE = re.compile(
+	r"Available\s+balance\s+in\s+your\s+account\s+ending\s+(?:XX|\*)*(\d{4})\s+is\s+(?:Rs\.?|INR|₹|\s)+([\d,]+(?:\.\d{1,2})?)\s+as\s+on\s+(\d{1,2}[-/ ]\w+[-/ ]\d{2,4})",
+	re.I,
+)
+_DEPOSIT_REF_RE = re.compile(
+	r"Reference\s+Details\s*:\s*(.+?)(?=\s+Available\s+Balance|\s+For\s+real-time|$)",
+	re.I,
+)
+_UPI_TOWARDS_VPA_RE = re.compile(
+	r"towards\s+VPA\s+([^\s]+(?:\s*\([^)]+\))?)(?=\s+on\s+|\s*\.|$)",
+	re.I,
+)
+_UPI_PAID_TO_RE = re.compile(
+	r"Paid\s+to\s+([^\s]+)(?=\s+Date\s*:|\s+on\s+|\s+UPI\s+|\s*\.|$)",
+	re.I,
+)
+_UPI_SENDER_RE = re.compile(
+	r"Sender\s*:\s*(.+?)(?=\s*\(VPA|\s+[a-z]\.\s+UPI|\s+UPI\s+Ref|$)",
+	re.I,
+)
 
 
 def _strip_html(text):
@@ -48,6 +76,13 @@ def _parse_alert_date(text, fallback=""):
 	m_iso = _DATE_ISO_RE.search(text or "")
 	if m_iso:
 		return f"{m_iso.group(1)}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+	m_txt = _DATE_TEXT_RE.search(text or "")
+	if m_txt:
+		yr = int(m_txt.group(3))
+		if yr < 100:
+			yr += 2000
+		mon = _MONTHS[m_txt.group(2)[:3].lower()]
+		return f"{yr}-{mon:02d}-{int(m_txt.group(1)):02d}"
 	m_dmy = _DATE_DMY_RE.search(text or "")
 	if m_dmy:
 		yr = int(m_dmy.group(3))
@@ -55,6 +90,20 @@ def _parse_alert_date(text, fallback=""):
 			yr += 2000
 		return f"{yr}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
 	return str(fallback or "")[:10]
+
+
+def parse_balance_alert_email(subject="", body="", received_on=""):
+	"""Extract balance snapshot from HDFC 'View: Account update' alert emails."""
+	clean_body = _strip_html(body or "")
+	m = _BALANCE_RE.search(clean_body)
+	if not m:
+		return None
+	return {
+		"account_suffix": m.group(1),
+		"balance": round(flt(m.group(2).replace(",", "")), 2),
+		"as_on": _parse_alert_date(m.group(3), fallback=received_on),
+		"source_kind": "balance_alert",
+	}
 
 
 def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
@@ -95,10 +144,22 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 	suf_m = _SUFFIX_RE.search(combined)
 	acct_suffix = suf_m.group(1) if suf_m else ""
 
-	merch_m = _MERCHANT_RE.search(clean_body or subj)
-	merchant = re.sub(r"\s+", " ", merch_m.group(1)).strip(" -_.,:") if merch_m else ""
-	if merchant.lower() in ("your", "the", "inr", "rs", "upi"):
-		merchant = ""
+	merchant = ""
+	for pat in (
+		(_DEPOSIT_REF_RE if tx_type == "Income" else None),
+		_UPI_SENDER_RE if tx_type == "Income" else None,
+		_UPI_TOWARDS_VPA_RE,
+		_UPI_PAID_TO_RE,
+		_MERCHANT_RE,
+	):
+		if not pat:
+			continue
+		m = pat.search(clean_body or subj)
+		if m:
+			cand = re.sub(r"\s+", " ", m.group(1)).strip(" -_.,:")[:80]
+			if cand.lower() not in ("your", "the", "inr", "rs", "upi", "more details"):
+				merchant = cand
+				break
 
 	tx_date = _parse_alert_date(combined, fallback=received_on)
 	narration = merchant or subj[:80] or f"Bank Alert {tx_type}"
