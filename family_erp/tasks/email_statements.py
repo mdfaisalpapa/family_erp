@@ -70,7 +70,7 @@ def _resolve_account_by_suffix(company, suffix, rules=None):
             lhs_digits = re.sub(r"\D", "", lhs)
             if lhs_digits.endswith(suf):
                 acct = rhs.split("|")[0].strip()
-                if acct:
+                if acct and acct.upper() != "SKIP":
                     return acct
 
     if not company:
@@ -2147,11 +2147,13 @@ def _parse_account_mappings(rule):
         target = parts[0] if len(parts) > 0 else ""
         counter = parts[1] if len(parts) > 1 else ""
         sfilter = parts[2] if len(parts) > 2 else ""
-        if suffix and target:
+        is_skip = target.upper() == "SKIP" or sfilter.lower() == "skip"
+        if suffix and (target or is_skip):
             mappings[suffix] = {
-                "target_account": target,
-                "default_counter_account": counter,
-                "section_filter": sfilter or "Auto",
+                "target_account": "" if is_skip else target,
+                "default_counter_account": "" if is_skip else counter,
+                "section_filter": "Skip" if is_skip else (sfilter or "Auto"),
+                "skip": is_skip,
             }
     return mappings
 
@@ -2352,6 +2354,8 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
                 continue
 
             override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+            if override and override.get("skip"):
+                continue
             eff_rule = _SectionRuleProxy(rule, override) if override else rule
 
             page_rows = []
