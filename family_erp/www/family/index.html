@@ -1976,7 +1976,7 @@
           </div>
         </div>
 
-        <div class="form-field">
+        <div class="form-field" id="tx-from-group">
           <label for="tx-from-account-search" id="tx-from-label">Paid From</label>
           <div class="stmt-acct-combo" data-acct-combo="tx-from-account">
             <input type="hidden" id="tx-from-account" value="" onchange="onNewTxAccountChange('from')">
@@ -1986,11 +1986,13 @@
         </div>
 
         <div class="form-field" id="tx-to-group">
-          <label for="tx-to-account-search" id="tx-to-label">To / Expense Account</label>
-          <div class="stmt-acct-combo" data-acct-combo="tx-to-account">
-            <input type="hidden" id="tx-to-account" value="" onchange="onNewTxAccountChange('to')">
-            <input type="text" id="tx-to-account-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('tx-to-account')" oninput="filterModalAcctSearch('tx-to-account')" onkeydown="handleModalAcctSearchKey(event, 'tx-to-account')" onblur="blurModalAcctSearch('tx-to-account')">
-            <div id="tx-to-account-menu" class="stmt-acct-combo-menu"></div>
+          <div id="tx-to-field-wrap">
+            <label for="tx-to-account-search" id="tx-to-label">To / Expense Account</label>
+            <div class="stmt-acct-combo" data-acct-combo="tx-to-account">
+              <input type="hidden" id="tx-to-account" value="" onchange="onNewTxAccountChange('to')">
+              <input type="text" id="tx-to-account-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('tx-to-account')" oninput="filterModalAcctSearch('tx-to-account')" onkeydown="handleModalAcctSearchKey(event, 'tx-to-account')" onblur="blurModalAcctSearch('tx-to-account')">
+              <div id="tx-to-account-menu" class="stmt-acct-combo-menu"></div>
+            </div>
           </div>
           <label style="display:inline-flex;align-items:center;gap:0.35rem;margin-top:0.4rem;font-size:0.78rem;cursor:pointer;">
             <input type="checkbox" id="tx-split-toggle" onchange="toggleTxSplitMode(this.checked)"> Split across multiple accounts
@@ -1998,11 +2000,15 @@
         </div>
 
         <div id="tx-splits-wrap" style="display:none;margin-bottom:0.75rem;padding:0.6rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft,#f8fafc);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;gap:0.4rem;flex-wrap:wrap;">
             <span style="font-size:0.78rem;font-weight:700;">Account Splits</span>
-            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addTxSplitRow()">+ Add Split</button>
+            <div style="display:flex;gap:0.35rem;">
+              <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" onclick="resetTxSplitsEqual('new')" title="Clear manual locks and split equally">Equalize</button>
+              <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addTxSplitRow()">+ Add Split</button>
+            </div>
           </div>
           <div id="tx-splits-rows" style="display:grid;gap:0.4rem;"></div>
+          <div id="tx-splits-summary" style="font-size:0.73rem;margin-top:0.45rem;color:var(--text-muted);"></div>
         </div>
 
         <div class="form-field">
@@ -2489,7 +2495,7 @@
             </select>
           </div>
         </div>
-        <div class="form-field">
+        <div class="form-field" id="txd-edit-from-group">
           <label for="txd-edit-from-search" id="txd-edit-from-label">Paid From (Bank/Cash/Card)</label>
           <div class="stmt-acct-combo" data-acct-combo="txd-edit-from">
             <input type="hidden" id="txd-edit-from" value="" onchange="onEditTxAccountChange('from')">
@@ -2498,22 +2504,28 @@
           </div>
         </div>
         <div class="form-field" id="txd-edit-to-group">
-          <label for="txd-edit-to-search" id="txd-edit-to-label">Expense Account</label>
-          <div class="stmt-acct-combo" data-acct-combo="txd-edit-to">
-            <input type="hidden" id="txd-edit-to" value="" onchange="onEditTxAccountChange('to')">
-            <input type="text" id="txd-edit-to-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('txd-edit-to')" oninput="filterModalAcctSearch('txd-edit-to')" onkeydown="handleModalAcctSearchKey(event, 'txd-edit-to')" onblur="blurModalAcctSearch('txd-edit-to')">
-            <div id="txd-edit-to-menu" class="stmt-acct-combo-menu"></div>
+          <div id="txd-edit-to-field-wrap">
+            <label for="txd-edit-to-search" id="txd-edit-to-label">Expense Account</label>
+            <div class="stmt-acct-combo" data-acct-combo="txd-edit-to">
+              <input type="hidden" id="txd-edit-to" value="" onchange="onEditTxAccountChange('to')">
+              <input type="text" id="txd-edit-to-search" class="form-control" autocomplete="off" placeholder="Search account..." onfocus="openModalAcctSearch('txd-edit-to')" oninput="filterModalAcctSearch('txd-edit-to')" onkeydown="handleModalAcctSearchKey(event, 'txd-edit-to')" onblur="blurModalAcctSearch('txd-edit-to')">
+              <div id="txd-edit-to-menu" class="stmt-acct-combo-menu"></div>
+            </div>
           </div>
           <label style="display:inline-flex;align-items:center;gap:0.35rem;margin-top:0.4rem;font-size:0.78rem;cursor:pointer;">
             <input type="checkbox" id="txd-split-toggle" onchange="toggleEditTxSplitMode(this.checked)"> Split across multiple accounts
           </label>
         </div>
         <div id="txd-splits-wrap" style="display:none;margin-bottom:0.75rem;padding:0.6rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft,#f8fafc);">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.45rem;gap:0.4rem;flex-wrap:wrap;">
             <span style="font-size:0.78rem;font-weight:700;">Account Splits</span>
-            <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addEditTxSplitRow()">+ Add Split</button>
+            <div style="display:flex;gap:0.35rem;">
+              <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" onclick="resetTxSplitsEqual('edit')" title="Clear manual locks and split equally">Equalize</button>
+              <button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.74rem;" onclick="addEditTxSplitRow()">+ Add Split</button>
+            </div>
           </div>
           <div id="txd-splits-rows" style="display:grid;gap:0.4rem;"></div>
+          <div id="txd-splits-summary" style="font-size:0.73rem;margin-top:0.45rem;color:var(--text-muted);"></div>
         </div>
         <div class="form-field">
           <label for="txd-edit-date">Posting Date <span id="txd-edit-date-disp" style="font-weight: 400; color: var(--primary);"></span></label>
@@ -2629,6 +2641,9 @@
       let extra = '';
       if (txObj && txObj.is_refund) {
         extra += ' <span class="tx-badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;">Refund</span>';
+      }
+      if (txObj && txObj.is_split) {
+        extra += ' <span class="tx-badge" style="background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe;">Split</span>';
       }
       if (txObj && txObj.is_family_tx) {
         const famTip = txObj.family_company ? ' title="' + escHtml(txObj.family_company) + '"' : '';
@@ -4979,9 +4994,16 @@ function _hasRuleForLog(log) {
       const raw = document.getElementById('tx-amount-expr').value;
       const val = evalSafeMath(raw);
       const prev = document.getElementById('tx-amount-preview');
-      if (!raw.trim()) { prev.textContent = ''; return; }
+      if (!raw.trim()) {
+        prev.textContent = '';
+        if (document.getElementById('tx-split-toggle')?.checked) recalculateSplitRows('new');
+        return;
+      }
       prev.textContent = isNaN(val) ? 'Invalid arithmetic expression' : '= ' + fmtInr(val);
       prev.style.color = isNaN(val) ? 'var(--danger-text)' : 'var(--primary)';
+      if (document.getElementById('tx-split-toggle')?.checked && !isNaN(val) && val > 0) {
+        recalculateSplitRows('new');
+      }
     }
 
     function addQuickAmount(chipVal) {
@@ -5903,22 +5925,52 @@ function _hasRuleForLog(log) {
       return openBankAccount(accountName);
     }
 
+    function _getTxAccountType(tx, accountName) {
+      if (tx && Array.isArray(tx.splits) && tx.splits.length) {
+        const hit = tx.splits.find(s => s.account === accountName && s.tx_type);
+        if (hit) return hit.tx_type;
+      }
+      if (tx && Array.isArray(tx.je_lines) && tx.je_lines.length) {
+        const hit = tx.je_lines.find(l => l.account === accountName && l.tx_type);
+        if (hit) return hit.tx_type;
+      }
+      return (tx && (tx.type || tx.tx_type)) || 'Transfer';
+    }
+
+    function _getTxAccountAmounts(tx, accountName) {
+      if (tx && Array.isArray(tx.je_lines) && tx.je_lines.length) {
+        let dr = 0;
+        let cr = 0;
+        tx.je_lines.forEach(l => {
+          if (l.account === accountName) {
+            dr += Number(l.debit || 0);
+            cr += Number(l.credit || 0);
+          }
+        });
+        return {
+          debit: Math.round(dr * 100) / 100,
+          credit: Math.round(cr * 100) / 100
+        };
+      }
+      const amt = Number((tx && tx.amount) || 0);
+      return {
+        debit: (tx && tx.to_account === accountName) ? amt : 0,
+        credit: (tx && tx.from_account === accountName) ? amt : 0
+      };
+    }
+
     function _computeStatementClosingBalances(items, accountName, acctInfo) {
       let running = acctInfo ? Number(acctInfo.balance || 0) : null;
       if (running === null && items && items.length) {
         running = Math.round(items.reduce((acc, tx) => {
-          const amt = Number(tx.amount || 0);
-          return acc + (tx.to_account === accountName ? amt : 0) - (tx.from_account === accountName ? amt : 0);
+          const amts = _getTxAccountAmounts(tx, accountName);
+          return acc + amts.debit - amts.credit;
         }, 0) * 100) / 100;
       }
       return items.map(tx => {
-        const amt = Number(tx.amount || 0);
-        const isTo = tx.to_account === accountName;
-        const isFrom = tx.from_account === accountName;
-        let debit = 0;
-        let credit = 0;
-        if (isTo) debit = amt;
-        if (isFrom) credit = amt;
+        const amts = _getTxAccountAmounts(tx, accountName);
+        const debit = amts.debit;
+        const credit = amts.credit;
 
         const closing = running;
         if (running !== null) {
@@ -6195,11 +6247,10 @@ function _hasRuleForLog(log) {
       }
       const closingMap = new Map(computedRows.map(r => [r.name, r._stmt_closing]));
       const rows = sourceItems.map(tx => {
-        const isDebit = tx.from_account === st.accountName;
-        const isCredit = tx.to_account === st.accountName;
+        const amts = _getTxAccountAmounts(tx, st.accountName);
         return Object.assign({}, tx, {
-          _stmt_debit: isDebit ? Number(tx.amount || 0) : 0,
-          _stmt_credit: isCredit ? Number(tx.amount || 0) : 0,
+          _stmt_debit: amts.credit,
+          _stmt_credit: amts.debit,
           _stmt_closing: closingMap.has(tx.name) ? closingMap.get(tx.name) : null
         });
       });
@@ -6213,7 +6264,7 @@ function _hasRuleForLog(log) {
           return '<tr class="clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
             '<td style="white-space:nowrap;">' + escHtml(fmtDate(tx.posting_date)) + '</td>' +
             '<td>' + part + '</td>' +
-            '<td>' + txBadgeHtml(tx.type || tx.tx_type, tx) + '</td>' +
+            '<td>' + txBadgeHtml(_getTxAccountType(tx, st.accountName), tx) + '</td>' +
             '<td class="num">' + (tx._stmt_debit > 0 ? fmtInr(tx._stmt_debit) : '-') + '</td>' +
             '<td class="num">' + (tx._stmt_credit > 0 ? fmtInr(tx._stmt_credit) : '-') + '</td>' +
             '<td class="num" style="font-weight:700;">' + (tx._stmt_closing !== null ? fmtInr(tx._stmt_closing) : '-') + '</td>' +
@@ -6224,14 +6275,14 @@ function _hasRuleForLog(log) {
         return '<div class="tx-card clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
           '<div style="flex:1 1 200px;min-width:0;">' +
             '<div style="display:flex;align-items:center;gap:0.45rem;margin-bottom:0.2rem;flex-wrap:wrap;">' +
-              txBadgeHtml(tx.type || tx.tx_type, tx) +
+              txBadgeHtml(_getTxAccountType(tx, st.accountName), tx) +
               '<span style="font-size:0.76rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + '</span>' +
             '</div>' +
             '<div style="font-weight:600;font-size:0.86rem;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
             (tx.description ? '<div style="font-size:0.76rem;color:var(--text-muted);margin-top:0.1rem;">' + escHtml(tx.description) + '</div>' : '') +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;">' +
-            '<div style="font-weight:800;font-size:0.95rem;">' + fmtInr(tx.amount) + '</div>' +
+            '<div style="font-weight:800;font-size:0.95rem;">' + fmtInr(tx._stmt_debit || tx._stmt_credit || tx.amount) + '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">Bal: <strong>' + (tx._stmt_closing !== null ? fmtInr(tx._stmt_closing) : '-') + '</strong></div>' +
           '</div>' +
         '</div>';
@@ -6617,8 +6668,21 @@ function _hasRuleForLog(log) {
       document.getElementById('txd-date').textContent = fmtDate(tx.posting_date);
       document.getElementById('txd-voucher').textContent = tx.voucher || tx.name;
       document.getElementById('txd-amount').textContent = fmtInr(tx.amount);
-      document.getElementById('txd-from').innerHTML = _acctLinkHtml(tx.from_account, (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : ''), false);
-      document.getElementById('txd-to').innerHTML = _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false);
+      const splitList = Array.isArray(tx.splits) && tx.splits.length > 1 ? tx.splits : null;
+      const isIncomeSplit = Boolean(splitList && normalizeTxType(tx.type || tx.tx_type) === 'Income');
+      const renderSplitListHtml = (list) => list.map(s => {
+        const legBadge = s.tx_type ? ' <span class="tx-badge tx-badge-' + escHtml(s.tx_type) + '" style="font-size:0.65rem;padding:0.08rem 0.35rem;">' + escHtml(txTypeLabel(s.tx_type)) + '</span>' : '';
+        return '<div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:baseline;">' +
+          '<span>' + _acctLinkHtml(s.account, s.account_name || s.account, false) + legBadge + '</span>' +
+          '<span style="font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">' + fmtInr(s.amount) + '</span>' +
+        '</div>';
+      }).join('');
+      document.getElementById('txd-from').innerHTML = (splitList && isIncomeSplit)
+        ? renderSplitListHtml(splitList)
+        : _acctLinkHtml(tx.from_account, (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : ''), false);
+      document.getElementById('txd-to').innerHTML = (splitList && !isIncomeSplit)
+        ? renderSplitListHtml(splitList)
+        : _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false);
       document.getElementById('txd-desc').textContent = tx.description || '-';
 
       const refundRow = document.getElementById('txd-refund-row');
@@ -6679,13 +6743,16 @@ function _hasRuleForLog(log) {
     function updateEditAmountPreview() {
       const raw = (document.getElementById('txd-edit-amount')?.value || '').trim();
       const prev = document.getElementById('txd-edit-amount-preview');
+      if (document.getElementById('txd-split-toggle')?.checked) {
+        recalculateSplitRows('edit');
+      }
       if (!prev) return;
       if (!raw || !/[+\-*/()]/.test(raw)) {
         prev.textContent = '';
         return;
       }
       const val = evalSafeMath(raw);
-      prev.textContent = !isNaN(val) && val > 0 ? '= ' + fmtINR(val) : '';
+      prev.textContent = !isNaN(val) && val > 0 ? '= ' + fmtInr(val) : '';
     }
 
     function _fillEditSelect(selEl, items, selectedVal) {
@@ -6844,12 +6911,15 @@ function _hasRuleForLog(log) {
         if (famFields) famFields.style.display = 'block';
         if (toGroup) toGroup.style.display = 'none';
         if (toSel) toSel.required = false;
+        const splitChk = document.getElementById('txd-split-toggle');
+        if (splitChk && splitChk.checked) splitChk.checked = false;
+        _syncSplitVisibility('edit');
         if (fromLbl) fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card)';
         _fillEditSelect(fromSel, formOptionsCache.bank_cash, curFrom);
       } else {
         if (famFields) famFields.style.display = 'none';
         if (toGroup) toGroup.style.display = 'block';
-        if (toSel) toSel.required = true;
+        _syncSplitVisibility('edit');
         if (type === 'Expense') {
           if (fromLbl) fromLbl.textContent = 'Paid From (Bank/Cash/Card)';
           if (toLbl) toLbl.textContent = 'Expense Account';
@@ -6975,27 +7045,270 @@ function _hasRuleForLog(log) {
       }
     }
 
-    function toggleEditTxSplitMode(enabled) {
-      const wrap = document.getElementById('txd-splits-wrap');
-      const rows = document.getElementById('txd-splits-rows');
+    function _getSplitCfg(mode) {
+      if (mode === 'edit') {
+        return {
+          toggleId: 'txd-split-toggle',
+          wrapId: 'txd-splits-wrap',
+          rowsId: 'txd-splits-rows',
+          summaryId: 'txd-splits-summary',
+          amountId: 'txd-edit-amount',
+          fromGroupId: 'txd-edit-from-group',
+          toGroupId: 'txd-edit-to-group',
+          toFieldWrapId: 'txd-edit-to-field-wrap',
+          toInputId: 'txd-edit-to',
+          rowClass: 'txd-split-row',
+          acctClass: 'txd-split-acct',
+          amtClass: 'txd-split-amt',
+          getType: () => txDetailEditType
+        };
+      }
+      return {
+        toggleId: 'tx-split-toggle',
+        wrapId: 'tx-splits-wrap',
+        rowsId: 'tx-splits-rows',
+        summaryId: 'tx-splits-summary',
+        amountId: 'tx-amount-expr',
+        fromGroupId: 'tx-from-group',
+        toGroupId: 'tx-to-group',
+        toFieldWrapId: 'tx-to-field-wrap',
+        toInputId: 'tx-to-account',
+        rowClass: 'tx-split-row',
+        acctClass: 'tx-split-acct',
+        amtClass: 'tx-split-amt',
+        getType: () => modalTxType
+      };
+    }
+
+    function _fmtSplitAmt(paise) {
+      return (paise % 100 === 0) ? String(paise / 100) : (paise / 100).toFixed(2);
+    }
+
+    function _syncSplitVisibility(mode) {
+      const cfg = _getSplitCfg(mode);
+      const type = cfg.getType();
+      const toggle = document.getElementById(cfg.toggleId);
+      const enabled = Boolean(toggle?.checked) && type !== 'Family';
+      const wrap = document.getElementById(cfg.wrapId);
+      const fromGroup = document.getElementById(cfg.fromGroupId);
+      const toGroup = document.getElementById(cfg.toGroupId);
+      const toFieldWrap = document.getElementById(cfg.toFieldWrapId);
+      const toInput = document.getElementById(cfg.toInputId);
       if (wrap) wrap.style.display = enabled ? 'block' : 'none';
+      if (type === 'Family') {
+        if (fromGroup) fromGroup.style.display = '';
+        if (toGroup) toGroup.style.display = 'none';
+        if (toFieldWrap) toFieldWrap.style.display = '';
+        if (toInput) toInput.required = false;
+      } else if (type === 'Income') {
+        if (fromGroup) fromGroup.style.display = enabled ? 'none' : '';
+        if (toGroup) toGroup.style.display = 'block';
+        if (toFieldWrap) toFieldWrap.style.display = '';
+        if (toInput) toInput.required = true;
+      } else {
+        if (fromGroup) fromGroup.style.display = '';
+        if (toGroup) toGroup.style.display = 'block';
+        if (toFieldWrap) toFieldWrap.style.display = enabled ? 'none' : '';
+        if (toInput) toInput.required = !enabled;
+      }
+    }
+
+    function recalculateSplitRows(mode) {
+      const cfg = _getSplitCfg(mode);
+      const rowsEl = document.getElementById(cfg.rowsId);
+      const summaryEl = document.getElementById(cfg.summaryId);
+      if (!rowsEl) return;
+      const rows = Array.from(rowsEl.querySelectorAll('.' + cfg.rowClass));
+      if (!rows.length) {
+        if (summaryEl) summaryEl.textContent = '';
+        return;
+      }
+      const rawTotal = document.getElementById(cfg.amountId)?.value || '';
+      const totalVal = evalSafeMath(rawTotal);
+      const totalPaise = (!isNaN(totalVal) && totalVal > 0) ? Math.round(totalVal * 100) : null;
+      if (totalPaise === null) {
+        if (summaryEl) {
+          summaryEl.style.color = 'var(--text-muted)';
+          summaryEl.textContent = 'Enter a valid total amount above to auto-split equally.';
+        }
+        return;
+      }
+
+      const manualRows = [];
+      const autoRows = [];
+      rows.forEach(r => {
+        if (r.dataset.manual === '1') manualRows.push(r);
+        else autoRows.push(r);
+      });
+
+      let manualPaise = 0;
+      manualRows.forEach(r => {
+        const inp = r.querySelector('.' + cfg.amtClass);
+        const v = Number(inp?.value);
+        if (isFinite(v) && v >= 0) manualPaise += Math.round(v * 100);
+      });
+
+      const remPaise = totalPaise - manualPaise;
+      if (autoRows.length > 0) {
+        if (remPaise <= 0) {
+          autoRows.forEach(r => {
+            const inp = r.querySelector('.' + cfg.amtClass);
+            if (inp && !(inp === document.activeElement && inp.value.trim() === '')) {
+              inp.value = '0';
+            }
+          });
+        } else {
+          const k = autoRows.length;
+          const base = Math.floor(remPaise / k);
+          autoRows.forEach((r, idx) => {
+            const inp = r.querySelector('.' + cfg.amtClass);
+            if (!inp || (inp === document.activeElement && inp.value.trim() === '')) return;
+            const sharePaise = (idx === k - 1) ? (remPaise - base * (k - 1)) : base;
+            inp.value = _fmtSplitAmt(sharePaise);
+          });
+        }
+      }
+
+      let allocPaise = 0;
+      rows.forEach(r => {
+        const v = Number(r.querySelector('.' + cfg.amtClass)?.value);
+        if (isFinite(v) && v > 0) allocPaise += Math.round(v * 100);
+      });
+
+      if (summaryEl) {
+        const diffPaise = totalPaise - allocPaise;
+        const lockedTxt = manualRows.length
+          ? ' · ' + manualRows.length + ' locked (clear amount to unlock)'
+          : '';
+        if (diffPaise === 0) {
+          summaryEl.style.color = 'var(--success-text, #15803d)';
+          summaryEl.textContent = 'Allocated: ' + fmtInr(allocPaise / 100) + ' / ' + fmtInr(totalPaise / 100) + ' (Balanced)' + lockedTxt;
+        } else if (diffPaise > 0) {
+          summaryEl.style.color = '#b45309';
+          summaryEl.textContent = 'Allocated: ' + fmtInr(allocPaise / 100) + ' / ' + fmtInr(totalPaise / 100) + ' · Balance left: ' + fmtInr(diffPaise / 100) + lockedTxt;
+        } else {
+          summaryEl.style.color = 'var(--danger-text, #b91c1c)';
+          summaryEl.textContent = 'Allocated: ' + fmtInr(allocPaise / 100) + ' / ' + fmtInr(totalPaise / 100) + ' · Over by ' + fmtInr(Math.abs(diffPaise) / 100) + lockedTxt;
+        }
+      }
+    }
+
+    function resetTxSplitsEqual(mode) {
+      const cfg = _getSplitCfg(mode);
+      document.querySelectorAll('#' + cfg.rowsId + ' .' + cfg.rowClass).forEach(r => {
+        r.dataset.manual = '0';
+        const inp = r.querySelector('.' + cfg.amtClass);
+        if (inp) {
+          inp.style.borderColor = '';
+          inp.title = 'Auto-split equally (edit to lock)';
+        }
+      });
+      recalculateSplitRows(mode);
+    }
+
+    function _addSplitRow(mode, acct, amt) {
+      const cfg = _getSplitCfg(mode);
+      const rows = document.getElementById(cfg.rowsId);
+      if (!rows) return;
+      const hasInitAmt = amt !== undefined && amt !== null && String(amt).trim() !== '';
+      const div = document.createElement('div');
+      div.className = cfg.rowClass;
+      div.dataset.manual = hasInitAmt ? '1' : '0';
+      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
+
+      const acctInp = document.createElement('input');
+      acctInp.type = 'text';
+      acctInp.className = 'form-control ' + cfg.acctClass;
+      acctInp.setAttribute('list', 'rule-accounts-datalist');
+      acctInp.placeholder = 'Search account...';
+      acctInp.value = acct || '';
+
+      const amtInp = document.createElement('input');
+      amtInp.type = 'number';
+      amtInp.step = '0.01';
+      amtInp.min = '0';
+      amtInp.className = 'form-control ' + cfg.amtClass;
+      amtInp.placeholder = 'Amount';
+      amtInp.value = hasInitAmt ? String(amt) : '';
+      if (hasInitAmt) {
+        amtInp.style.borderColor = 'var(--primary)';
+        amtInp.title = 'Manually locked (clear amount to unlock)';
+      } else {
+        amtInp.title = 'Auto-split equally (edit to lock)';
+      }
+      amtInp.addEventListener('input', () => {
+        if (amtInp.value.trim() === '') {
+          div.dataset.manual = '0';
+          amtInp.style.borderColor = '';
+          amtInp.title = 'Auto-split equally (edit to lock)';
+        } else {
+          div.dataset.manual = '1';
+          amtInp.style.borderColor = 'var(--primary)';
+          amtInp.title = 'Manually locked (clear amount to unlock)';
+        }
+        recalculateSplitRows(mode);
+      });
+      amtInp.addEventListener('blur', () => recalculateSplitRows(mode));
+
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'btn btn-outline';
+      rmBtn.style.cssText = 'padding:0.2rem 0.5rem;font-size:0.74rem;';
+      rmBtn.textContent = '×';
+      rmBtn.addEventListener('click', () => {
+        div.remove();
+        recalculateSplitRows(mode);
+      });
+
+      div.appendChild(acctInp);
+      div.appendChild(amtInp);
+      div.appendChild(rmBtn);
+      rows.appendChild(div);
+      recalculateSplitRows(mode);
+    }
+
+    function _collectValidatedSplits(mode, totalAmt) {
+      const cfg = _getSplitCfg(mode);
+      const isSplit = Boolean(document.getElementById(cfg.toggleId)?.checked);
+      if (!isSplit) return { enabled: false, splits: null, error: null };
+      const rows = Array.from(document.querySelectorAll('#' + cfg.rowsId + ' .' + cfg.rowClass));
+      if (!rows.length) return { enabled: true, splits: null, error: 'Add at least one split account and amount' };
+      const parsed = [];
+      for (let i = 0; i < rows.length; i++) {
+        const account = (rows[i].querySelector('.' + cfg.acctClass)?.value || '').trim();
+        const amount = Number(rows[i].querySelector('.' + cfg.amtClass)?.value || 0);
+        if (!account) return { enabled: true, splits: null, error: 'Select an account for split row ' + (i + 1) };
+        if (!(amount > 0)) return { enabled: true, splits: null, error: 'Enter an amount > 0 for split row ' + (i + 1) };
+        parsed.push({ account, amount: Math.round(amount * 100) / 100 });
+      }
+      const sumPaise = parsed.reduce((acc, s) => acc + Math.round(s.amount * 100), 0);
+      const totalPaise = Math.round(totalAmt * 100);
+      if (Math.abs(sumPaise - totalPaise) > 1) {
+        return {
+          enabled: true,
+          splits: null,
+          error: 'Split amounts (' + fmtInr(sumPaise / 100) + ') must equal total (' + fmtInr(totalPaise / 100) + ')'
+        };
+      }
+      return { enabled: true, splits: parsed, error: null };
+    }
+
+    function toggleEditTxSplitMode(enabled) {
+      const rows = document.getElementById('txd-splits-rows');
+      _syncSplitVisibility('edit');
       if (enabled) {
         if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
-        if (rows && !rows.children.length) { addEditTxSplitRow(); addEditTxSplitRow(); }
+        if (rows && !rows.children.length) {
+          addEditTxSplitRow();
+          addEditTxSplitRow();
+        } else {
+          recalculateSplitRows('edit');
+        }
       }
     }
 
     function addEditTxSplitRow(acct, amt) {
-      const rows = document.getElementById('txd-splits-rows');
-      if (!rows) return;
-      const div = document.createElement('div');
-      div.className = 'txd-split-row';
-      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
-      div.innerHTML =
-        '<input type="text" class="form-control txd-split-acct" list="rule-accounts-datalist" placeholder="Search account..." value="' + escHtml(acct || '') + '">' +
-        '<input type="number" step="0.01" class="form-control txd-split-amt" placeholder="Amount" value="' + escHtml(amt || '') + '">' +
-        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove()">&times;</button>';
-      rows.appendChild(div);
+      _addSplitRow('edit', acct, amt);
     }
 
     async function switchTxDetailToEdit() {
@@ -7041,6 +7354,13 @@ function _hasRuleForLog(log) {
       document.getElementById('txd-edit-desc').value = tx.description || '';
       setSelectedTags('txd-edit-tags', tx.tags || []);
       renderEditTagChips();
+      const editSplitChk = document.getElementById('txd-split-toggle');
+      if (editSplitChk) editSplitChk.checked = false;
+      const editSplitRows = document.getElementById('txd-splits-rows');
+      if (editSplitRows) editSplitRows.innerHTML = '';
+      const editSplitSum = document.getElementById('txd-splits-summary');
+      if (editSplitSum) editSplitSum.textContent = '';
+      _syncSplitVisibility('edit');
       const refundChk = document.getElementById('txd-edit-is-refund');
       const refundBox = document.getElementById('txd-edit-refund-box');
       const refundSel = document.getElementById('txd-edit-refund-of');
@@ -7053,6 +7373,13 @@ function _hasRuleForLog(log) {
       }
       setTxDetailEditType(isRefundInit ? 'Income' : initType, null, initFrom, initTo);
       if (isRefundInit) fetchRefundExpenseCandidates(tx.refund_of_voucher || '');
+      if (Array.isArray(tx.splits) && tx.splits.length > 1 && txDetailEditType !== 'Family') {
+        if (editSplitChk) editSplitChk.checked = true;
+        _syncSplitVisibility('edit');
+        if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+        if (editSplitRows) editSplitRows.innerHTML = '';
+        tx.splits.forEach(s => addEditTxSplitRow(s.account, s.amount));
+      }
 
       document.getElementById('tx-detail-view').style.display = 'none';
       document.getElementById('tx-detail-edit').style.display = 'block';
@@ -7065,35 +7392,36 @@ function _hasRuleForLog(log) {
         showToast('Enter a valid amount > 0', 'error');
         return;
       }
+      const splitRes = _collectValidatedSplits('edit', amt);
+      if (splitRes.error) {
+        showToast(splitRes.error, 'error');
+        return;
+      }
       const btn = document.getElementById('txd-edit-submit');
       btn.disabled = true;
       btn.textContent = 'Saving...';
       const isFam = txDetailEditType === 'Family';
       try {
-        const isEditSplit = Boolean(document.getElementById('txd-split-toggle')?.checked);
-        const editSplits = isEditSplit ? Array.from(document.querySelectorAll('#txd-splits-rows .txd-split-row')).map(r => ({
-          account: (r.querySelector('.txd-split-acct')?.value || '').trim(),
-          amount: Number(r.querySelector('.txd-split-amt')?.value || 0)
-        })).filter(x => x.account && x.amount > 0) : null;
-        if (editSplits && editSplits.length) payload.splits = JSON.stringify(editSplits);
+        const editBody = {
+          voucher: document.getElementById('txd-edit-voucher').value,
+          posting_date: document.getElementById('txd-edit-date').value,
+          amount: amt,
+          source_account: document.getElementById('txd-edit-from').value,
+          destination_account: isFam ? null : document.getElementById('txd-edit-to').value,
+          description: document.getElementById('txd-edit-desc').value,
+          tags: getSelectedTagsCsv('txd-edit-tags'),
+          tx_type: txDetailEditType,
+          family_company: isFam ? document.getElementById('txd-edit-family-company').value : null,
+          family_tx_type: isFam ? document.getElementById('txd-edit-family-tx-type').value : null,
+          is_refund: document.getElementById('txd-edit-is-refund')?.checked ? 1 : 0,
+          refund_of_voucher: document.getElementById('txd-edit-is-refund')?.checked ? (document.getElementById('txd-edit-refund-of')?.value || '') : ''
+        };
+        if (splitRes.enabled && splitRes.splits) editBody.splits = JSON.stringify(splitRes.splits);
         const res = await fetch('/api/method/family_erp.api.portal.update_transaction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
-          body: JSON.stringify({
-            voucher: document.getElementById('txd-edit-voucher').value,
-            posting_date: document.getElementById('txd-edit-date').value,
-            amount: amt,
-            source_account: document.getElementById('txd-edit-from').value,
-            destination_account: isFam ? null : document.getElementById('txd-edit-to').value,
-            description: document.getElementById('txd-edit-desc').value,
-            tags: getSelectedTagsCsv('txd-edit-tags'),
-            tx_type: txDetailEditType,
-            family_company: isFam ? document.getElementById('txd-edit-family-company').value : null,
-            family_tx_type: isFam ? document.getElementById('txd-edit-family-tx-type').value : null,
-            is_refund: document.getElementById('txd-edit-is-refund')?.checked ? 1 : 0,
-            refund_of_voucher: document.getElementById('txd-edit-is-refund')?.checked ? (document.getElementById('txd-edit-refund-of')?.value || '') : ''
-          })
+          body: JSON.stringify(editBody)
         });
         const json = await res.json();
         if (!res.ok || json.exc || !json.message || !json.message.ok) {
@@ -7112,7 +7440,9 @@ function _hasRuleForLog(log) {
           txCacheByVoucher[json.message.transaction.name] = json.message.transaction;
         }
         closeTxDetailModal();
-        showToast('Updated transaction ' + json.message.voucher, 'success');
+        const updMirrors = (json.message && Array.isArray(json.message.mirrored_entries)) ? json.message.mirrored_entries : [];
+        const updMirrorTxt = updMirrors.length ? ' (+ mirrored: ' + updMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
+        showToast('Updated transaction ' + json.message.voucher + updMirrorTxt, 'success');
         await Promise.allSettled([
           typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve(),
           typeof loadRecentTransactions === 'function' ? loadRecentTransactions() : Promise.resolve(),
@@ -7153,7 +7483,9 @@ function _hasRuleForLog(log) {
           return;
         }
         closeTxDetailModal();
-        showToast('Deleted ' + vno, 'success');
+        const delMirrors = (json.message && Array.isArray(json.message.cancelled_mirrored)) ? json.message.cancelled_mirrored : [];
+        const delMirrorTxt = delMirrors.length ? ' (+ cancelled mirrored: ' + delMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
+        showToast('Deleted ' + vno + delMirrorTxt, 'success');
         loadDashboard();
         loadRecentTransactions();
         loadTransactions(false);
@@ -7302,12 +7634,15 @@ function _hasRuleForLog(log) {
         famBox.style.display = 'block';
         toGroup.style.display = 'none';
         toSel.required = false;
+        const splitChk = document.getElementById('tx-split-toggle');
+        if (splitChk && splitChk.checked) splitChk.checked = false;
+        _syncSplitVisibility('new');
         fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card)';
         fillSelect(fromSel, formOptionsCache.bank_cash, false);
       } else {
         famBox.style.display = 'none';
         toGroup.style.display = 'block';
-        toSel.required = true;
+        _syncSplitVisibility('new');
         if (type === 'Expense') {
           fromLbl.textContent = 'Paid From (Bank/Cash/Card)';
           toLbl.textContent = 'Expense Account';
@@ -7601,6 +7936,13 @@ function _hasRuleForLog(log) {
       document.getElementById('tx-amount-expr').value = '';
       document.getElementById('tx-amount-preview').textContent = '';
       document.getElementById('tx-description').value = '';
+      const splitChk = document.getElementById('tx-split-toggle');
+      if (splitChk) splitChk.checked = false;
+      const splitRows = document.getElementById('tx-splits-rows');
+      if (splitRows) splitRows.innerHTML = '';
+      const splitSum = document.getElementById('tx-splits-summary');
+      if (splitSum) splitSum.textContent = '';
+      _syncSplitVisibility('new');
       const rf = document.getElementById('tx-receipt-files');
       if (rf) rf.value = '';
       const rfl = document.getElementById('tx-receipt-file-list');
@@ -7633,26 +7975,21 @@ function _hasRuleForLog(log) {
     }
 
     function toggleTxSplitMode(enabled) {
-      const wrap = document.getElementById('tx-splits-wrap');
       const rows = document.getElementById('tx-splits-rows');
-      if (wrap) wrap.style.display = enabled ? 'block' : 'none';
+      _syncSplitVisibility('new');
       if (enabled) {
         if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
-        if (rows && !rows.children.length) { addTxSplitRow(); addTxSplitRow(); }
+        if (rows && !rows.children.length) {
+          addTxSplitRow();
+          addTxSplitRow();
+        } else {
+          recalculateSplitRows('new');
+        }
       }
     }
 
     function addTxSplitRow(acct, amt) {
-      const rows = document.getElementById('tx-splits-rows');
-      if (!rows) return;
-      const div = document.createElement('div');
-      div.className = 'tx-split-row';
-      div.style.cssText = 'display:grid;grid-template-columns:1fr 110px auto;gap:0.4rem;align-items:center;';
-      div.innerHTML =
-        '<input type="text" class="form-control tx-split-acct" list="rule-accounts-datalist" placeholder="Search account..." value="' + escHtml(acct || '') + '">' +
-        '<input type="number" step="0.01" class="form-control tx-split-amt" placeholder="Amount" value="' + escHtml(amt || '') + '">' +
-        '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove()">&times;</button>';
-      rows.appendChild(div);
+      _addSplitRow('new', acct, amt);
     }
 
     async function submitTransaction(e) {
@@ -7662,15 +7999,14 @@ function _hasRuleForLog(log) {
         showToast('Enter a valid amount > 0', 'error');
         return;
       }
+      const splitRes = _collectValidatedSplits('new', amt);
+      if (splitRes.error) {
+        showToast(splitRes.error, 'error');
+        return;
+      }
       const btn = document.getElementById('tx-submit-btn');
       btn.disabled = true;
       btn.textContent = 'Saving...';
-
-      const isSplit = Boolean(document.getElementById('tx-split-toggle')?.checked);
-      const splits = isSplit ? Array.from(document.querySelectorAll('#tx-splits-rows .tx-split-row')).map(r => ({
-        account: (r.querySelector('.tx-split-acct')?.value || '').trim(),
-        amount: Number(r.querySelector('.tx-split-amt')?.value || 0)
-      })).filter(s => s.account && s.amount > 0) : null;
 
       const payload = {
         tx_type: modalTxType,
@@ -7682,7 +8018,7 @@ function _hasRuleForLog(log) {
         family_company: modalTxType === 'Family' ? document.getElementById('tx-family-company').value : null,
         family_tx_type: modalTxType === 'Family' ? document.getElementById('tx-family-tx-type').value : null,
         tags: getSelectedTagsCsv('tx-tags-input'),
-        splits: (splits && splits.length) ? JSON.stringify(splits) : null,
+        splits: (splitRes.enabled && splitRes.splits) ? JSON.stringify(splitRes.splits) : null,
         company: PORTAL_COMPANY
       };
 
@@ -7709,7 +8045,9 @@ function _hasRuleForLog(log) {
           if (createdJe && rfInput && rfInput.files && rfInput.files.length) {
             await uploadReceiptFilesForVoucher(createdJe, rfInput.files);
           }
-          showToast('Saved ' + (json.message && json.message.name ? json.message.name : 'transaction'), 'success');
+          const savedMirrors = (json.message && Array.isArray(json.message.mirrored_entries)) ? json.message.mirrored_entries : [];
+          const savedMirrorTxt = savedMirrors.length ? ' (+ mirrored: ' + savedMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
+          showToast('Saved ' + (json.message && json.message.name ? json.message.name : 'transaction') + savedMirrorTxt, 'success');
           closeTxModal();
           loadDashboard();
           loadRecentTransactions();

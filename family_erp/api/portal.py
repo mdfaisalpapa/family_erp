@@ -107,6 +107,66 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 	has_refund_tag = any(t.lower() == "refund" for t in tags_list)
 	is_refund = bool(has_refund_tag or refund_of_voucher)
 
+	is_split = len(debits) > 1 or len(credits) > 1
+	splits = []
+	split_type_by_acct = {}
+	if len(debits) > 1 and len(credits) == 1:
+		for r in debits:
+			if r.root_type == "Expense":
+				leg_type = "Expense"
+			elif r.root_type in bs_roots and credit_roots.issubset(bs_roots):
+				leg_type = "Transfer"
+			elif "Income" in credit_roots:
+				leg_type = "Income"
+			else:
+				leg_type = "Transfer"
+			splits.append(
+				{
+					"account": r.account,
+					"account_name": r.account_name or r.account,
+					"amount": round(flt(r.debit), 2),
+					"tx_type": leg_type,
+				}
+			)
+			split_type_by_acct[r.account] = leg_type
+	elif len(credits) > 1 and len(debits) == 1:
+		for r in credits:
+			if r.root_type == "Income":
+				leg_type = "Income"
+			elif r.root_type in bs_roots and debit_roots.issubset(bs_roots):
+				leg_type = "Transfer"
+			elif "Expense" in debit_roots:
+				leg_type = "Expense"
+			else:
+				leg_type = "Transfer"
+			splits.append(
+				{
+					"account": r.account,
+					"account_name": r.account_name or r.account,
+					"amount": round(flt(r.credit), 2),
+					"tx_type": leg_type,
+				}
+			)
+			split_type_by_acct[r.account] = leg_type
+
+	if splits and not family_tx:
+		totals_by_type = {}
+		for s in splits:
+			totals_by_type[s["tx_type"]] = totals_by_type.get(s["tx_type"], 0.0) + flt(s["amount"])
+		inferred_type = max(totals_by_type.items(), key=lambda kv: kv[1])[0]
+
+	je_lines = [
+		{
+			"account": r.account,
+			"account_name": r.account_name or r.account,
+			"debit": round(flt(r.debit), 2),
+			"credit": round(flt(r.credit), 2),
+			"tx_type": split_type_by_acct.get(r.account, inferred_type),
+		}
+		for r in jea_rows
+		if flt(r.debit) > 0 or flt(r.credit) > 0
+	]
+
 	return {
 		"name": je.name,
 		"voucher": je.name,
@@ -131,6 +191,9 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 		"family_company": family_tx.get("family_company") if family_tx else "",
 		"family_tx_type": family_tx.get("transaction_type") if family_tx else "",
 		"family_funding_account": family_tx.get("funding_account") if family_tx else "",
+		"is_split": is_split,
+		"splits": splits,
+		"je_lines": je_lines,
 	}
 
 
@@ -772,6 +835,143 @@ def _resolve_family_mapping_for_account(company, account):
 	return None
 
 
+def _plan_mirrored_split_entries(company, tx_type, clean_splits):
+	if not company or not clean_splits:
+		return []
+	settings = frappe.get_single("Family Accounting Settings")
+	if company != settings.primary_company:
+		return []
+	mapping_by_acct = {
+		m.primary_clearing_account: m
+		for m in (settings.company_mappings or [])
+		if m.family_company and m.primary_clearing_account
+	}
+	planned = []
+	for s in clean_splits:
+		m = mapping_by_acct.get(s["account"])
+		if not m:
+			continue
+		_validate_account_belongs_to(
+			m.counterparty_clearing_account,
+			m.family_company,
+			_("Counterparty Clearing Account"),
+		)
+		if tx_type == "Income":
+			cp_acct = m.default_settlement_account
+			if not cp_acct:
+				frappe.throw(
+					_(
+						"Configure Default Bank/Cash Account in Family Accounting Settings for '{0}' before splitting Income into '{1}'."
+					).format(m.family_company, s["account"])
+				)
+			_validate_account_belongs_to(cp_acct, m.family_company, _("Counterparty Account"))
+			direction = "credit_counterparty"
+		else:
+			cp_acct = m.default_expense_account
+			if not cp_acct:
+				frappe.throw(
+					_(
+						"Configure Default Expense Account in Family Accounting Settings for '{0}' before splitting into '{1}'."
+					).format(m.family_company, s["account"])
+				)
+			_validate_account_belongs_to(cp_acct, m.family_company, _("Counterparty Account"))
+			direction = "debit_counterparty"
+		planned.append(
+			{
+				"family_company": m.family_company,
+				"primary_clearing_account": s["account"],
+				"counterparty_clearing_account": m.counterparty_clearing_account,
+				"counterparty_account": cp_acct,
+				"amount": flt(s["amount"]),
+				"direction": direction,
+			}
+		)
+	return planned
+
+
+def _create_mirrored_split_entries(primary_je, planned_mirrors, posting_date, description):
+	if not planned_mirrors:
+		return []
+	remark = (
+		f"{primary_je.name}: {description}".strip()
+		if description
+		else f"{primary_je.name} (Split mirror)"
+	)
+	created = []
+	for item in planned_mirrors:
+		mje = frappe.new_doc("Journal Entry")
+		mje.voucher_type = "Journal Entry"
+		mje.company = item["family_company"]
+		mje.posting_date = posting_date
+		mje.user_remark = remark
+		mje.inter_company_journal_entry_reference = primary_je.name
+		m_amt = item["amount"]
+		if item["direction"] == "credit_counterparty":
+			mje.append(
+				"accounts",
+				{
+					"account": item["counterparty_clearing_account"],
+					"debit_in_account_currency": m_amt,
+					"credit_in_account_currency": 0,
+				},
+			)
+			mje.append(
+				"accounts",
+				{
+					"account": item["counterparty_account"],
+					"debit_in_account_currency": 0,
+					"credit_in_account_currency": m_amt,
+				},
+			)
+		else:
+			mje.append(
+				"accounts",
+				{
+					"account": item["counterparty_account"],
+					"debit_in_account_currency": m_amt,
+					"credit_in_account_currency": 0,
+				},
+			)
+			mje.append(
+				"accounts",
+				{
+					"account": item["counterparty_clearing_account"],
+					"debit_in_account_currency": 0,
+					"credit_in_account_currency": m_amt,
+				},
+			)
+		mje.flags.ignore_permissions = True
+		mje.insert()
+		mje.submit()
+		created.append(
+			{
+				"name": mje.name,
+				"company": item["family_company"],
+				"amount": m_amt,
+				"counterparty_account": item["counterparty_account"],
+			}
+		)
+	return created
+
+
+def _cancel_mirrored_split_entries(primary_voucher):
+	if not primary_voucher:
+		return []
+	mirror_names = frappe.get_all(
+		"Journal Entry",
+		filters={"inter_company_journal_entry_reference": primary_voucher, "docstatus": 1},
+		pluck="name",
+	)
+	cancelled = []
+	for m_name in mirror_names:
+		m_doc = frappe.get_doc("Journal Entry", m_name)
+		m_doc.ignore_linked_doctypes = ("Journal Entry",)
+		m_doc.flags.ignore_permissions = True
+		m_doc.cancel()
+		cancelled.append({"name": m_name, "company": m_doc.company})
+	return cancelled
+
+
 def _validate_account_belongs_to(account, expected_company, label):
 	if not account:
 		frappe.throw(_("{0} is required.").format(label))
@@ -836,30 +1036,44 @@ def create_transaction(
 				s_amt = flt(s.get("amount"))
 				if not s_acc or s_amt <= 0:
 					frappe.throw(_("Each split row requires an account and amount > 0."))
-				_validate_account_company(s_acc, company)
+				_validate_account_belongs_to(s_acc, company, _("Split Account"))
 				clean_splits.append({"account": s_acc, "amount": s_amt})
 			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
 				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
+			if tx_type == "Income":
+				_validate_account_belongs_to(to_account, company, _("Deposit To Account"))
+			else:
+				_validate_account_belongs_to(from_account, company, _("Paid From Account"))
+			planned_mirrors = _plan_mirrored_split_entries(company, tx_type, clean_splits)
 			je = frappe.new_doc("Journal Entry")
 			je.voucher_type = "Journal Entry"
 			je.company = company
 			je.posting_date = posting_date
 			je.user_remark = description
 			if tx_type == "Income":
-				_validate_account_company(to_account, company)
 				je.append("accounts", {"account": to_account, "debit_in_account_currency": amt})
 				for s in clean_splits:
 					je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
 			else:
-				_validate_account_company(from_account, company)
 				je.append("accounts", {"account": from_account, "credit_in_account_currency": amt})
 				for s in clean_splits:
 					je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
-			je.insert(ignore_permissions=True)
+			je.flags.ignore_permissions = True
+			je.insert()
 			je.submit()
-			for t in tags_list:
-				DocTags("Journal Entry").add(je.name, t)
-			return {"voucher_type": "Journal Entry", "voucher_no": je.name}
+			mirrored_entries = _create_mirrored_split_entries(
+				je, planned_mirrors, posting_date, description
+			)
+			applied_tags = _apply_tags_to_je(je.name, tags_list)
+			return {
+				"doctype": "Journal Entry",
+				"name": je.name,
+				"journal_entry": je.name,
+				"voucher_type": "Journal Entry",
+				"voucher_no": je.name,
+				"tags": applied_tags,
+				"mirrored_entries": mirrored_entries,
+			}
 
 	if tx_type != "Family":
 		from_fam = _resolve_family_mapping_for_account(company, from_account)
@@ -1097,51 +1311,12 @@ def update_transaction(
 		)
 	if old_je.docstatus != 1:
 		frappe.throw(_("Journal Entry '{0}' is not submitted.").format(voucher))
-
-	if splits:
-		import json
-		split_rows = json.loads(splits) if isinstance(splits, str) else splits
-		if isinstance(split_rows, list) and len(split_rows) > 0:
-			amt = flt(amount) if amount is not None else flt(old_je.total_debit)
-			if amt <= 0:
-				frappe.throw(_("Amount must be greater than zero."))
-			clean_splits = []
-			for s in split_rows:
-				s_acc = (s.get("account") or "").strip()
-				s_amt = flt(s.get("amount"))
-				if not s_acc or s_amt <= 0:
-					frappe.throw(_("Each split row requires an account and amount > 0."))
-				_validate_account_company(s_acc, company)
-				clean_splits.append({"account": s_acc, "amount": s_amt})
-			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
-				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
-			post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
-			desc_val = (description if description is not None else old_je.user_remark) or ""
-			eff_type = _normalize_tx_type(tx_type) if tx_type else "Expense"
-			old_je.cancel()
-			new_je = frappe.new_doc("Journal Entry")
-			new_je.voucher_type = "Journal Entry"
-			new_je.company = company
-			new_je.posting_date = post_dt
-			new_je.user_remark = desc_val
-			if eff_type == "Income":
-				dep_acc = (destination_account or "").strip()
-				_validate_account_company(dep_acc, company)
-				new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
-				for s in clean_splits:
-					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
-			else:
-				src_acc = (source_account or "").strip()
-				_validate_account_company(src_acc, company)
-				new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
-				for s in clean_splits:
-					new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
-			new_je.insert(ignore_permissions=True)
-			new_je.submit()
-			if tags is not None:
-				for t in _parse_csv_list(tags):
-					DocTags("Journal Entry").add(new_je.name, t)
-			return {"ok": True, "voucher": new_je.name}
+	if old_je.get("inter_company_journal_entry_reference"):
+		frappe.throw(
+			_("Mirrored split entry linked to {0} can only be edited from the primary company.").format(
+				old_je.inter_company_journal_entry_reference
+			)
+		)
 
 	ft_hit = frappe.db.sql(
 		"""
@@ -1156,6 +1331,85 @@ def update_transaction(
 	ft_existing = ft_hit[0] if ft_hit else None
 	if ft_existing and ft_existing.primary_journal_entry != voucher:
 		frappe.throw(_("Family Transactions can only be edited from the primary company."))
+
+	if splits:
+		import json
+		split_rows = json.loads(splits) if isinstance(splits, str) else splits
+		if isinstance(split_rows, list) and len(split_rows) > 0:
+			amt = flt(amount) if amount is not None else flt(old_je.total_debit)
+			if amt <= 0:
+				frappe.throw(_("Amount must be greater than zero."))
+			clean_splits = []
+			for s in split_rows:
+				s_acc = (s.get("account") or "").strip()
+				s_amt = flt(s.get("amount"))
+				if not s_acc or s_amt <= 0:
+					frappe.throw(_("Each split row requires an account and amount > 0."))
+				_validate_account_belongs_to(s_acc, company, _("Split Account"))
+				clean_splits.append({"account": s_acc, "amount": s_amt})
+			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
+				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
+			post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
+			desc_val = (description if description is not None else old_je.user_remark) or ""
+			eff_type = _normalize_tx_type(tx_type) if tx_type else "Expense"
+			if eff_type == "Income":
+				dep_acc = (destination_account or "").strip()
+				_validate_account_belongs_to(dep_acc, company, _("Deposit To Account"))
+			else:
+				src_acc = (source_account or "").strip()
+				_validate_account_belongs_to(src_acc, company, _("Paid From Account"))
+			planned_mirrors = _plan_mirrored_split_entries(company, eff_type, clean_splits)
+			qe_name = None
+			if ft_existing:
+				old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+				old_ft.flags.ignore_permissions = True
+				old_ft.cancel()
+			else:
+				_cancel_mirrored_split_entries(voucher)
+				qe_name = frappe.db.get_value(
+					"Quick Expense",
+					{"journal_entry": voucher, "docstatus": 1, "company": company},
+					"name",
+				)
+				if qe_name:
+					qe = frappe.get_doc("Quick Expense", qe_name)
+					qe.flags.ignore_permissions = True
+					qe.cancel()
+				else:
+					old_je.ignore_linked_doctypes = ("Journal Entry",)
+					old_je.flags.ignore_permissions = True
+					old_je.cancel()
+			new_je = frappe.new_doc("Journal Entry")
+			new_je.voucher_type = "Journal Entry"
+			new_je.company = company
+			new_je.posting_date = post_dt
+			new_je.user_remark = desc_val
+			if not qe_name and not ft_existing:
+				new_je.amended_from = old_je.name
+			if eff_type == "Income":
+				new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
+				for s in clean_splits:
+					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
+			else:
+				new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
+				for s in clean_splits:
+					new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+			new_je.flags.ignore_permissions = True
+			new_je.insert()
+			new_je.submit()
+			mirrored_entries = _create_mirrored_split_entries(
+				new_je, planned_mirrors, post_dt, desc_val
+			)
+			if tags is not None:
+				_apply_tags_to_je(new_je.name, _parse_csv_list(tags))
+			updated_tx = _hydrate_je_list([new_je])[0]
+			return {
+				"ok": True,
+				"old_voucher": voucher,
+				"voucher": new_je.name,
+				"transaction": updated_tx,
+				"mirrored_entries": mirrored_entries,
+			}
 
 	hydrated_old = _hydrate_je_list([old_je])[0]
 	new_date = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
@@ -1234,6 +1488,8 @@ def update_transaction(
 				qe.flags.ignore_permissions = True
 				qe.cancel()
 			else:
+				_cancel_mirrored_split_entries(voucher)
+				old_je.ignore_linked_doctypes = ("Journal Entry",)
 				old_je.flags.ignore_permissions = True
 				old_je.cancel()
 
@@ -1283,6 +1539,8 @@ def update_transaction(
 			qe.flags.ignore_permissions = True
 			qe.cancel()
 		else:
+			_cancel_mirrored_split_entries(voucher)
+			old_je.ignore_linked_doctypes = ("Journal Entry",)
 			old_je.flags.ignore_permissions = True
 			old_je.cancel()
 
@@ -1346,6 +1604,13 @@ def delete_transaction(voucher=None, voucher_no=None):
 		)
 	if je.docstatus != 1:
 		frappe.throw(_("Journal Entry '{0}' is not submitted.").format(voucher_no))
+	if je.get("inter_company_journal_entry_reference"):
+		frappe.throw(
+			_("Mirrored split entry linked to {0} can only be cancelled from the primary company.").format(
+				je.inter_company_journal_entry_reference
+			),
+			frappe.PermissionError,
+		)
 
 	qe_name = frappe.db.get_value(
 		"Quick Expense",
@@ -1396,6 +1661,9 @@ def delete_transaction(voucher=None, voucher_no=None):
 			"voucher_no": voucher_no,
 		}
 
+	cancelled_mirrored = _cancel_mirrored_split_entries(voucher_no)
+	if cancelled_mirrored:
+		je.ignore_linked_doctypes = ("Journal Entry",)
 	je.flags.ignore_permissions = True
 	je.cancel()
 	return {
@@ -1405,6 +1673,7 @@ def delete_transaction(voucher=None, voucher_no=None):
 		"name": je.name,
 		"voucher": voucher_no,
 		"voucher_no": voucher_no,
+		"cancelled_mirrored": cancelled_mirrored,
 	}
 
 

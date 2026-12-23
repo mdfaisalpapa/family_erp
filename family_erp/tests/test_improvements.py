@@ -147,5 +147,188 @@ console.log(JSON.stringify(out));
 		self.assertLess(index_html.index("portal_core.js"), index_html.index("portal_extras.js"))
 
 
+	def test_plan_mirrored_split_entries_expense_income_and_guards(self):
+		from types import SimpleNamespace
+
+		mapping = SimpleNamespace(
+			family_company="Ikram Mohammed Shah",
+			primary_clearing_account="Due from Ikram Mohammed Shah - FH",
+			counterparty_clearing_account="Due to Faisal Household - IMS",
+			default_expense_account="General Expenses - IMS",
+			default_settlement_account="Personal Bank / Cash - IMS",
+		)
+		settings = SimpleNamespace(primary_company="Faisal Household", company_mappings=[mapping])
+		splits = [
+			{"account": "Travel Expenses - FH", "amount": 23676.0},
+			{"account": "Due from Ikram Mohammed Shah - FH", "amount": 23676.0},
+		]
+
+		with (
+			mock.patch.object(portal, "_", side_effect=lambda s: s),
+			mock.patch.object(portal.frappe, "get_single", return_value=settings),
+			mock.patch.object(portal, "_validate_account_belongs_to") as val_mock,
+		):
+			exp_plan = portal._plan_mirrored_split_entries("Faisal Household", "Expense", splits)
+			self.assertEqual(len(exp_plan), 1)
+			self.assertEqual(exp_plan[0]["family_company"], "Ikram Mohammed Shah")
+			self.assertEqual(exp_plan[0]["counterparty_account"], "General Expenses - IMS")
+			self.assertEqual(exp_plan[0]["direction"], "debit_counterparty")
+			self.assertEqual(exp_plan[0]["amount"], 23676.0)
+			self.assertEqual(val_mock.call_count, 2)
+
+			inc_plan = portal._plan_mirrored_split_entries("Faisal Household", "Income", splits)
+			self.assertEqual(len(inc_plan), 1)
+			self.assertEqual(inc_plan[0]["counterparty_account"], "Personal Bank / Cash - IMS")
+			self.assertEqual(inc_plan[0]["direction"], "credit_counterparty")
+
+			other_co = portal._plan_mirrored_split_entries("Ikram Mohammed Shah", "Expense", splits)
+			self.assertEqual(other_co, [])
+
+		mapping.default_expense_account = ""
+		with (
+			mock.patch.object(portal, "_", side_effect=lambda s: s),
+			mock.patch.object(portal.frappe, "get_single", return_value=settings),
+			mock.patch.object(portal, "_validate_account_belongs_to"),
+			mock.patch.object(portal.frappe, "throw", side_effect=ValueError("missing default")),
+		):
+			with self.assertRaises(ValueError):
+				portal._plan_mirrored_split_entries("Faisal Household", "Expense", splits)
+
+	def test_create_and_cancel_mirrored_split_entries(self):
+		from types import SimpleNamespace
+
+		created_docs = []
+
+		class FakeJE:
+			def __init__(self):
+				self.name = f"ACC-JV-MIR-{len(created_docs) + 1}"
+				self.accounts = []
+				self.flags = SimpleNamespace(ignore_permissions=False)
+				self.inserted = False
+				self.submitted = False
+				self.cancelled = False
+				self.ignore_linked_doctypes = ()
+
+			def append(self, table, row):
+				getattr(self, table).append(row)
+
+			def insert(self):
+				self.inserted = True
+
+			def submit(self):
+				self.submitted = True
+
+			def cancel(self):
+				self.cancelled = True
+
+		def fake_new_doc(doctype):
+			self.assertEqual(doctype, "Journal Entry")
+			doc = FakeJE()
+			created_docs.append(doc)
+			return doc
+
+		primary_je = SimpleNamespace(name="ACC-JV-2026-99999")
+		planned = [
+			{
+				"family_company": "Ikram Mohammed Shah",
+				"primary_clearing_account": "Due from Ikram Mohammed Shah - FH",
+				"counterparty_clearing_account": "Due to Faisal Household - IMS",
+				"counterparty_account": "General Expenses - IMS",
+				"amount": 23676.0,
+				"direction": "debit_counterparty",
+			},
+			{
+				"family_company": "Ikram Mohammed Shah",
+				"primary_clearing_account": "Due from Ikram Mohammed Shah - FH",
+				"counterparty_clearing_account": "Due to Faisal Household - IMS",
+				"counterparty_account": "Personal Bank / Cash - IMS",
+				"amount": 500.0,
+				"direction": "credit_counterparty",
+			},
+		]
+		with mock.patch.object(portal.frappe, "new_doc", side_effect=fake_new_doc):
+			out = portal._create_mirrored_split_entries(primary_je, planned, "2026-04-30", "MAA-SXR FLIGHT")
+
+		self.assertEqual(len(out), 2)
+		je_exp, je_inc = created_docs
+		self.assertEqual(je_exp.company, "Ikram Mohammed Shah")
+		self.assertEqual(je_exp.inter_company_journal_entry_reference, "ACC-JV-2026-99999")
+		self.assertTrue(je_exp.flags.ignore_permissions and je_exp.inserted and je_exp.submitted)
+		self.assertEqual(je_exp.accounts[0]["account"], "General Expenses - IMS")
+		self.assertEqual(je_exp.accounts[0]["debit_in_account_currency"], 23676.0)
+		self.assertEqual(je_exp.accounts[1]["account"], "Due to Faisal Household - IMS")
+		self.assertEqual(je_exp.accounts[1]["credit_in_account_currency"], 23676.0)
+
+		self.assertEqual(je_inc.accounts[0]["account"], "Due to Faisal Household - IMS")
+		self.assertEqual(je_inc.accounts[0]["debit_in_account_currency"], 500.0)
+		self.assertEqual(je_inc.accounts[1]["account"], "Personal Bank / Cash - IMS")
+		self.assertEqual(je_inc.accounts[1]["credit_in_account_currency"], 500.0)
+
+		doc_map = {d.name: d for d in created_docs}
+		with (
+			mock.patch.object(portal.frappe, "get_all", return_value=list(doc_map.keys())),
+			mock.patch.object(portal.frappe, "get_doc", side_effect=lambda dt, nm: doc_map[nm]),
+		):
+			cancelled = portal._cancel_mirrored_split_entries("ACC-JV-2026-99999")
+
+		self.assertEqual(len(cancelled), 2)
+		for d in created_docs:
+			self.assertTrue(d.cancelled)
+			self.assertEqual(d.ignore_linked_doctypes, ("Journal Entry",))
+
+
+	def test_infer_je_details_includes_splits_and_je_lines(self):
+		je = frappe._dict(
+			name="ACC-JV-2026-03389-1",
+			posting_date="2026-06-21",
+			user_remark="infinia points redeemed",
+			remark="",
+			_user_tags="",
+		)
+		jea_rows = [
+			frappe._dict(
+				account="Reward Points - HDFC Infinia - FH",
+				account_name="Reward Points - HDFC Infinia",
+				debit=0,
+				credit=35100,
+				root_type="Asset",
+				account_type="Cash",
+				parent_account="Cash In Hand - FH",
+			),
+			frappe._dict(
+				account="Bank - HDFC Ibbu - FH",
+				account_name="Bank - HDFC Ibbu",
+				debit=33696,
+				credit=0,
+				root_type="Asset",
+				account_type="Bank",
+				parent_account="Bank Accounts - FH",
+			),
+			frappe._dict(
+				account="Bank Charges - FH",
+				account_name="Bank Charges",
+				debit=1404,
+				credit=0,
+				root_type="Expense",
+				account_type="",
+				parent_account="Indirect Expenses - FH",
+			),
+		]
+		out = portal._infer_je_details(je, jea_rows, 0)
+		self.assertTrue(out["is_split"])
+		self.assertEqual(len(out["splits"]), 2)
+		self.assertEqual(out["tx_type"], "Transfer")
+		self.assertEqual(out["splits"][0]["account"], "Bank - HDFC Ibbu - FH")
+		self.assertEqual(out["splits"][0]["amount"], 33696.0)
+		self.assertEqual(out["splits"][0]["tx_type"], "Transfer")
+		self.assertEqual(out["splits"][1]["account"], "Bank Charges - FH")
+		self.assertEqual(out["splits"][1]["amount"], 1404.0)
+		self.assertEqual(out["splits"][1]["tx_type"], "Expense")
+		self.assertEqual(len(out["je_lines"]), 3)
+		self.assertEqual(out["je_lines"][1]["debit"], 33696.0)
+		self.assertEqual(out["je_lines"][1]["tx_type"], "Transfer")
+		self.assertEqual(out["je_lines"][2]["tx_type"], "Expense")
+
+
 if __name__ == "__main__":
 	unittest.main()
