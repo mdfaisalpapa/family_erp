@@ -125,6 +125,7 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 					"account": r.account,
 					"account_name": r.account_name or r.account,
 					"amount": round(flt(r.debit), 2),
+					"dr_cr": "Dr",
 					"tx_type": leg_type,
 				}
 			)
@@ -144,6 +145,7 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 					"account": r.account,
 					"account_name": r.account_name or r.account,
 					"amount": round(flt(r.credit), 2),
+					"dr_cr": "Cr",
 					"tx_type": leg_type,
 				}
 			)
@@ -835,6 +837,45 @@ def _resolve_family_mapping_for_account(company, account):
 	return None
 
 
+def _normalize_split_rows(split_rows, main_side, main_amt, company=None):
+	"""Validate and normalize Dr/Cr-aware split rows.
+
+	Each row accepts {account, amount, dr_cr?}. If dr_cr is omitted it defaults to the
+	opposite of main_side (backward-compatible with single-sided splits).
+	Checks that total Debits == total Credits within 0.01.
+	"""
+	default_side = "Cr" if main_side == "Dr" else "Dr"
+	clean_splits = []
+	for s in split_rows:
+		s_acc = (s.get("account") or "").strip()
+		s_amt = flt(s.get("amount"))
+		raw_side = str(s.get("dr_cr") or s.get("side") or "").strip().lower()
+		if raw_side in ("dr", "debit"):
+			s_side = "Dr"
+		elif raw_side in ("cr", "credit"):
+			s_side = "Cr"
+		else:
+			s_side = default_side
+		if not s_acc or s_amt <= 0:
+			frappe.throw(_("Each split row requires an account and amount > 0."))
+		if company:
+			_validate_account_belongs_to(s_acc, company, _("Split Account"))
+		clean_splits.append({"account": s_acc, "amount": s_amt, "dr_cr": s_side})
+	total_dr = (flt(main_amt) if main_side == "Dr" else 0.0) + sum(
+		s["amount"] for s in clean_splits if s["dr_cr"] == "Dr"
+	)
+	total_cr = (flt(main_amt) if main_side == "Cr" else 0.0) + sum(
+		s["amount"] for s in clean_splits if s["dr_cr"] == "Cr"
+	)
+	if abs(total_dr - total_cr) > 0.01:
+		frappe.throw(
+			_("Split entries are unbalanced: Total Dr ({0}) must equal Total Cr ({1}).").format(
+				round(total_dr, 2), round(total_cr, 2)
+			)
+		)
+	return clean_splits
+
+
 def _plan_mirrored_split_entries(company, tx_type, clean_splits):
 	if not company or not clean_splits:
 		return []
@@ -856,7 +897,9 @@ def _plan_mirrored_split_entries(company, tx_type, clean_splits):
 			m.family_company,
 			_("Counterparty Clearing Account"),
 		)
-		if tx_type == "Income":
+		s_side = s.get("dr_cr")
+		is_inflow = (s_side == "Cr") if s_side in ("Dr", "Cr") else (tx_type == "Income")
+		if is_inflow:
 			cp_acct = m.default_settlement_account
 			if not cp_acct:
 				frappe.throw(
@@ -1030,16 +1073,8 @@ def create_transaction(
 		import json
 		split_rows = json.loads(splits) if isinstance(splits, str) else splits
 		if isinstance(split_rows, list) and len(split_rows) > 0:
-			clean_splits = []
-			for s in split_rows:
-				s_acc = (s.get("account") or "").strip()
-				s_amt = flt(s.get("amount"))
-				if not s_acc or s_amt <= 0:
-					frappe.throw(_("Each split row requires an account and amount > 0."))
-				_validate_account_belongs_to(s_acc, company, _("Split Account"))
-				clean_splits.append({"account": s_acc, "amount": s_amt})
-			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
-				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
+			main_side = "Dr" if tx_type == "Income" else "Cr"
+			clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
 			if tx_type == "Income":
 				_validate_account_belongs_to(to_account, company, _("Deposit To Account"))
 			else:
@@ -1050,14 +1085,15 @@ def create_transaction(
 			je.company = company
 			je.posting_date = posting_date
 			je.user_remark = description
-			if tx_type == "Income":
+			if main_side == "Dr":
 				je.append("accounts", {"account": to_account, "debit_in_account_currency": amt})
-				for s in clean_splits:
-					je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
 			else:
 				je.append("accounts", {"account": from_account, "credit_in_account_currency": amt})
-				for s in clean_splits:
+			for s in clean_splits:
+				if s["dr_cr"] == "Dr":
 					je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+				else:
+					je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
 			je.flags.ignore_permissions = True
 			je.insert()
 			je.submit()
@@ -1339,19 +1375,11 @@ def update_transaction(
 			amt = flt(amount) if amount is not None else flt(old_je.total_debit)
 			if amt <= 0:
 				frappe.throw(_("Amount must be greater than zero."))
-			clean_splits = []
-			for s in split_rows:
-				s_acc = (s.get("account") or "").strip()
-				s_amt = flt(s.get("amount"))
-				if not s_acc or s_amt <= 0:
-					frappe.throw(_("Each split row requires an account and amount > 0."))
-				_validate_account_belongs_to(s_acc, company, _("Split Account"))
-				clean_splits.append({"account": s_acc, "amount": s_amt})
-			if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
-				frappe.throw(_("Split amounts must equal total amount ({0}).").format(amt))
 			post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
 			desc_val = (description if description is not None else old_je.user_remark) or ""
 			eff_type = _normalize_tx_type(tx_type) if tx_type else "Expense"
+			main_side = "Dr" if eff_type == "Income" else "Cr"
+			clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
 			if eff_type == "Income":
 				dep_acc = (destination_account or "").strip()
 				_validate_account_belongs_to(dep_acc, company, _("Deposit To Account"))
@@ -1386,14 +1414,15 @@ def update_transaction(
 			new_je.user_remark = desc_val
 			if not qe_name and not ft_existing:
 				new_je.amended_from = old_je.name
-			if eff_type == "Income":
+			if main_side == "Dr":
 				new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
-				for s in clean_splits:
-					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
 			else:
 				new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
-				for s in clean_splits:
+			for s in clean_splits:
+				if s["dr_cr"] == "Dr":
 					new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+				else:
+					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
 			new_je.flags.ignore_permissions = True
 			new_je.insert()
 			new_je.submit()
@@ -2278,7 +2307,7 @@ def get_accounts_overview():
 			AND (
 				acc.account_type IN ('Bank', 'Cash', 'Receivable', 'Payable')
 				OR {CREDIT_CARD_SQL}
-				OR acc.root_type IN ('Asset', 'Liability')
+				OR acc.root_type IN ('Asset', 'Liability', 'Income', 'Expense', 'Equity')
 			)
 		GROUP BY acc.name, acc.account_name, acc.account_type, acc.root_type, acc.parent_account, acc.disabled
 		HAVING acc.disabled = 0 OR ABS(raw_dr_cr) >= 0.01
@@ -2291,7 +2320,7 @@ def get_accounts_overview():
 	items = []
 	for r in rows:
 		raw_val = flt(r.raw_dr_cr, 2)
-		bal = flt(-raw_val, 2) if r.root_type in ("Liability", "Equity") else raw_val
+		bal = flt(-raw_val, 2) if r.root_type in ("Liability", "Equity", "Income") else raw_val
 		# Skip inactive/unused non-liquid zero accounts with 0 transactions
 		if not _is_liquid_account(r) and r.tx_count == 0 and abs(bal) < 0.01:
 			continue

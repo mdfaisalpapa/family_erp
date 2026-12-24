@@ -100,12 +100,16 @@ def classify_account_group(acc):
 	parent_acc = acc.get("parent_account") or ""
 	root_type = acc.get("root_type") or ""
 
+	if "Wallets & Vouchers" in parent_acc:
+		return "Wallet"
 	if acc_type in ("Bank", "Cash"):
 		return acc_type
 	if "Credit Card" in acc_name or "Credit Card" in parent_acc:
 		return "Credit Card"
 	if acc_name.startswith("Due from") or acc_name.startswith("Due to"):
 		return "Family Clearing"
+	if root_type == "Asset" and ("Investment" in parent_acc or acc_name.startswith("Investment")):
+		return "Investment"
 	return root_type or "Other"
 
 

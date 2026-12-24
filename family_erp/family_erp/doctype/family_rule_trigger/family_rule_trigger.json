@@ -15,7 +15,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Trigger Type",
-   "options": "transaction_type\ndescription_contains\ndescription_is\ndescription_starts\ndescription_ends\nsource_account_is\ndestination_account_is\nnotes_contains\namount_is\ntag_is",
+   "options": "transaction_type\ndescription_contains\ndescription_is\ndescription_starts\ndescription_ends\nsource_account_is\ndestination_account_is\nsource_or_destination_account_is\nnotes_contains\namount_is\ntag_is",
    "reqd": 1
   },
   {

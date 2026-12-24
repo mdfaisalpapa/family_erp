@@ -209,6 +209,8 @@ def _match_trigger(trigger, payload):
 		matched = _match_account_trigger(src_acct, raw_val)
 	elif t_type == "destination_account_is":
 		matched = _match_account_trigger(dst_acct, raw_val)
+	elif t_type == "source_or_destination_account_is":
+		matched = _match_account_trigger(src_acct, raw_val) or _match_account_trigger(dst_acct, raw_val)
 	elif t_type == "notes_contains":
 		matched = _match_expr_contains(notes_l, raw_val, collapse_ws=False)
 	elif t_type == "amount_is":
@@ -252,7 +254,12 @@ def _apply_rule_actions(rule, payload):
 			orig_type = str(payload.get("transaction_type") or "").strip().lower()
 			payload["transaction_type"] = "Transfer"
 			if a_val:
+				cur_src = str(payload.get("source_account") or "").strip().lower()
+				cur_dst = str(payload.get("destination_account") or "").strip().lower()
 				if orig_type in ("income", "deposit"):
+					payload["source_account"] = a_val
+				elif orig_type == "transfer" and cur_src == a_val.lower() and cur_dst != a_val.lower():
+					# Already converted as an inflow transfer; preserve destination_account.
 					payload["source_account"] = a_val
 				else:
 					payload["destination_account"] = a_val
@@ -322,7 +329,7 @@ _DESC_TRIGGER_TYPES = {
 	"description_ends",
 }
 _PRIMARY_OVERLAP_TYPES = _DESC_TRIGGER_TYPES | {"notes_contains", "tag_is"}
-_ACCOUNT_TRIGGER_TYPES = {"source_account_is", "destination_account_is"}
+_ACCOUNT_TRIGGER_TYPES = {"source_account_is", "destination_account_is", "source_or_destination_account_is"}
 _CONFLICT_ACTION_TYPES = {
 	"set_destination_account",
 	"set_source_account",
@@ -633,6 +640,7 @@ def find_mergeable_rules(candidate_rule, existing_rules, exclude_name=None):
 			("description_contains", "Description Contains"),
 			("source_account_is", "Source Account Is"),
 			("destination_account_is", "Destination Account Is"),
+			("source_or_destination_account_is", "Source or Destination Account Is"),
 		):
 			cand_v = _single_val(cand_trigs, field_type)
 			ex_v = _single_val(ex_trigs, field_type)

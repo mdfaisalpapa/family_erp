@@ -139,9 +139,96 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
 
     if _effective_section_filter(rule) == "Interest & Charges Only":
         extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    else:
+        reward_row = _extract_hdfc_infinia_reward_row(pages_text, rule)
+        if reward_row:
+            extracted.append(reward_row)
     if isinstance(meta, dict):
         meta["detected_suffixes"] = detected_suffixes
     return extracted
+
+
+def _extract_hdfc_infinia_reward_row(pages_text, rule):
+    """Extract net HDFC Infinia Reward Points earned from page 1 summary as a staged Income row.
+
+    Matches the Infinia statement layout:
+        Statement Date 12 Dec, 2026
+        Reward Points Opening Balance Feature + Bonus Reward Disbursed Adjusted/Lapsed
+        12,815 Points Earned
+        11,120 1,700 0 5
+    """
+    import frappe
+    from datetime import datetime
+
+    if not pages_text:
+        return None
+    rule_target = (getattr(rule, "target_account", None) or "").strip()
+    rule_name = (getattr(rule, "name", None) or "").strip()
+    if "infinia" not in rule_target.lower() and "infinia" not in rule_name.lower():
+        return None
+    company = (getattr(rule, "company", None) or "").strip()
+    if not company:
+        return None
+
+    wallet_acct = frappe.db.get_value(
+        "Account",
+        {"company": company, "account_name": "Reward Points - HDFC Infinia", "disabled": 0},
+        "name",
+    )
+    income_acct = frappe.db.get_value(
+        "Account",
+        {"company": company, "account_name": "Reward Points Earned", "disabled": 0},
+        "name",
+    )
+    if not wallet_acct or not income_acct:
+        return None
+
+    first = pages_text[0] or ""
+    lines = [ln.strip() for ln in first.splitlines() if ln.strip()]
+    stmt_date = None
+    for ln in lines:
+        m_dt = re.search(r"Statement\s+Date\s+(\d{1,2}\s+[A-Za-z]{3},?\s+\d{4})", ln, flags=re.IGNORECASE)
+        if m_dt:
+            raw_d = m_dt.group(1).replace(",", "")
+            try:
+                stmt_date = datetime.strptime(raw_d, "%d %b %Y").date().isoformat()
+            except Exception:
+                pass
+            break
+    if not stmt_date:
+        return None
+
+    rp_idx = next((i for i, ln in enumerate(lines) if "REWARD POINTS" in ln.upper() and "OPENING BALANCE" in ln.upper()), None)
+    if rp_idx is None:
+        return None
+
+    opening = earned = disbursed = lapsed = None
+    for k in range(rp_idx + 1, min(rp_idx + 5, len(lines))):
+        m_nums = re.match(r"^([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)$", lines[k])
+        if m_nums:
+            opening, earned, disbursed, lapsed = (int(x.replace(",", "")) for x in m_nums.groups())
+            break
+    if earned is None:
+        return None
+
+    net_points = earned - lapsed
+    if net_points == 0:
+        return None
+
+    stmt_lbl = datetime.strptime(stmt_date, "%Y-%m-%d").strftime("%b %Y")
+    detail = f"Earned {earned:,} - Adjusted/Lapsed {lapsed:,}" if lapsed else f"Earned {earned:,}"
+    is_reversal = net_points < 0
+    return {
+        "tx_date": stmt_date,
+        "value_date": stmt_date,
+        "tx_type": "Expense" if is_reversal else "Income",
+        "amount": float(abs(net_points)),
+        "narration": f"HDFC Infinia Reward Points{' Reversal' if is_reversal else ''} ({stmt_lbl}): {detail} = {net_points:,} pts",
+        "reference_no": f"INFINIA-RP-{stmt_date}",
+        "balance_after": float(opening + earned - disbursed - lapsed),
+        "target_account": wallet_acct,
+        "suggested_account": income_acct,
+    }
 
 
 def _extract_sbi_cc_rows(pages_text, rule, mappings, meta=None):

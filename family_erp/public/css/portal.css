@@ -813,6 +813,7 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
 
 .statement-table td.num, .statement-table th.num {
   text-align: right;
+  white-space: nowrap;
 }
 
 .row-total {

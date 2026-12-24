@@ -2295,6 +2295,122 @@ def _is_canara_bank_statement(pages_text, pkey="auto"):
     )
 
 
+_YONO_SBI_TX_LINE_RE = re.compile(
+    r"^(\d{2}/\d{2}/\d{4})\s+(\d{2}/\d{2}/\d{4})\s+(.+?)\s+(-|[0-9,]+\.\d{2})\s+(-|[0-9,]+\.\d{2})\s+([0-9,]+\.\d{2})$"
+)
+_YONO_SBI_ACCT_RE = re.compile(r"Account\s+Number\s*:\s*(\d{6,})", re.IGNORECASE)
+_YONO_SBI_PREFIX_RE = re.compile(
+    r"^(DEP\s+TFR|WDL\s+TFR|POS\s+ATM\s+PURCH(?:\s+OTHPG)?|CEMTEX\s+DEP(?:\s+RREF)?|ACH|NEFT|RTGS|IMPS|INB|CHG|INT)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_yono_sbi_statement(pages_text, pkey="auto"):
+    if pkey == "yono_sbi":
+        return True
+    first = (pages_text[0] if pages_text else "") or ""
+    up = first.upper()
+    if "STATE BANK OF INDIA" not in up or "STATEMENT OF ACCOUNT" not in up:
+        return False
+    return any(_YONO_SBI_TX_LINE_RE.match(ln.strip()) for ln in first.splitlines())
+
+
+def _extract_yono_sbi_rows(pages_text, rule, mappings, meta=None):
+    all_text = "\n".join(pages_text or [])
+    m_acct = _YONO_SBI_ACCT_RE.search(all_text)
+    suffix = m_acct.group(1)[-4:] if m_acct else None
+    if meta is not None and suffix:
+        meta["detected_accounts"] = [suffix]
+    override = mappings.get(suffix) if (mappings and suffix) else None
+    if override and override.get("skip"):
+        return []
+    eff_rule = _SectionRuleProxy(rule, override) if override else rule
+    target_account = getattr(eff_rule, "target_account", None) or getattr(rule, "target_account", None)
+    debit_tx_type = getattr(eff_rule, "debit_tx_type", None) or "Expense"
+    credit_tx_type = getattr(eff_rule, "credit_tx_type", None) or "Income"
+
+    rows = []
+    cur = None
+    pending_prefix = ""
+    in_summary = False
+
+    def _flush():
+        nonlocal cur
+        if not cur:
+            return
+        narr = re.sub(r"\s+", " ", " ".join(p for p in cur["parts"] if p)).strip()
+        # Strip trailing standalone '-' ref placeholder
+        narr = re.sub(r"\s+-\s*$", "", narr).strip()
+        ref_no = ""
+        m_ref = re.search(r"\b(?:UPI/(?:CR|DR)/|OTHPG\s+|SBIY\d*)?(\d{12,}|AXN[A-Z0-9]+|CNRBH\d+)\b", narr, re.IGNORECASE)
+        if m_ref:
+            ref_no = m_ref.group(1)
+        rows.append({
+            "tx_date": cur["tx_date"],
+            "value_date": cur["value_date"],
+            "tx_type": cur["tx_type"],
+            "amount": cur["amount"],
+            "narration": narr,
+            "reference_no": ref_no,
+            "balance_after": cur["balance_after"],
+            "target_account": target_account,
+        })
+        cur = None
+
+    for txt in (pages_text or []):
+        for raw_ln in (txt or "").splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            up = ln.upper()
+            if up.startswith("STATEMENT SUMMARY") or up.startswith("PLEASE DO NOT SHARE"):
+                _flush()
+                in_summary = True
+                continue
+            if in_summary:
+                continue
+            if up == "BALANCE" or up.startswith("PAGE NO."):
+                continue
+            m = _YONO_SBI_TX_LINE_RE.match(ln)
+            if m:
+                _flush()
+                tx_d, val_d, desc_part, dr_s, cr_s, bal_s = m.groups()
+                tx_date = datetime.datetime.strptime(tx_d, "%d/%m/%Y").strftime("%Y-%m-%d")
+                value_date = datetime.datetime.strptime(val_d, "%d/%m/%Y").strftime("%Y-%m-%d")
+                dr_amt = flt(dr_s.replace(",", "")) if dr_s != "-" else 0.0
+                cr_amt = flt(cr_s.replace(",", "")) if cr_s != "-" else 0.0
+                if dr_amt > 0:
+                    tx_type, amount = debit_tx_type, dr_amt
+                elif cr_amt > 0:
+                    tx_type, amount = credit_tx_type, cr_amt
+                else:
+                    pending_prefix = ""
+                    continue
+                parts = []
+                if pending_prefix:
+                    parts.append(pending_prefix)
+                    pending_prefix = ""
+                desc_clean = re.sub(r"\s+-\s*$", "", desc_part).strip()
+                if desc_clean:
+                    parts.append(desc_clean)
+                cur = {
+                    "tx_date": tx_date,
+                    "value_date": value_date,
+                    "tx_type": tx_type,
+                    "amount": amount,
+                    "balance_after": flt(bal_s.replace(",", "")),
+                    "parts": parts,
+                }
+                continue
+            if _YONO_SBI_PREFIX_RE.match(ln) and len(ln) <= 30:
+                pending_prefix = ln
+                continue
+            if cur is not None:
+                cur["parts"].append(ln)
+    _flush()
+    return rows
+
+
 def _extract_pdf_rows(raw_bytes, rule, meta=None):
     import pdfplumber
     from pypdf import PdfReader
@@ -2342,6 +2458,8 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
         if _is_canara_bank_statement(pages_text, pkey=pkey):
             return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
+        if _is_yono_sbi_statement(pages_text, pkey=pkey):
+            return _extract_yono_sbi_rows(pages_text, rule, mappings, meta=meta)
         for page, txt in zip(pdf.pages, pages_text):
             if "TRANSACTION DETAILS" in txt.upper():
                 detected = _detect_page_account_suffix(txt, mappings.keys() if mappings else None)
@@ -2608,17 +2726,11 @@ def _create_ledger_entry_for_row(log_doc, row):
     raw_splits = getattr(row, "splits_json", None)
     if raw_splits:
         import json
+        from family_erp.api.portal import _normalize_split_rows
         split_rows = json.loads(raw_splits) if isinstance(raw_splits, str) else raw_splits
         if isinstance(split_rows, list) and len(split_rows) > 0:
-            clean_splits = []
-            for s in split_rows:
-                s_acc = (s.get("account") or "").strip()
-                s_amt = flt(s.get("amount"))
-                if not s_acc or s_amt <= 0:
-                    frappe.throw("Each split row requires an account and amount > 0.")
-                clean_splits.append({"account": s_acc, "amount": s_amt})
-            if abs(sum(s["amount"] for s in clean_splits) - amt) > 0.01:
-                frappe.throw(f"Split amounts must equal row amount ({amt}).")
+            main_side = "Dr" if (tx_type == "Income" or is_inflow_transfer) else "Cr"
+            clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
             je = frappe.new_doc("Journal Entry")
             je.voucher_type = "Journal Entry"
             je.company = company
@@ -2627,14 +2739,15 @@ def _create_ledger_entry_for_row(log_doc, row):
             if ref_no:
                 je.cheque_no = ref_no[:140]
                 je.cheque_date = post_date
-            if tx_type == "Income" or is_inflow_transfer:
+            if main_side == "Dr":
                 je.append("accounts", {"account": target_account, "debit_in_account_currency": amt})
-                for s in clean_splits:
-                    je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
             else:
                 je.append("accounts", {"account": target_account, "credit_in_account_currency": amt})
-                for s in clean_splits:
+            for s in clean_splits:
+                if s["dr_cr"] == "Dr":
                     je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+                else:
+                    je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
             je.flags.ignore_permissions = True
             je.insert()
             je.submit()
