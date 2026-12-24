@@ -11503,7 +11503,7 @@ function _hasRuleForLog(log) {
       const fromDt = (document.getElementById('tneb-from-date') || {}).value || '';
       const toDt = (document.getElementById('tneb-to-date') || {}).value || '';
       const rows = _tnebRowsCache.filter(r => {
-        const dt = r.due_date || r.assessment_date || '';
+        const dt = r.assessment_date || r.due_date || '';
         return (!owners.length || owners.includes(r.owner_company || ''))
           && (!prop || (r.property || '') === prop)
           && (!fromDt || dt >= fromDt)
@@ -11520,7 +11520,7 @@ function _hasRuleForLog(log) {
 
       // Collect unique 2-month bimonthly cycles (e.g. 2026-B4 -> Jul-Aug 26)
       const periodKey = (r) => {
-        const d = (r.due_date || r.assessment_date || '').slice(0, 7);
+        const d = (r.assessment_date || r.due_date || '').slice(0, 7);
         if (!d || !d.includes('-')) return 'Unknown';
         const [y, m] = d.split('-');
         const bi = Math.ceil(parseInt(m, 10) / 2);
@@ -11549,7 +11549,10 @@ function _hasRuleForLog(log) {
           groups[pName].meters[svc] = { label: r.meter_label || '', byPeriod: {} };
         }
         const pk = periodKey(r);
-        groups[pName].meters[svc].byPeriod[pk] = r;
+        const existing = groups[pName].meters[svc].byPeriod[pk];
+        if (!existing || (r.assessment_date || '') >= (existing.assessment_date || '')) {
+          groups[pName].meters[svc].byPeriod[pk] = r;
+        }
       }
 
       const grossByPeriod = {};

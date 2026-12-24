@@ -27,9 +27,13 @@ def download_tneb_userscript():
 	site_host = urlparse(site_url).hostname or "family.local"
 	content = (
 		content.replace("http://family.local:8000", site_url)
-		.replace("// @connect      family.local", f"// @connect      {site_host}")
 		.replace("// @namespace    http://family.local/", f"// @namespace    {site_url}/")
 	)
+	if f"// @connect      {site_host}" not in content:
+		content = content.replace(
+			"// @connect      family.local",
+			f"// @connect      family.local\n// @connect      {site_host}",
+		)
 
 	frappe.local.response.filename = "tneb_sync.user.js"
 	frappe.local.response.filecontent = content.encode("utf-8")

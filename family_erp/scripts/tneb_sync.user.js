@@ -13,6 +13,7 @@
 // @grant        GM_setValue
 // @grant        window.close
 // @connect      family.local
+// @connect      family.kiteindia.org.in
 // ==/UserScript==
 
 (function () {
