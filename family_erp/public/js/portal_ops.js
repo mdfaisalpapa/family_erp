@@ -101,7 +101,7 @@
   };
 
   window.deleteComplianceUI = async function (cid) {
-    if (!confirm('Delete this renewal item?')) return;
+    if (!(await portalConfirm('Delete this renewal item?'))) return;
     const r = await fetch('/api/method/family_erp.api.portal.delete_compliance_item', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin', body: JSON.stringify({ item_id: cid }),
@@ -322,7 +322,7 @@
   };
 
   window.deleteVaultUI = async function (vid) {
-    if (!confirm('Delete this vault record?')) return;
+    if (!(await portalConfirm('Delete this vault record?'))) return;
     const r = await fetch('/api/method/family_erp.api.portal.delete_vault_item', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin', body: JSON.stringify({ item_id: vid }),

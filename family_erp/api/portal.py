@@ -350,6 +350,34 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		elif r.root_type == "Expense":
 			period_expense = flt(-r.net_cr, 2)
 
+	# FY-to-date (from Indian FY start Apr 1 up to to_date / selected month end)
+	fy_start_year = month_anchor.year if month_anchor.month >= 4 else (month_anchor.year - 1)
+	fy_start = f"{fy_start_year}-04-01"
+	ytd_ie_rows = frappe.db.sql(
+		"""
+		SELECT
+			acc.root_type,
+			COALESCE(SUM(gle.credit - gle.debit), 0) AS net_cr
+		FROM `tabGL Entry` gle
+		INNER JOIN `tabAccount` acc ON gle.account = acc.name
+		WHERE gle.company = %(company)s
+			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
+			AND gle.posting_date BETWEEN %(fy_start)s AND %(to_date)s
+			AND acc.root_type IN ('Income', 'Expense')
+		GROUP BY acc.root_type
+		""",
+		{"company": company, "fy_start": fy_start, "to_date": to_date},
+		as_dict=True,
+	)
+	fy_income = 0.0
+	fy_expense = 0.0
+	for r in ytd_ie_rows:
+		if r.root_type == "Income":
+			fy_income = flt(r.net_cr, 2)
+		elif r.root_type == "Expense":
+			fy_expense = flt(-r.net_cr, 2)
+
 	summary = {
 		"company": company,
 		"can_write": can_write,
@@ -363,6 +391,10 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		"period_income": period_income,
 		"period_expense": period_expense,
 		"net_surplus": flt(period_income - period_expense, 2),
+		"fy_start": fy_start,
+		"fy_income": fy_income,
+		"fy_expense": fy_expense,
+		"fy_surplus": flt(fy_income - fy_expense, 2),
 	}
 
 	# 2. Active Bank, Cash, Credit Card, and Due from/to accounts with live balances
@@ -401,7 +433,8 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 
 	for acc in accounts:
 		acc["group_label"] = _classify_account_group(acc)
-		acc["balance"] = flt(acc["balance"], 2)
+		raw_bal = flt(acc["balance"], 2)
+		acc["balance"] = flt(-raw_bal, 2) if acc.get("root_type") in ("Liability", "Equity", "Income") else raw_bal
 		acc["last_date"] = str(acc["last_date"]) if acc.get("last_date") else None
 
 	# 3. Last 7 days daily expense totals (zero-filled)
@@ -2278,11 +2311,12 @@ def _compute_budgets(company, month=None):
 
 
 @frappe.whitelist()
-def get_accounts_overview():
+def get_accounts_overview(as_on_date=None):
 	"""Returns non-group accounts with live balances (Dr-Cr for Asset, Cr-Dr for Liability/Equity) and pin status."""
 	company, can_write = _resolve_portal_company()
 	prefs = _get_user_preferences(frappe.session.user, company)
 	pinned_set = set(prefs["pinned_accounts"])
+	effective_as_on = str(getdate(as_on_date)) if as_on_date else today()
 
 	rows = frappe.db.sql(
 		f"""
@@ -2301,7 +2335,7 @@ def get_accounts_overview():
 			ON gle.account = acc.name
 			AND gle.company = %(company)s
 			AND gle.is_cancelled = 0
-			AND gle.posting_date <= %(today)s
+			AND gle.posting_date <= %(as_on_date)s
 		WHERE acc.company = %(company)s
 			AND acc.is_group = 0
 			AND (
@@ -2313,7 +2347,7 @@ def get_accounts_overview():
 		HAVING acc.disabled = 0 OR ABS(raw_dr_cr) >= 0.01
 		ORDER BY acc.root_type ASC, acc.account_type DESC, acc.account_name ASC
 		""",
-		{"company": company, "today": today()},
+		{"company": company, "as_on_date": effective_as_on},
 		as_dict=True,
 	)
 
@@ -3912,3 +3946,17 @@ from family_erp.api.tneb import (  # noqa: F401
 	ingest_tneb_readings,
 	get_tneb_readings,
 )
+
+
+@frappe.whitelist()
+def get_balance_sheet_data(as_on_date=None):
+	"""Return grouped Balance Sheet snapshot as of `as_on_date` (defaults to today)."""
+	from family_erp.www.family.index import _populate_balance_sheet
+
+	company, _can_write = _resolve_portal_company()
+	effective_as_on = str(getdate(as_on_date)) if as_on_date else today()
+	ctx = {}
+	_populate_balance_sheet(ctx, company, effective_as_on)
+	ctx["bs_as_on_date"] = effective_as_on
+	ctx["company"] = company
+	return ctx

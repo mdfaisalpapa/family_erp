@@ -2,39 +2,122 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Quick Expense — {{ company }}</title>
+  <link rel="manifest" href="/family/manifest.json">
+  <meta name="theme-color" content="#1e3a8a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Family ERP">
+  <link rel="apple-touch-icon" href="/family/icon-192.png">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('family_portal_theme');
+        var isDark = saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (isDark) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc) tc.setAttribute('content', '#141922');
+          var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (sb) sb.setAttribute('content', 'black-translucent');
+        }
+      } catch (_) {}
+    })();
+  </script>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 1rem; background: #f4f6f9; color: #0f172a; }
-    .card { max-width: 420px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 1.25rem; box-shadow: 0 2px 10px rgba(15,23,42,.05); }
-    h1 { font-size: 1.15rem; margin: 0 0 .25rem; }
-    label { display: block; font-size: .78rem; font-weight: 600; color: #475569; margin: .85rem 0 .25rem; }
-    input, select { width: 100%; box-sizing: border-box; padding: .65rem .75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-size: 1rem; }
-    button { width: 100%; margin-top: 1rem; padding: .75rem; border: none; border-radius: 10px; background: #1e3a8a; color: #fff; font-size: 1rem; font-weight: 700; cursor: pointer; }
-    .msg { margin-top: .75rem; font-size: .85rem; text-align: center; }
-    .back { display: block; text-align: center; margin-top: .85rem; font-size: .82rem; color: #1e3a8a; text-decoration: none; }
+    :root {
+      --bg-page: #f4f6f9;
+      --card-bg: #ffffff;
+      --text-main: #0f172a;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --input-bg: #ffffff;
+      --input-border: #cbd5e1;
+      --primary: #1e3a8a;
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-page: #141922;
+      --card-bg: #1c2330;
+      --text-main: #d8dee9;
+      --text-muted: #8f9db3;
+      --border: #2f3b4f;
+      --input-bg: #161c27;
+      --input-border: #2f3b4f;
+      --primary: #3563b8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      margin: 0;
+      padding: calc(1rem + env(safe-area-inset-top)) 1rem calc(1.5rem + env(safe-area-inset-bottom));
+      background: var(--bg-page);
+      color: var(--text-main);
+      min-height: 100dvh;
+    }
+    .card {
+      max-width: 420px;
+      margin: 0 auto;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 1.25rem;
+      box-shadow: 0 2px 12px rgba(15, 23, 42, .06);
+    }
+    h1 { font-size: 1.15rem; margin: 0 0 .2rem; }
+    .sub { font-size: .8rem; color: var(--text-muted); margin-bottom: .35rem; }
+    label { display: block; font-size: .78rem; font-weight: 600; color: var(--text-muted); margin: .85rem 0 .28rem; }
+    input, select {
+      width: 100%;
+      padding: .7rem .8rem;
+      border: 1px solid var(--input-border);
+      border-radius: 11px;
+      font-size: 16px;
+      background: var(--input-bg);
+      color: var(--text-main);
+      touch-action: manipulation;
+    }
+    button {
+      width: 100%;
+      margin-top: 1.1rem;
+      padding: .82rem;
+      border: none;
+      border-radius: 12px;
+      background: var(--primary);
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 700;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+    button:active { transform: scale(0.98); }
+    button:disabled { opacity: 0.65; }
+    .msg { margin-top: .75rem; font-size: .86rem; font-weight: 600; text-align: center; min-height: 1.2em; }
+    .back { display: block; text-align: center; margin-top: .9rem; font-size: .84rem; font-weight: 600; color: #6897e8; text-decoration: none; padding: .35rem; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Quick Expense</h1>
-    <div style="font-size:.8rem;color:#64748b;">{{ company }} &middot; 3-second mobile logger</div>
+    <div class="sub">{{ company }} &middot; 3-second mobile logger</div>
     <form id="qf" onsubmit="saveQuick(event)">
-      <label>Amount (&#8377;)</label>
-      <input id="q-amt" type="number" step="0.01" min="0.01" inputmode="decimal" placeholder="0.00" required autofocus>
-      <label>Category</label>
+      <label for="q-amt">Amount (&#8377;)</label>
+      <input id="q-amt" type="number" step="0.01" min="0.01" inputmode="decimal" enterkeyhint="next" placeholder="0.00" required autofocus>
+      <label for="q-to">Category</label>
       <select id="q-to" required>
         {% for a in expense_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
       </select>
-      <label>Paid From</label>
+      <label for="q-from">Paid From</label>
       <select id="q-from" required>
         {% for a in bank_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
       </select>
-      <label>Note (optional)</label>
-      <input id="q-desc" type="text" placeholder="e.g. Chai, Auto, Veggies">
+      <label for="q-desc">Note (optional)</label>
+      <input id="q-desc" type="text" enterkeyhint="done" placeholder="e.g. Chai, Auto, Veggies">
       <button type="submit" id="q-btn">Save Expense</button>
     </form>
-    <div class="msg" id="q-msg"></div>
+    <div class="msg" id="q-msg" role="status" aria-live="polite"></div>
     <a href="/family" class="back">&larr; Open Full Portal</a>
   </div>
   <script>
@@ -42,7 +125,7 @@
       ev.preventDefault();
       const btn = document.getElementById('q-btn');
       const msg = document.getElementById('q-msg');
-      btn.disabled = true; msg.textContent = 'Saving...';
+      btn.disabled = true; msg.style.color = ''; msg.textContent = 'Saving...';
       try {
         const today = new Date().toISOString().slice(0, 10);
         const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
@@ -60,14 +143,15 @@
         });
         const j = await r.json();
         if (r.ok && !j.exc) {
-          msg.style.color = '#059669'; msg.textContent = 'Saved ✓';
+          if (navigator.vibrate) try { navigator.vibrate(12); } catch (_) {}
+          msg.style.color = '#10b981'; msg.textContent = 'Saved ✓';
           document.getElementById('q-amt').value = ''; document.getElementById('q-desc').value = '';
           document.getElementById('q-amt').focus();
         } else {
-          msg.style.color = '#dc2626'; msg.textContent = 'Failed to save.';
+          msg.style.color = '#f43f5e'; msg.textContent = 'Failed to save.';
         }
       } catch (e) {
-        msg.style.color = '#dc2626'; msg.textContent = 'Network error.';
+        msg.style.color = '#f43f5e'; msg.textContent = 'Network error.';
       } finally { btn.disabled = false; }
     }
   </script>

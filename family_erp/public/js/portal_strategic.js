@@ -200,7 +200,7 @@
   };
 
   window.deleteHoldingUI = async function (hid) {
-    if (!confirm('Delete this holding?')) return;
+    if (!(await portalConfirm('Delete this holding?'))) return;
     const r = await fetch('/api/method/family_erp.api.portal.delete_manual_holding', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },

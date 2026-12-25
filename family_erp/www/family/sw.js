@@ -1,8 +1,11 @@
-const CACHE_NAME = 'family-portal-static-v2';
+const CACHE_NAME = 'family-portal-static-v4';
 // Only cache public, non-sensitive static assets. Never cache SSR /family HTML or /api/ data.
 const STATIC_URLS = [
   '/family/manifest.json',
-  '/family/icon.svg'
+  '/family/icon.svg',
+  '/family/icon-192.png',
+  '/family/icon-512.png',
+  '/family/icon-maskable-512.png'
 ];
 const STATIC_PATH_SET = new Set(STATIC_URLS);
 

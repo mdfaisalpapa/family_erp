@@ -200,7 +200,7 @@
 
   // ---------- 6. 1-Click Budget Seeder, Noise Log Cleaner & Forecast-Only Recurring Manager ----------
   window.seedBudgetsFromMedianUI = async function () {
-    if (!confirm('Create starter Monthly Budgets from your top 10 expense categories (using 6-month history, skipping excluded categories)?')) return;
+    if (!(await portalConfirm('Create starter Monthly Budgets from your top 10 expense categories (using 6-month history, skipping excluded categories)?'))) return;
     try {
       const r = await fetch('/api/method/family_erp.api.portal.seed_budgets_from_median', {
         method: 'POST',

@@ -201,16 +201,21 @@
 
   // ---------- 2. Loan / EMI Amortization & Prepayment Tracker ----------
   let _loansCache = [];
+  let _loanLiabAcctsCache = [];
+  let _loanRecurringRulesCache = [];
   window.loadLoansTab = async function () {
     const strip = document.getElementById('loans-summary-strip');
     const wrap = document.getElementById('loans-list-wrap');
     if (!wrap) return;
     wrap.innerHTML = 'Loading loans...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_loans', { credentials: 'same-origin' });
+      const url = typeof window.apiUrl === 'function' ? window.apiUrl('get_loans') : '/api/method/family_erp.api.portal.get_loans';
+      const r = await fetch(url, { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       _loansCache = m.loans || [];
+      _loanLiabAcctsCache = m.liability_accounts || [];
+      _loanRecurringRulesCache = m.recurring_rules || [];
       if (strip) {
         strip.innerHTML = `
           <div class="aging-tile"><span>Total Outstanding</span><strong>${esc(inr(m.total_balance))}</strong></div>
@@ -225,19 +230,34 @@
       wrap.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:0.75rem;">${_loansCache.map((l) => {
         const tot = l.next_principal + l.next_interest;
         const pPct = tot > 0 ? Math.round((l.next_principal / tot) * 100) : 50;
-        return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
+        const hasAcct = Boolean(l.liability_account);
+        const liveBadge = l.has_live_balance ? '<span class="status-pill-ok" style="font-size:0.65rem;padding:0.08rem 0.35rem;border-radius:999px;font-weight:700;">Live</span>' : '';
+        const autoBadge = l.is_auto ? '<span class="badge-prop-type" style="font-size:0.64rem;padding:0.08rem 0.35rem;border-radius:999px;">Auto</span>' : '';
+        const rateTxt = l.annual_rate > 0 ? `${l.annual_rate}% p.a.${l.rate_from_stmt ? ' (stmt)' : ''}` : 'Rate not set';
+        const moTxt = l.months_left > 0 ? ` · ${l.months_left} mo left` : '';
+        const emiSub = l.next_emi_date ? ` · Next EMI: ${esc(l.next_emi_date)}` : '';
+        const intLine = (l.last_interest_amount > 0 || l.fy_interest_paid > 0)
+          ? `<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);">
+              <span>${l.last_interest_amount > 0 ? `Last Int: <strong style="color:var(--warning-text);">${esc(inr(l.last_interest_amount))}</strong> (${esc(l.last_interest_date)})` : ''}</span>
+              <span>${l.fy_interest_paid > 0 ? `FY Int: <strong>${esc(inr(l.fy_interest_paid))}</strong>` : ''}</span>
+            </div>`
+          : '';
+        const cardClick = hasAcct ? `role="button" tabindex="0" onclick="openBankAccount('${escJs(l.liability_account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(l.liability_account)}');}"` : '';
+        const actionId = l.is_auto ? (l.auto_key || l.liability_account) : l.id;
+        return `<div class="acct-row${hasAcct ? ' acct-row-clickable' : ''}" ${cardClick} style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.4rem;">
             <div>
-              <strong>${esc(l.name)}</strong> <span class="acct-group-badge">${esc(l.loan_type)}</span>
-              <div style="font-size:0.72rem;color:var(--text-muted);">${esc(l.lender || 'Lender')} · ${l.annual_rate}% p.a. · ${l.months_left} mo left</div>
+              <strong>${esc(l.name)}</strong> <span class="acct-group-badge">${esc(l.loan_type)}</span> ${liveBadge} ${autoBadge}
+              <div style="font-size:0.72rem;color:var(--text-muted);">${esc(l.lender || 'Ledger Loan')} · ${rateTxt}${moTxt}${emiSub}</div>
             </div>
             <strong style="font-variant-numeric:tabular-nums;">${esc(inr(l.principal))}</strong>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:0.75rem;">
-            <span>EMI: <strong>${esc(inr(l.emi))}/mo</strong></span>
-            <span style="color:var(--text-muted);">Total Int Left: ${esc(inr(l.total_interest_left))}</span>
+            <span>EMI: <strong>${l.emi > 0 ? `${esc(inr(l.emi))}/mo` : 'Not linked'}</strong></span>
+            <span style="color:var(--text-muted);">${l.total_interest_left > 0 ? `Total Int Left: ${esc(inr(l.total_interest_left))}` : (l.recurring_rule_name ? esc(l.recurring_rule_name) : '')}</span>
           </div>
-          <div>
+          ${intLine}
+          ${tot > 0 ? `<div>
             <div style="display:flex;justify-content:space-between;font-size:0.69rem;color:var(--text-muted);margin-bottom:0.15rem;">
               <span>Next Principal: ${esc(inr(l.next_principal))} (${pPct}%)</span>
               <span>Interest: ${esc(inr(l.next_interest))} (${100 - pPct}%)</span>
@@ -246,11 +266,12 @@
               <div style="width:${pPct}%;background:#10b981;"></div>
               <div style="width:${100 - pPct}%;background:#f59e0b;"></div>
             </div>
-          </div>
+          </div>` : ''}
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;justify-content:flex-end;margin-top:0.15rem;">
-            <button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanPrepayModal('${escJs(l.id)}')">What-if Prepay</button>
-            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="openLoanModal('${escJs(l.id)}')">Edit</button>
-            <button type="button" class="btn btn-danger-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="deleteLoanUI('${escJs(l.id)}')">Del</button>` : ''}
+            ${l.recurring_rule ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="event.stopPropagation(); showTab('automation'); if(typeof switchAutomationTab==='function') switchAutomationTab('recurring');">EMI Rule</button>` : ''}
+            ${!l.is_auto ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="event.stopPropagation(); openLoanPrepayModal('${escJs(l.id)}')">What-if Prepay</button>` : ''}
+            ${canW ? `<button type="button" class="btn ${l.is_auto ? 'btn-primary' : 'btn-outline'}" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="event.stopPropagation(); openLoanModal('${escJs(actionId)}')">${l.is_auto ? 'Configure' : 'Edit'}</button>
+            ${!l.is_auto ? `<button type="button" class="btn btn-danger-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="event.stopPropagation(); deleteLoanUI('${escJs(l.id)}')">Del</button>` : ''}` : ''}
           </div>
         </div>`;
       }).join('')}</div>`;
@@ -260,7 +281,7 @@
   };
 
   window.openLoanModal = function (lid) {
-    const ex = lid ? _loansCache.find((x) => x.id === lid) : null;
+    const ex = lid ? _loansCache.find((x) => x.id === lid || x.auto_key === lid) : null;
     let m = document.getElementById('loan-modal');
     if (!m) {
       m = document.createElement('div');
@@ -286,6 +307,8 @@
           <div class="form-field"><label>Remaining Months</label><input id="ln-months" type="number" min="1" max="480" class="form-control" required value="${ex ? ex.remaining_months : '120'}"></div>
           <div class="form-field"><label>EMI Override (optional &#8377;)</label><input id="ln-emi" type="number" step="0.01" min="0" class="form-control" value="${ex && ex.emi ? ex.emi : ''}" placeholder="Auto-calc"></div>
         </div>
+        <div class="form-field"><label>Linked Loan Account (optional — live balance)</label><select id="ln-acct" class="form-control"><option value="">None (manual principal)</option>${_loanLiabAcctsCache.map((a) => `<option value="${esc(a.name)}"${ex && ex.liability_account === a.name ? ' selected' : ''}>${esc(a.account_name)}</option>`).join('')}</select></div>
+        <div class="form-field"><label>Linked EMI Recurring Rule (optional)</label><select id="ln-rec" class="form-control"><option value="">None</option>${_loanRecurringRulesCache.map((rr) => `<option value="${esc(rr.name)}"${ex && ex.recurring_rule === rr.name ? ' selected' : ''}>${esc(rr.rule_name)} (${esc(inr(rr.amount))})</option>`).join('')}</select></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('loan-modal').classList.remove('open')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save</button>
@@ -306,6 +329,8 @@
       annual_rate: document.getElementById('ln-rate').value,
       remaining_months: document.getElementById('ln-months').value,
       emi: document.getElementById('ln-emi').value || 0,
+      liability_account: (document.getElementById('ln-acct') || {}).value || '',
+      recurring_rule: (document.getElementById('ln-rec') || {}).value || '',
     };
     const r = await fetch('/api/method/family_erp.api.portal.save_loan', {
       method: 'POST',
@@ -323,7 +348,7 @@
   };
 
   window.deleteLoanUI = async function (lid) {
-    if (!confirm('Delete this loan?')) return;
+    if (!(await portalConfirm('Delete this loan?'))) return;
     const r = await fetch('/api/method/family_erp.api.portal.delete_loan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },

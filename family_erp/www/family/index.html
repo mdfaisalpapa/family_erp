@@ -2,16 +2,35 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>{{ title }}</title>
   <link rel="manifest" href="/family/manifest.json">
   <meta name="theme-color" content="#1e3a8a">
   <meta name="apple-mobile-web-app-capable" content="yes">
-  <link rel="apple-touch-icon" href="/family/icon.svg">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Family ERP">
+  <link rel="apple-touch-icon" href="/family/icon-192.png">
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('family_portal_theme');
+        var isDark = saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        if (isDark) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+          var tc = document.querySelector('meta[name="theme-color"]');
+          if (tc) tc.setAttribute('content', '#141922');
+          var sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+          if (sb) sb.setAttribute('content', 'black-translucent');
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=11">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=21">
 </head>
 <body>
+  <div id="portal-offline-banner" class="offline-banner" role="status" aria-live="polite" style="display:none;">You're offline &mdash; showing cached view. Changes require a connection.</div>
+  <div id="ptr-indicator" class="ptr-indicator" aria-live="polite">Pull to refresh</div>
   <div class="container">
     {% if no_company_linked %}
     <div style="background: white; padding: 2rem; border-radius: 12px; text-align: center; border: 1px solid var(--border-color);">
@@ -38,7 +57,7 @@
           <option value="{{ c }}" {% if c == selected_company %}selected{% endif %}>{{ c }}</option>
           {% endfor %}
         </select>
-        <a href="/app" class="btn btn-outline" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Desk</a>
+        <a href="/app" class="btn btn-outline desktop-only-btn" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Desk</a>
         {% endif %}
 
         <button type="button" onclick="openCommandPalette()" class="btn btn-outline desktop-only-btn" style="padding: 0.36rem 0.65rem; font-size: 0.78rem; color: var(--text-muted);" title="Quick search (Ctrl+K)" aria-label="Quick search">&#128269; Search <kbd style="font-size:0.68rem;padding:0.05rem 0.3rem;border:1px solid var(--border-color);border-radius:4px;margin-left:0.2rem;">⌘K</kbd></button>
@@ -49,12 +68,14 @@
         </button>
         {% endif %}
 
-        <button type="button" id="theme-toggle-btn" class="icon-btn" onclick="togglePortalTheme()" title="Toggle Dark Mode" aria-label="Toggle Dark Mode">🌙</button>
+        <button type="button" id="theme-toggle-btn" class="icon-btn desktop-only-btn" onclick="togglePortalTheme()" title="Toggle Dark Mode" aria-label="Toggle Dark Mode">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+        </button>
         <button type="button" class="icon-btn" onclick="openSettingsModal('preferences')" title="Settings" aria-label="Settings">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
 
-        <button type="button" class="icon-btn danger" onclick="doLogout()" title="Logout" aria-label="Logout">
+        <button type="button" class="icon-btn danger desktop-only-btn" onclick="doLogout()" title="Logout" aria-label="Logout">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
         </button>
       </div>
@@ -79,34 +100,37 @@
       <div id="home-safe-to-spend-strip" style="display:none;margin-bottom:0.95rem;padding:0.65rem 0.95rem;border:1px solid var(--border-color);border-radius:12px;background:var(--card-bg);"></div>
       <section class="hero-summary-card">
         <div class="hero-top-row">
-          <div style="cursor:pointer;" onclick="showTab('accounts')" title="View all accounts">
+          <div role="button" tabindex="0" style="cursor:pointer;" onclick="showTab('accounts')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();showTab('accounts');}" title="View all accounts">
             <div class="hero-label">Bank &amp; Cash Balance &rarr;</div>
-            <div class="hero-amount" id="kpi-bank-cash">Loading...</div>
+            <div class="hero-amount" id="kpi-bank-cash"><span class="skeleton-line" style="display:inline-block;width:140px;height:24px;vertical-align:middle;"></span></div>
           </div>
           <div style="display:flex;align-items:flex-start;gap:1.1rem;flex-wrap:wrap;justify-content:flex-end;">
-            <div style="display:flex;align-items:center;gap:0.35rem;background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);border-radius:999px;padding:0.2rem 0.45rem;">
-              <button type="button" onclick="shiftDashMonth(-1)" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.95rem;padding:0 0.25rem;" title="Previous month">&lsaquo;</button>
-              <span id="hero-period-label" style="font-size:0.78rem;font-weight:700;min-width:68px;text-align:center;">This Month</span>
-              <button type="button" onclick="shiftDashMonth(1)" style="background:none;border:none;color:inherit;cursor:pointer;font-size:0.95rem;padding:0 0.25rem;" title="Next month">&rsaquo;</button>
+            <div class="hero-period-pill">
+              <button type="button" onclick="shiftDashMonth(-1)" class="hero-period-btn" title="Previous month" aria-label="Previous month">&lsaquo;</button>
+              <span id="hero-period-label" class="hero-period-label">This Month</span>
+              <button type="button" onclick="shiftDashMonth(1)" class="hero-period-btn" title="Next month" aria-label="Next month">&rsaquo;</button>
             </div>
-            <div class="hero-networth-box" style="cursor:pointer;" onclick="showTab('balance-sheet')" title="View Balance Sheet">
+            <div class="hero-networth-box" role="button" tabindex="0" style="cursor:pointer;" onclick="openBalanceSheetForDashMonth()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBalanceSheetForDashMonth();}" title="View Balance Sheet as of selected month">
               <div class="hero-label">Net Worth &rarr;</div>
               <div class="hero-networth-val" id="kpi-net-worth">-</div>
             </div>
           </div>
         </div>
         <div class="hero-metrics-row">
-          <div class="hero-metric-item" style="cursor:pointer;" onclick="filterHomeTxByType('Income')" title="Filter Income transactions">
-            <span class="hero-metric-lbl">Income</span>
+          <div class="hero-metric-item" role="button" tabindex="0" style="cursor:pointer;" onclick="openIeForDashMonth('income')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openIeForDashMonth('income');}" title="View Income breakdown for selected month">
+            <span class="hero-metric-lbl">Income &rarr;</span>
             <span class="hero-metric-val inc" id="kpi-income">-</span>
+            <span class="hero-metric-sub" id="kpi-income-ytd"></span>
           </div>
-          <div class="hero-metric-item" style="cursor:pointer;" onclick="filterHomeTxByType('Expense')" title="Filter Expense transactions">
-            <span class="hero-metric-lbl">Expense</span>
+          <div class="hero-metric-item" role="button" tabindex="0" style="cursor:pointer;" onclick="openIeForDashMonth('expense')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openIeForDashMonth('expense');}" title="View Expenditure breakdown for selected month">
+            <span class="hero-metric-lbl">Expense &rarr;</span>
             <span class="hero-metric-val exp" id="kpi-expense">-</span>
+            <span class="hero-metric-sub" id="kpi-expense-ytd"></span>
           </div>
-          <div class="hero-metric-item">
-            <span class="hero-metric-lbl">Net Surplus</span>
+          <div class="hero-metric-item" role="button" tabindex="0" style="cursor:pointer;" onclick="openIeForDashMonth()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openIeForDashMonth();}" title="View Income &amp; Expenditure for selected month">
+            <span class="hero-metric-lbl">Net Surplus &rarr;</span>
             <span class="hero-metric-val" id="kpi-surplus">-</span>
+            <span class="hero-metric-sub" id="kpi-surplus-ytd"></span>
           </div>
         </div>
       </section>
@@ -115,7 +139,7 @@
       <div class="panel-card" id="dash-budget-strip-card" data-card="budgets" style="padding: 0.7rem 1rem; margin-bottom: 1rem;">
         <div id="dash-budget-strip" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; font-size: 0.85rem;">
           <span style="color: var(--text-muted);">Loading budgets...</span>
-          <button type="button" class="view-all-link" onclick="showTab('budget')">Manage &rarr;</button>
+          <button type="button" class="view-all-link" onclick="openBudgetsForDashMonth()">Manage &rarr;</button>
         </div>
       </div>
 
@@ -126,7 +150,8 @@
             <button type="button" class="view-all-link" onclick="showTab('accounts')">View all &rarr;</button>
           </div>
           <div class="acct-list" id="dash-accounts" style="max-height: none;">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading...</div>
+            <div class="skeleton-card"><div class="skeleton-line w-65"></div><div class="skeleton-line w-40"></div></div>
+            <div class="skeleton-card"><div class="skeleton-line w-75"></div><div class="skeleton-line w-40"></div></div>
           </div>
         </div>
 
@@ -135,7 +160,7 @@
             <h3 class="panel-title">Upcoming Due</h3>
             <span class="pie-period-badge" id="upcoming-due-badge">Loading...</span>
           </div>
-          <div id="upcoming-due-list" style="font-size:0.82rem;color:var(--text-muted);max-height:280px;overflow-y:auto;">Loading upcoming dues...</div>
+          <div id="upcoming-due-list" style="font-size:0.82rem;color:var(--text-muted);max-height:280px;overflow-y:auto;"><div class="skeleton-card"><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div></div>
         </div>
 
         <div class="panel-card" id="dash-todo-card" data-card="todo_list" style="display: none;">
@@ -199,10 +224,12 @@
       <div class="panel-card" id="home-recent-tx-card" data-card="recent_transactions">
         <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
           <h3 class="panel-title">Recent Transactions</h3>
-          <button type="button" class="view-all-link" onclick="showTab('transactions')">View all &rarr;</button>
+          <button type="button" class="view-all-link" onclick="resetAndOpenTransactions()">View all &rarr;</button>
         </div>
         <div class="tx-cards" id="home-recent-tx-list">
-          <div style="color: var(--text-muted); padding: 1rem; text-align: center; font-size: 0.85rem;">Loading recent transactions...</div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div></div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-65"></div></div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-80"></div></div>
         </div>
       </div>
     </div>
@@ -213,22 +240,27 @@
         {% if can_write %}
         <div class="tpl-bar" id="tx-template-bar"></div>
         {% endif %}
-        <div class="filter-toolbar" style="gap:0.5rem;">
-          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+        <div class="filter-toolbar tx-filter-toolbar" style="gap:0.5rem;">
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;justify-content:space-between;width:100%;">
             <div class="pill-group" id="tx-type-pills">
               <button type="button" class="pill-btn active" data-type="" onclick="setTxTypeFilter('', this)">All</button>
               <button type="button" class="pill-btn" data-type="Expense" onclick="setTxTypeFilter('Expense', this)">Expense</button>
               <button type="button" class="pill-btn" data-type="Income" onclick="setTxTypeFilter('Income', this)">Income</button>
               <button type="button" class="pill-btn" data-type="Transfer" onclick="setTxTypeFilter('Transfer', this)">Transfer</button>
             </div>
-            <div class="pill-group" style="font-size:0.74rem;">
+            <button type="button" id="tx-mobile-filters-toggle" class="btn btn-outline mobile-only-btn" style="padding:0.35rem 0.7rem;font-size:0.78rem;" onclick="toggleTxMobileFilters()" aria-expanded="false">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="7" y1="12" x2="17" y2="12"/><line x1="10" y1="18" x2="14" y2="18"/></svg>
+              Filters
+              <span id="tx-mobile-filters-badge" class="mobile-sheet-badge" style="display:none;margin-left:0.15rem;">0</span>
+            </button>
+            <div class="pill-group tx-date-presets-group" style="font-size:0.74rem;">
               <button type="button" class="pill-btn" onclick="applyTxDatePreset('this-month')">This Mo</button>
               <button type="button" class="pill-btn" onclick="applyTxDatePreset('last-month')">Last Mo</button>
               <button type="button" class="pill-btn" onclick="applyTxDatePreset('fy')">FY</button>
               <button type="button" class="pill-btn" onclick="applyTxDatePreset('all')">All</button>
             </div>
           </div>
-          <div class="date-filter-form">
+          <div class="date-filter-form" id="tx-advanced-filters">
             <input type="date" id="tx-from-date" class="date-input" title="From Date" onchange="loadTransactions(false)">
             <input type="date" id="tx-to-date" class="date-input" title="To Date" onchange="loadTransactions(false)">
             <button type="button" id="tx-clear-dates-btn" class="btn btn-outline" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearTxDates()">Clear Dates</button>
@@ -247,7 +279,7 @@
               <div id="tx-tag-dropdown" style="display: none; position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 40; max-height: 220px; overflow-y: auto; background: white; border: 1px solid var(--border-color); border-radius: 8px; box-shadow: 0 8px 20px rgba(15, 23, 42, 0.12); padding: 0.3rem;"></div>
             </div>
             <div style="display:inline-flex;align-items:center;gap:0.25rem;">
-              <input type="search" id="tx-search" class="date-input" placeholder="Search (e.g. no name, meesho, myntra)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="debouncedLoadTransactions()" style="min-width: 230px;">
+              <input type="search" id="tx-search" enterkeyhint="search" class="date-input" placeholder="Search (e.g. no name, meesho, myntra)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="debouncedLoadTransactions()" style="min-width: 230px;">
               <button type="button" id="tx-search-mode-btn" class="btn btn-outline" style="padding:0.35rem 0.5rem;font-size:0.74rem;font-weight:700;min-width:42px;" onclick="toggleTxSearchMode()" title="Match ANY comma-separated term (click for AND)">OR</button>
             </div>
             <button type="button" id="tx-needs-review-btn" class="btn btn-outline" style="padding:0.35rem 0.65rem;font-size:0.78rem;white-space:nowrap;" onclick="if(window.toggleNeedsReviewFilter) toggleNeedsReviewFilter()">Needs Review</button>
@@ -270,7 +302,9 @@
         <div id="tx-active-filters" class="tx-active-filters" style="display: none;"></div>
 
         <div class="tx-cards" id="tx-list">
-          <div style="color: var(--text-muted); padding: 1.5rem; text-align: center;">Loading transactions...</div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div></div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-65"></div></div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-80"></div></div>
         </div>
 
         <div style="text-align: center; margin-top: 1rem;">
@@ -282,6 +316,10 @@
     <!-- Tab: Accounts -->
     <div id="tab-accounts" class="tab-content">
       <div class="sub-tabs-bar">
+        <button type="button" class="mobile-section-switcher" id="switcher-accounts" onclick="openSectionPicker('accounts')" aria-haspopup="listbox">
+          <span class="switcher-text"><span class="switcher-kicker">Accounts</span><span class="switcher-val" id="switcher-val-accounts">All Accounts</span></span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
         <div class="sub-pill-group">
           <button type="button" class="sub-pill active" data-subtab="accounts-all" onclick="showSubTab('accounts', 'accounts-all', this)">All Accounts</button>
           <button type="button" class="sub-pill" data-subtab="accounts-cards" onclick="showSubTab('accounts', 'accounts-cards', this)">Credit Cards</button>
@@ -311,7 +349,7 @@
                 </div>
               </details>
               <div style="display:inline-flex;align-items:center;gap:0.25rem;">
-                <input type="search" id="acct-overview-search" class="date-input" placeholder="Search accounts (e.g. sbi, hdfc)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="renderAccountsOverview()" style="max-width: 220px;">
+                <input type="search" id="acct-overview-search" enterkeyhint="search" class="date-input" placeholder="Search accounts (e.g. sbi, hdfc)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="renderAccountsOverview()" style="max-width: 220px;">
                 <button type="button" id="acct-overview-search-mode-btn" class="btn btn-outline" style="padding:0.32rem 0.5rem;font-size:0.74rem;font-weight:700;min-width:42px;" onclick="toggleAcctOverviewSearchMode()" title="Match ANY comma-separated term (click for AND)">OR</button>
               </div>
               {% if can_write %}
@@ -321,7 +359,9 @@
           </div>
           <div id="acct-overview-active-filters" class="tx-active-filters" style="display: none;"></div>
           <div class="acct-list" id="acct-overview-list" style="max-height: 620px;">
-            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading accounts...</div>
+            <div class="skeleton-card"><div class="skeleton-line w-65"></div><div class="skeleton-line w-40"></div></div>
+            <div class="skeleton-card"><div class="skeleton-line w-80"></div><div class="skeleton-line w-40"></div></div>
+            <div class="skeleton-card"><div class="skeleton-line w-75"></div><div class="skeleton-line w-40"></div></div>
           </div>
         </div>
       </div>
@@ -441,7 +481,8 @@
         </div>
         <div id="budget-suggestions-panel" style="display:none;margin-bottom:0.75rem;padding:0.65rem 0.75rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-body,#f8fafc);"></div>
         <div class="cat-list" id="budgets-list">
-          <div style="color: var(--text-muted); font-size: 0.85rem;">Loading budgets...</div>
+          <div class="skeleton-card"><div class="skeleton-line w-65"></div><div class="skeleton-line w-80"></div></div>
+          <div class="skeleton-card"><div class="skeleton-line w-40"></div><div class="skeleton-line w-75"></div></div>
         </div>
       </div>
 
@@ -464,6 +505,10 @@
     <!-- Tab: Reports (Sub-tabs: Balance Sheet, I&E) -->
     <div id="tab-reports" class="tab-content">
       <div class="sub-tabs-bar">
+        <button type="button" class="mobile-section-switcher" id="switcher-reports" onclick="openSectionPicker('reports')" aria-haspopup="listbox">
+          <span class="switcher-text"><span class="switcher-kicker">Reports</span><span class="switcher-val" id="switcher-val-reports">Balance Sheet</span></span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
         <div class="sub-pill-group">
           <button type="button" class="sub-pill active" data-subtab="balance-sheet" onclick="showSubTab('reports', 'balance-sheet', this)">Balance Sheet</button>
           <button type="button" class="sub-pill" data-subtab="income-expense" onclick="showSubTab('reports', 'income-expense', this)">Income &amp; Expenditure</button>
@@ -485,22 +530,25 @@
     <div id="tab-balance-sheet" class="sub-panel active">
       <section class="balance-card" style="margin-bottom: 1rem;">
         <div class="balance-info">
-          <span class="badge-status badge-credit">Balance Sheet</span>
-          <div class="balance-amount">{{ bs_net_worth_formatted }}</div>
-          <p class="balance-subtext">Net Worth (Assets &minus; Liabilities) as of {{ bs_as_on_display or to_date_display }}</p>
+          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 0.25rem;">
+            <span class="badge-status badge-credit" style="margin-bottom: 0;">Balance Sheet</span>
+            <input type="date" id="bs-as-on-input" class="date-input" onchange="loadBalanceSheet(this.value)" aria-label="Balance Sheet as of date" style="padding: 0.2rem 0.45rem; font-size: 0.78rem;">
+          </div>
+          <div class="balance-amount" id="bs-net-worth-val">{{ bs_net_worth_formatted }}</div>
+          <p class="balance-subtext" id="bs-as-on-subtext">Net Worth (Assets &minus; Liabilities) as of {{ bs_as_on_display or to_date_display }}</p>
         </div>
         <div class="stats-counters">
           <div class="counter-item">
-            <div class="counter-value" style="font-size: 1.15rem;">{{ bs_total_assets_formatted }}</div>
+            <div class="counter-value" id="bs-total-assets-kpi" style="font-size: 1.15rem;">{{ bs_total_assets_formatted }}</div>
             <div class="counter-label">Total Assets</div>
           </div>
           <div class="counter-item">
-            <div class="counter-value" style="font-size: 1.15rem; color: var(--danger-text);">{{ bs_total_liabilities_formatted }}</div>
+            <div class="counter-value" id="bs-total-liabilities-kpi" style="font-size: 1.15rem; color: var(--danger-text);">{{ bs_total_liabilities_formatted }}</div>
             <div class="counter-label">Total Liabilities</div>
           </div>
           {% if bs_equity %}
           <div class="counter-item">
-            <div class="counter-value" style="font-size: 1.15rem;">{{ bs_total_equity_formatted }}</div>
+            <div class="counter-value" id="bs-total-equity-kpi" style="font-size: 1.15rem;">{{ bs_total_equity_formatted }}</div>
             <div class="counter-label">Equity</div>
           </div>
           {% endif %}
@@ -522,7 +570,7 @@
                   <th class="num">Balance</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="bs-assets-tbody">
                 {% for grp in bs_asset_groups %}
                 <tr class="bs-group-header" data-group="{{ grp.group_id }}" data-expanded="{{ 'true' if grp.default_expanded else 'false' }}" onclick="toggleBsGroup(this)">
                   <td>
@@ -533,8 +581,8 @@
                   <td class="num"><strong>{{ grp.group_total_formatted }}</strong></td>
                 </tr>
                 {% for row in grp.accounts %}
-                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
+                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
+                  <td><span class="acct-link-btn">{{ row.account_name }}</span></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -547,7 +595,7 @@
               <tfoot>
                 <tr class="row-total">
                   <td>Total Assets</td>
-                  <td class="num">{{ bs_total_assets_formatted }}</td>
+                  <td class="num" id="bs-total-assets-cell">{{ bs_total_assets_formatted }}</td>
                 </tr>
               </tfoot>
             </table>
@@ -564,7 +612,7 @@
                   <th class="num">Balance</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="bs-liabilities-tbody">
                 {% for grp in bs_liability_groups %}
                 <tr class="bs-group-header" data-group="{{ grp.group_id }}" data-expanded="{{ 'true' if grp.default_expanded else 'false' }}" onclick="toggleBsGroup(this)">
                   <td>
@@ -575,8 +623,8 @@
                   <td class="num"><strong>{{ grp.group_total_formatted }}</strong></td>
                 </tr>
                 {% for row in grp.accounts %}
-                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
+                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
+                  <td><span class="acct-link-btn">{{ row.account_name }}</span></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -589,7 +637,7 @@
               <tfoot>
                 <tr class="row-total">
                   <td>Total Liabilities</td>
-                  <td class="num">{{ bs_total_liabilities_formatted }}</td>
+                  <td class="num" id="bs-total-liabilities-cell">{{ bs_total_liabilities_formatted }}</td>
                 </tr>
               </tfoot>
             </table>
@@ -605,7 +653,7 @@
                   <th class="num">Balance</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="bs-equity-tbody">
                 {% for grp in bs_equity_groups %}
                 <tr class="bs-group-header" data-group="{{ grp.group_id }}" data-expanded="{{ 'true' if grp.default_expanded else 'false' }}" onclick="toggleBsGroup(this)">
                   <td>
@@ -616,8 +664,8 @@
                   <td class="num"><strong>{{ grp.group_total_formatted }}</strong></td>
                 </tr>
                 {% for row in grp.accounts %}
-                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
-                  <td><button type="button" class="acct-link-btn" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)">{{ row.account_name }}</button></td>
+                <tr class="bs-group-child" data-parent="{{ grp.group_id }}" data-acct="{{ row.account }}" onclick="openBankAccount(this.dataset.acct)" {% if not grp.default_expanded %}style="display: none;"{% endif %}>
+                  <td><span class="acct-link-btn">{{ row.account_name }}</span></td>
                   <td class="num">{{ row.balance_formatted }}</td>
                 </tr>
                 {% endfor %}
@@ -626,7 +674,7 @@
               <tfoot>
                 <tr class="row-total">
                   <td>Total Equity</td>
-                  <td class="num">{{ bs_total_equity_formatted }}</td>
+                  <td class="num" id="bs-total-equity-cell">{{ bs_total_equity_formatted }}</td>
                 </tr>
               </tfoot>
             </table>
@@ -668,7 +716,7 @@
             <div class="trend-legend">
               <span class="trend-legend-item"><span class="trend-dot" style="background:#059669;"></span>Income</span>
               <span class="trend-legend-item"><span class="trend-dot" style="background:#e11d48;"></span>Expenditure</span>
-              <span class="trend-legend-item"><span class="trend-dot" style="background:#1e3a8a;"></span>Surplus</span>
+              <span class="trend-legend-item"><span class="trend-dot" style="background:var(--primary);"></span>Surplus</span>
               <span class="trend-legend-item"><span class="trend-dot" style="background:#d97706;"></span>Deficit</span>
             </div>
             <button type="button" class="chart-collapse-btn" aria-expanded="true" aria-controls="dash-monthly-trend-body" onclick="toggleChartSection(this)"><span class="chart-collapse-label">Hide</span><span class="chart-collapse-chevron" aria-hidden="true">&#9662;</span></button>
@@ -768,7 +816,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.65rem;font-size:0.78rem;">
             <label for="cf-monthly-expense" style="color:var(--text-muted);font-weight:600;white-space:nowrap;">Monthly Expense (&#8377;):</label>
-            <input type="number" id="cf-monthly-expense" class="form-control" value="0" min="0" step="100" style="width:125px;padding:0.22rem 0.45rem;font-size:0.78rem;height:auto;" onchange="loadCashflowForecast()">
+            <input type="number" id="cf-monthly-expense" class="form-control" value="0" min="0" step="1" style="width:125px;padding:0.22rem 0.45rem;font-size:0.78rem;height:auto;" oninput="if(window.saveManualMonthlyExpense) saveManualMonthlyExpense('cf-monthly-expense', this.value)" onchange="if(window.saveManualMonthlyExpense) saveManualMonthlyExpense('cf-monthly-expense', this.value);loadCashflowForecast()">
             <button type="button" class="btn btn-outline" style="padding:0.22rem 0.55rem;font-size:0.74rem;white-space:nowrap;" onclick="if(window.autoPredictMonthlyExpense) autoPredictMonthlyExpense('cf-monthly-expense','cf-predict-hint','loadCashflowForecast')">Auto-Predict</button>
             <button type="button" class="acct-link-btn" style="font-size:0.72rem;white-space:nowrap;" onclick="if(window.openPredictLogicModal) openPredictLogicModal('cf-monthly-expense','loadCashflowForecast')">How it&rsquo;s calculated</button>
             <span id="cf-predict-hint" style="font-size:0.72rem;color:var(--text-muted);"></span>
@@ -798,7 +846,7 @@
             <div class="form-field" style="margin: 0; flex: 1 1 210px;">
               <label for="ff-monthly-expense">Monthly Expenditure (&#8377;)</label>
               <div style="display:flex;gap:0.35rem;align-items:center;">
-                <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="100">
+                <input type="number" id="ff-monthly-expense" class="form-control" value="50000" min="0" step="1" oninput="if(window.saveManualMonthlyExpense) saveManualMonthlyExpense('ff-monthly-expense', this.value)" onchange="if(window.saveManualMonthlyExpense) saveManualMonthlyExpense('ff-monthly-expense', this.value)">
                 <button type="button" class="btn btn-outline" style="padding:0.42rem 0.6rem;font-size:0.74rem;white-space:nowrap;" onclick="if(window.autoPredictMonthlyExpense) autoPredictMonthlyExpense('ff-monthly-expense','ff-predict-hint','loadFundFlow')">Auto-Predict</button>
               </div>
               <div id="ff-predict-hint" style="font-size:0.7rem;color:var(--text-muted);margin-top:0.2rem;"><button type="button" class="acct-link-btn" style="font-size:0.7rem;" onclick="if(window.openPredictLogicModal) openPredictLogicModal('ff-monthly-expense','loadFundFlow')">How it&rsquo;s calculated</button></div>
@@ -1300,7 +1348,7 @@
               <input type="date" id="aqd-from-date" class="date-input" title="From Date" onchange="triggerAcctStmtServerFilter(false)">
               <input type="date" id="aqd-to-date" class="date-input" title="To Date" onchange="triggerAcctStmtServerFilter(false)">
               <div style="display:inline-flex;align-items:center;gap:0.25rem;">
-                <input type="search" id="aqd-search" class="date-input" placeholder="Search (e.g. no name, meesho)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="debouncedAcctStmtSearch()" onkeydown="if(event.key==='Enter'){triggerAcctStmtServerFilter(false)}" style="min-width:205px;">
+                <input type="search" id="aqd-search" enterkeyhint="search" class="date-input" placeholder="Search (e.g. no name, meesho)" title="Separate multiple terms with commas. Toggle OR / AND mode." oninput="debouncedAcctStmtSearch()" onkeydown="if(event.key==='Enter'){triggerAcctStmtServerFilter(false)}" style="min-width:205px;">
                 <button type="button" id="aqd-search-mode-btn" class="btn btn-outline" style="padding:0.32rem 0.5rem;font-size:0.74rem;font-weight:700;min-width:42px;" onclick="toggleAcctStmtSearchMode()" title="Match ANY comma-separated term (click for AND)">OR</button>
               </div>
               <button type="button" class="btn btn-outline" style="padding:0.32rem 0.65rem;font-size:0.76rem;" onclick="resetAcctStmtFilters()">Reset</button>
@@ -1318,13 +1366,17 @@
       <div class="panel-card settings-modal-card">
       <div class="settings-modal-head">
         <h3 id="automation-tab-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Automation</h3>
+        <button type="button" class="mobile-section-switcher is-compact" id="switcher-automation" onclick="openSectionPicker('automation')" aria-haspopup="listbox">
+          <span class="switcher-text"><span class="switcher-val" id="switcher-val-automation">Pending</span><span id="switcher-badge-automation" class="mobile-sheet-badge" style="display:none;">0</span></span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
       </div>
       <div class="settings-modal-tabs" role="tablist">
-        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="pending" onclick="switchAutomationTab('pending')">Pending Inbox <span id="stmt-pending-tab-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.68rem;font-weight:700;border-radius:999px;padding:0.05rem 0.42rem;margin-left:0.25rem;">0</span></button>
-        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="statement-logs" onclick="switchAutomationTab('statement-logs')">Statement Logs</button>
-        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="email-rules" onclick="switchAutomationTab('email-rules')">Email Rules</button>
-        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="automation" onclick="switchAutomationTab('automation')">Automation Rules</button>
-        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="recurring" onclick="switchAutomationTab('recurring')">Recurring Rules</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn active" role="tab" data-automation-tab="pending" onclick="switchAutomationTab('pending')">Pending <span id="stmt-pending-tab-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.68rem;font-weight:700;border-radius:999px;padding:0.05rem 0.42rem;margin-left:0.25rem;">0</span></button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="statement-logs" onclick="switchAutomationTab('statement-logs')">Logs</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="email-rules" onclick="switchAutomationTab('email-rules')">Email</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="automation" onclick="switchAutomationTab('automation')">Rules</button>
+        <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="recurring" onclick="switchAutomationTab('recurring')">Recurring</button>
         <button type="button" class="settings-tab-btn automation-tab-btn" role="tab" data-automation-tab="templates" onclick="switchAutomationTab('templates')">Templates</button>
       </div>
       <div class="settings-modal-body">
@@ -1664,6 +1716,12 @@
                   <label class="chk-item"><input type="checkbox" class="pref-card-chk" value="budgets" checked> Budgets Progress</label>
                 </div>
               </div>
+              <div class="form-field">
+                <label>Display Options</label>
+                <div class="chk-grid">
+                  <label class="chk-item"><input type="checkbox" id="pref-show-decimals"> Show decimals on Home page</label>
+                </div>
+              </div>
               <div style="display: flex; justify-content: flex-end; margin-top: 1rem;">
                 <button type="submit" id="pref-save-btn" class="btn btn-primary">Save Preferences</button>
               </div>
@@ -1881,24 +1939,77 @@
 
 
   <!-- Mobile Sticky Bottom Navigation (4 Primary Tabs + More Sheet) -->
-  <nav class="mobile-bottom-nav">
-    <button type="button" class="mobile-nav-btn active" data-tab="dashboard" onclick="showTab('dashboard')">Home</button>
-    <button type="button" class="mobile-nav-btn" data-tab="accounts" onclick="showTab('accounts')">Accounts</button>
+  <nav class="mobile-bottom-nav" aria-label="Primary mobile navigation">
+    <button type="button" class="mobile-nav-btn active" data-tab="dashboard" onclick="showTab('dashboard')">
+      <svg class="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V19a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/></svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" data-tab="accounts" onclick="showTab('accounts')">
+      <svg class="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+      <span>Accounts</span>
+    </button>
     {% if can_write %}
-    <button type="button" class="mobile-fab" onclick="openTxModal()" title="New Transaction">+</button>
+    <button type="button" class="mobile-fab" onclick="openTxModal()" title="New Transaction" aria-label="New Transaction">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    </button>
     {% endif %}
-    <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">Reports</button>
-    <button type="button" class="mobile-nav-btn" id="mobile-more-btn" data-tab="more" onclick="toggleMobileMoreMenu()">More</button>
+    <button type="button" class="mobile-nav-btn" data-tab="reports" onclick="showTab('reports')">
+      <svg class="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+      <span>Reports</span>
+    </button>
+    <button type="button" class="mobile-nav-btn" id="mobile-more-btn" data-tab="more" onclick="toggleMobileMoreMenu()">
+      <span class="mobile-nav-icon-wrap">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span id="mobile-more-badge" class="mobile-nav-badge" style="display:none;">0</span>
+      </span>
+      <span>More</span>
+    </button>
   </nav>
-  <div id="mobile-more-backdrop" style="display:none;position:fixed;inset:0;background:rgba(15,23,42,0.35);z-index:940;" onclick="closeMobileMoreMenu()"></div>
-  <div id="mobile-more-sheet" style="display:none;position:fixed;left:0.65rem;right:0.65rem;bottom:4.7rem;background:var(--bg-card,#fff);border:1px solid var(--border-color);border-radius:14px;padding:0.65rem;box-shadow:0 12px 30px rgba(0,0,0,0.18);z-index:950;">
-    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.45rem;">
+  <div id="mobile-more-backdrop" class="mobile-more-backdrop" onclick="closeMobileMoreMenu()"></div>
+  <div id="mobile-more-sheet" class="mobile-more-sheet" role="dialog" aria-label="More navigation">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="mobile-more-grid">
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="transactions" onclick="mobileSelectMoreTab('transactions')">Transactions</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="budget" onclick="mobileSelectMoreTab('budget')">Budget</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="properties" onclick="mobileSelectMoreTab('properties')">Properties ({{ properties_count }})</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="tneb" onclick="mobileSelectMoreTab('tneb')">TNEB</button>
-      <button type="button" class="btn btn-outline mobile-more-item" data-tab="automation" onclick="mobileSelectMoreTab('automation')">Automation</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="automation" onclick="mobileSelectMoreTab('automation')">Automation <span id="mobile-more-sheet-badge" class="mobile-sheet-badge" style="display:none;">0</span></button>
+      <button type="button" class="btn btn-outline mobile-more-item" onclick="closeMobileMoreMenu(); openCommandPalette();">Quick Search</button>
     </div>
+    <div class="mobile-more-footer">
+      <button type="button" class="btn btn-outline mobile-more-action" onclick="togglePortalTheme()">Theme</button>
+      {% if is_admin_preview %}
+      <a href="/app" class="btn btn-outline mobile-more-action" style="justify-content:center;">Desk</a>
+      {% endif %}
+      <button type="button" class="btn btn-danger-outline mobile-more-action" onclick="closeMobileMoreMenu(); doLogout();">Logout</button>
+    </div>
+  </div>
+
+  <div id="portal-dialog-modal" class="modal-backdrop" style="z-index: 1400;" onclick="if(event.target===this && window._portalDialogResolve) window._portalDialogResolve(null);">
+    <div class="modal-dialog" style="max-width: 400px;">
+      <div class="modal-header">
+        <h3 id="portal-dialog-title" style="margin: 0; font-size: 1.02rem; font-weight: 700;">Confirm</h3>
+        <button type="button" class="btn btn-outline" style="padding: 0.2rem 0.55rem;" onclick="if(window._portalDialogResolve) window._portalDialogResolve(null);" aria-label="Close">&times;</button>
+      </div>
+      <div id="portal-dialog-message" style="font-size: 0.88rem; color: var(--text-main); line-height: 1.45; margin-bottom: 0.85rem; white-space: pre-line;"></div>
+      <div id="portal-dialog-input-wrap" class="form-field" style="display: none;">
+        <input type="text" id="portal-dialog-input" class="form-control" enterkeyhint="done">
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.55rem; margin-top: 0.75rem;">
+        <button type="button" id="portal-dialog-cancel-btn" class="btn btn-outline" onclick="if(window._portalDialogResolve) window._portalDialogResolve(null);">Cancel</button>
+        <button type="button" id="portal-dialog-ok-btn" class="btn btn-primary">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="section-picker-backdrop" class="mobile-more-backdrop" onclick="closeSectionPicker()"></div>
+  <div id="section-picker-sheet" class="section-picker-sheet" role="dialog" aria-modal="true" aria-label="Choose section">
+    <div class="sheet-handle" aria-hidden="true"></div>
+    <div class="section-picker-head">
+      <strong id="section-picker-title">Select Section</strong>
+      <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.82rem;" onclick="closeSectionPicker()" aria-label="Close">&times;</button>
+    </div>
+    <div id="section-picker-list" class="section-picker-list" role="listbox"></div>
   </div>
 
   {% if can_write %}
@@ -1923,7 +2034,7 @@
           <div><code>milk 30 35 !!</code> &rarr; space-separated numbers auto-sum (65) + adds To-Do tag</div>
         </div>
         <div class="assistant-input-row">
-          <input type="text" id="tx-assistant-input" class="form-control" placeholder="e.g. groceries 450 or milk 60 !!" oninput="onAssistantInput()" autocomplete="off">
+          <input type="text" id="tx-assistant-input" enterkeyhint="done" class="form-control" placeholder="e.g. groceries 450 or milk 60 !!" oninput="onAssistantInput()" autocomplete="off">
           <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.6rem; font-size: 0.78rem;" onclick="clearAssistantInput()" title="Clear">&times;</button>
         </div>
         <div class="assistant-chips" id="tx-assistant-preview"></div>
@@ -1942,7 +2053,7 @@
 
         <div class="form-field">
           <label for="tx-amount-expr">Amount (supports math like 120+85 or 500*2)</label>
-          <input type="text" id="tx-amount-expr" class="form-control" placeholder="0.00 or 120+85" oninput="updateAmountPreview()" required>
+          <input type="text" id="tx-amount-expr" inputmode="decimal" enterkeyhint="done" class="form-control" placeholder="0.00 or 120+85" oninput="updateAmountPreview()" required>
           <div id="tx-amount-preview" style="font-size: 0.78rem; color: var(--primary); font-weight: 700; margin-top: 0.25rem;"></div>
           <div class="chip-row" id="modal-quick-chips">
             <button type="button" class="chip-btn" onclick="addQuickAmount(100)">+100</button>
@@ -1951,6 +2062,10 @@
             <button type="button" class="chip-btn" onclick="addQuickAmount(1000)">+1000</button>
             <button type="button" class="chip-btn" onclick="addQuickAmount(2000)">+2000</button>
             <button type="button" class="chip-btn" onclick="addQuickAmount(5000)">+5000</button>
+            <button type="button" class="chip-btn op-chip" onclick="appendAmountOp('+')" aria-label="Plus">+</button>
+            <button type="button" class="chip-btn op-chip" onclick="appendAmountOp('-')" aria-label="Minus">&minus;</button>
+            <button type="button" class="chip-btn op-chip" onclick="appendAmountOp('*')" aria-label="Multiply">&times;</button>
+            <button type="button" class="chip-btn op-chip" onclick="appendAmountOp('/')" aria-label="Divide">&divide;</button>
           </div>
           <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;margin-top:0.35rem;font-size:0.74rem;color:var(--text-muted);">
             <span>FX:</span>
@@ -2593,9 +2708,20 @@
       hidden_cards: []
     };
 
+    function shouldShowHomeDecimals() {
+      try { return localStorage.getItem('family_portal_show_decimals') === '1'; } catch (_) { return false; }
+    }
+
     function fmtInr(num) {
       const val = Number(num) || 0;
       const absStr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(val));
+      return (val < 0 ? '-₹' : '₹') + absStr;
+    }
+
+    function fmtHomeInr(num) {
+      if (shouldShowHomeDecimals()) return fmtInr(num);
+      const val = Number(num) || 0;
+      const absStr = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 0, maximumFractionDigits: 0 }).format(Math.round(Math.abs(val)));
       return (val < 0 ? '-₹' : '₹') + absStr;
     }
 
@@ -2764,6 +2890,7 @@
         loadTemplates();
       }
       _savePortalNavState({ tab: 'automation', subTab: key });
+      if (typeof syncMobileSectionSwitcher === 'function') syncMobileSectionSwitcher('automation');
     }
 
     let stmtRulesCache = [];
@@ -3233,7 +3360,7 @@
 
     async function deleteStatementRule(ruleName) {
       if (!ruleName) return;
-      if (!confirm(`Delete statement rule "${ruleName}"?`)) return;
+      if (!(await portalConfirm(`Delete statement rule "${ruleName}"?`))) return;
       try {
         await _stmtPost('delete_statement_rule', { rule_name: ruleName });
         if (editingStatementRuleName === ruleName) editingStatementRuleName = null;
@@ -4228,7 +4355,7 @@ function _hasRuleForLog(log) {
     function prefillRuleFromLog(idx) { switchAutomationTab('email-rules'); toggleStatementRuleForm(true); editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
 
     async function deleteStatementLogPortal(logName) {
-      if (!confirm('Delete unmatched email statement log ' + logName + '?')) return;
+      if (!(await portalConfirm('Delete unmatched email statement log ' + logName + '?'))) return;
       try {
         await _stmtPost('delete_statement_log', { log_name: logName });
         showToast('Statement log deleted', 'success');
@@ -4264,7 +4391,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteStatementLogPortal(logName) {
-      if (!confirm('Delete this statement log?')) return;
+      if (!(await portalConfirm('Delete this statement log?'))) return;
       try {
         await _stmtPost('delete_statement_log', { log_name: logName });
         showToast('Deleted statement log', 'success');
@@ -4481,7 +4608,7 @@ function _hasRuleForLog(log) {
     }
 
     async function runRecurringRuleNow(name) {
-      if (!confirm('Execute this recurring rule now and post its transaction for today?')) return;
+      if (!(await portalConfirm('Execute this recurring rule now and post its transaction for today?'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.run_recurring_rule_now', {
           method: 'POST',
@@ -4533,7 +4660,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteRecurringRule(name) {
-      if (!confirm('Delete this recurring rule? Previously posted transactions will remain untouched.')) return;
+      if (!(await portalConfirm('Delete this recurring rule? Previously posted transactions will remain untouched.'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_recurring_rule', {
           method: 'POST',
@@ -4558,6 +4685,7 @@ function _hasRuleForLog(log) {
       if (btn) btn.classList.add('active');
       const subPanel = document.getElementById('tab-' + subTabId);
       if (subPanel) subPanel.classList.add('active');
+      if (typeof syncMobileSectionSwitcher === 'function') syncMobileSectionSwitcher(parentTabId);
       if (subTabId === 'income-expense') {
         const fySel = document.getElementById('ie-fy-select');
         if (fySel && !fySel.options.length) {
@@ -4629,17 +4757,153 @@ function _hasRuleForLog(log) {
       const sheet = document.getElementById('mobile-more-sheet');
       const backdrop = document.getElementById('mobile-more-backdrop');
       if (!sheet || !backdrop) return;
-      const open = sheet.style.display !== 'block';
-      sheet.style.display = open ? 'block' : 'none';
-      backdrop.style.display = open ? 'block' : 'none';
+      const open = !sheet.classList.contains('open');
+      sheet.classList.toggle('open', open);
+      backdrop.classList.toggle('open', open);
     }
 
     function closeMobileMoreMenu() {
       const sheet = document.getElementById('mobile-more-sheet');
       const backdrop = document.getElementById('mobile-more-backdrop');
-      if (sheet) sheet.style.display = 'none';
-      if (backdrop) backdrop.style.display = 'none';
+      if (sheet) sheet.classList.remove('open');
+      if (backdrop) backdrop.classList.remove('open');
     }
+
+    function _getSectionPickerItems(group) {
+      if (group === 'automation') {
+        return Array.from(document.querySelectorAll('#tab-automation .automation-tab-btn')).map(btn => {
+          const badgeEl = btn.querySelector('#stmt-pending-tab-badge');
+          const badgeNum = badgeEl && badgeEl.style.display !== 'none' ? badgeEl.textContent.trim() : '';
+          const clone = btn.cloneNode(true);
+          clone.querySelectorAll('span[id]').forEach(s => s.remove());
+          return {
+            key: btn.dataset.automationTab,
+            label: clone.textContent.trim(),
+            active: btn.classList.contains('active'),
+            badge: badgeNum,
+            select: () => switchAutomationTab(btn.dataset.automationTab)
+          };
+        });
+      }
+      const parent = document.getElementById('tab-' + group);
+      if (!parent) return [];
+      return Array.from(parent.querySelectorAll('.sub-pill')).map(btn => ({
+        key: btn.dataset.subtab,
+        label: btn.textContent.trim(),
+        active: btn.classList.contains('active'),
+        badge: '',
+        select: () => showSubTab(group, btn.dataset.subtab)
+      }));
+    }
+
+    function syncMobileSectionSwitcher(group) {
+      const valEl = document.getElementById('switcher-val-' + group);
+      if (!valEl) return;
+      const items = _getSectionPickerItems(group);
+      const cur = items.find(i => i.active) || items[0];
+      if (cur) valEl.textContent = cur.label;
+      if (group === 'automation') {
+        const badgeEl = document.getElementById('switcher-badge-automation');
+        const pendingItem = items.find(i => i.key === 'pending');
+        if (badgeEl) {
+          const b = pendingItem ? pendingItem.badge : '';
+          badgeEl.textContent = b;
+          badgeEl.style.display = b && Number(b) > 0 ? 'inline-block' : 'none';
+        }
+      }
+    }
+
+    function openSectionPicker(group) {
+      const sheet = document.getElementById('section-picker-sheet');
+      const backdrop = document.getElementById('section-picker-backdrop');
+      const titleEl = document.getElementById('section-picker-title');
+      const listEl = document.getElementById('section-picker-list');
+      if (!sheet || !backdrop || !listEl) return;
+      const titles = { accounts: 'Accounts', reports: 'Reports', automation: 'Automation' };
+      if (titleEl) titleEl.textContent = titles[group] || 'Select Section';
+      const items = _getSectionPickerItems(group);
+      listEl.innerHTML = '';
+      items.forEach(item => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'section-picker-item' + (item.active ? ' active' : '');
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', item.active ? 'true' : 'false');
+        const left = document.createElement('span');
+        left.className = 'section-picker-item-left';
+        left.textContent = item.label;
+        if (item.badge && Number(item.badge) > 0) {
+          const b = document.createElement('span');
+          b.className = 'mobile-sheet-badge';
+          b.textContent = item.badge;
+          left.appendChild(b);
+        }
+        const check = document.createElement('span');
+        check.className = 'section-picker-check';
+        check.textContent = item.active ? '✓' : '';
+        row.appendChild(left);
+        row.appendChild(check);
+        row.addEventListener('click', () => {
+          closeSectionPicker();
+          item.select();
+        });
+        listEl.appendChild(row);
+      });
+      sheet.classList.add('open');
+      backdrop.classList.add('open');
+    }
+
+    function closeSectionPicker() {
+      const sheet = document.getElementById('section-picker-sheet');
+      const backdrop = document.getElementById('section-picker-backdrop');
+      if (sheet) sheet.classList.remove('open');
+      if (backdrop) backdrop.classList.remove('open');
+    }
+
+    function toggleTxMobileFilters() {
+      const panel = document.getElementById('tx-advanced-filters');
+      const btn = document.getElementById('tx-mobile-filters-toggle');
+      if (!panel) return;
+      const open = panel.classList.toggle('is-open');
+      if (btn) {
+        btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        btn.classList.toggle('btn-primary', open);
+        btn.classList.toggle('btn-outline', !open);
+      }
+    }
+
+    function updateTxMobileFilterBadge() {
+      const badge = document.getElementById('tx-mobile-filters-badge');
+      if (!badge) return;
+      let count = 0;
+      if ((document.getElementById('tx-from-date') || {}).value) count++;
+      if ((document.getElementById('tx-to-date') || {}).value) count++;
+      if (typeof _getTxActiveAccountNames === 'function' && _getTxActiveAccountNames().length) count++;
+      if (Array.isArray(txSelectedTags) && txSelectedTags.length) count++;
+      if ((document.getElementById('tx-search') || {}).value) count++;
+      if (window._txNeedsReviewOnly) count++;
+      badge.textContent = String(count);
+      badge.style.display = count > 0 ? 'inline-block' : 'none';
+    }
+
+    function appendAmountOp(op) {
+      const el = document.getElementById('tx-amount-expr');
+      if (!el) return;
+      el.value = (el.value || '') + op;
+      el.focus();
+      if (typeof updateAmountPreview === 'function') updateAmountPreview();
+    }
+
+    (function () {
+      function syncOnlineBanner() {
+        const el = document.getElementById('portal-offline-banner');
+        if (!el) return;
+        el.style.display = navigator.onLine ? 'none' : 'block';
+      }
+      window.addEventListener('online', syncOnlineBanner);
+      window.addEventListener('offline', syncOnlineBanner);
+      document.addEventListener('DOMContentLoaded', syncOnlineBanner);
+    })();
 
     function mobileSelectMoreTab(tabId) {
       closeMobileMoreMenu();
@@ -4840,6 +5104,7 @@ function _hasRuleForLog(log) {
       '</svg>';
     }
 
+    let ffAutoPredicted = false;
     async function loadFundFlow() {
       const wrap = document.getElementById('ff-timeline-wrap');
       const btn = document.getElementById('ff-update-btn');
@@ -4847,7 +5112,36 @@ function _hasRuleForLog(log) {
       if (btn) btn.disabled = true;
       wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">Computing fund flow projection...</div>';
 
-      const monthlyExp = parseFloat(document.getElementById('ff-monthly-expense')?.value || '50000') || 0;
+      const ffInp = document.getElementById('ff-monthly-expense');
+      if (!ffAutoPredicted && ffInp) {
+        const savedManual = window.getManualMonthlyExpense ? window.getManualMonthlyExpense('ff-monthly-expense') : null;
+        if (savedManual !== null) {
+          ffAutoPredicted = true;
+          ffInp.dataset.manual = '1';
+          ffInp.value = savedManual;
+        } else if (!ffInp.dataset.manual) {
+          ffAutoPredicted = true;
+          try {
+            let pm = window._lastPrediction;
+            if (!pm || !pm.ok) {
+              const pr = await fetch(apiUrl('predict_monthly_expense', { months: 6 }), { credentials: 'same-origin' });
+              const pj = await pr.json();
+              pm = pj.message || {};
+            }
+            if (pm.ok && pm.months_analyzed && Number(pm.recommended || 0) > 0) {
+              window._lastPrediction = pm;
+              const predVal = Math.round(Number(pm.recommended));
+              ffInp.value = String(predVal);
+              const hint = document.getElementById('ff-predict-hint');
+              if (hint) {
+                hint.innerHTML = 'Auto-predicted <strong>' + escHtml(fmtInr(predVal)) + '/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.7rem;" onclick="if(window.openPredictLogicModal) openPredictLogicModal(\'ff-monthly-expense\',\'loadFundFlow\')">How it&rsquo;s calculated</button>';
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      const monthlyExp = parseFloat(ffInp?.value || '50000') || 0;
       const inflation = parseFloat(document.getElementById('ff-inflation')?.value || '0') || 0;
       const years = parseInt(document.getElementById('ff-years')?.value || '2', 10) || 2;
 
@@ -5074,12 +5368,16 @@ function _hasRuleForLog(log) {
       const _now = new Date();
       const _pad = n => String(n).padStart(2, '0');
       const _todayLocal = _now.getFullYear() + '-' + _pad(_now.getMonth() + 1) + '-' + _pad(_now.getDate());
-      const _fyFrom = _getCurrentFyStartYear() + '-04-01';
+      const _parts = month.split('-').map(Number);
+      const _monthStart = month + '-01';
+      const _lastDay = new Date(_parts[0], _parts[1], 0).getDate();
+      const _monthEndRaw = month + '-' + _pad(_lastDay);
+      const _monthEnd = _monthEndRaw > _todayLocal ? _todayLocal : _monthEndRaw;
 
       try {
         const res = await fetch(apiUrl('get_dashboard_data', {
-          from_date: _fyFrom,
-          to_date: _todayLocal,
+          from_date: _monthStart,
+          to_date: _monthEnd,
           month: month
         }), { credentials: 'same-origin' });
         const json = await res.json();
@@ -5087,13 +5385,20 @@ function _hasRuleForLog(log) {
         if (!data) return;
 
         const s = data.summary;
-        document.getElementById('kpi-net-worth').textContent = fmtInr(s.net_worth);
-        document.getElementById('kpi-bank-cash').textContent = fmtInr(s.bank_cash_balance);
-        document.getElementById('kpi-income').textContent = fmtInr(s.period_income);
-        document.getElementById('kpi-expense').textContent = fmtInr(s.period_expense);
+        document.getElementById('kpi-net-worth').textContent = fmtHomeInr(s.net_worth);
+        document.getElementById('kpi-bank-cash').textContent = fmtHomeInr(s.bank_cash_balance);
+        document.getElementById('kpi-income').textContent = fmtHomeInr(s.period_income);
+        document.getElementById('kpi-expense').textContent = fmtHomeInr(s.period_expense);
         const surpEl = document.getElementById('kpi-surplus');
-        surpEl.textContent = fmtInr(s.net_surplus);
-        surpEl.className = 'kpi-value ' + (s.net_surplus >= 0 ? 'pos' : 'neg');
+        surpEl.textContent = fmtHomeInr(s.net_surplus);
+        surpEl.className = 'hero-metric-val ' + (s.net_surplus >= 0 ? 'inc' : 'exp');
+
+        const incYtd = document.getElementById('kpi-income-ytd');
+        const expYtd = document.getElementById('kpi-expense-ytd');
+        const surpYtd = document.getElementById('kpi-surplus-ytd');
+        if (incYtd && s.fy_income !== undefined) incYtd.textContent = 'FYTD ' + fmtCompactInr(s.fy_income);
+        if (expYtd && s.fy_expense !== undefined) expYtd.textContent = 'FYTD ' + fmtCompactInr(s.fy_expense);
+        if (surpYtd && s.fy_surplus !== undefined) surpYtd.textContent = 'FYTD ' + fmtCompactInr(s.fy_surplus);
 
         monthlyCategoriesCache = data.monthly_categories || {};
         overallIncomeCats = data.income_categories || [];
@@ -5112,6 +5417,7 @@ function _hasRuleForLog(log) {
         if (data.preferences) applyPreferences(data.preferences);
         renderDashboardBudgets(data.budgets || []);
         filterDashboardAccounts();
+        if (typeof loadAccountsOverview === 'function') loadAccountsOverview(_monthEnd);
       } catch (e) {
         console.error('Dashboard load error', e);
       }
@@ -5145,7 +5451,7 @@ function _hasRuleForLog(log) {
         if (surpLbl) surpLbl.textContent = item.surplus >= 0 ? 'Surplus' : 'Deficit';
         if (surpEl) {
           surpEl.textContent = fmtInr(item.surplus);
-          surpEl.style.color = item.surplus >= 0 ? '#1e3a8a' : '#d97706';
+          surpEl.style.color = item.surplus >= 0 ? 'var(--primary)' : 'var(--warning-text)';
         }
         ['btn-inc', 'btn-exp', 'btn-surp'].forEach(suffix => {
           const btn = document.getElementById(prefix + suffix);
@@ -6081,8 +6387,13 @@ function _hasRuleForLog(log) {
       _savePortalNavState({ tab: 'account-statement', account: accountName });
       window.scrollTo({ top: 0, behavior: 'auto' });
 
-      const acctInfo = (accountsOverviewCache || []).find(a => a.name === accountName)
-        || (dashAccountsCache || []).find(a => a.name === accountName);
+      const range = (typeof _getDashMonthRange === 'function') ? _getDashMonthRange() : null;
+      const targetAsOn = (range && range.toDate) || '';
+      const dashMatch = (dashAccountsCache || []).find(a => a.name === accountName);
+      const ovMatch = (accountsOverviewCache || []).find(a => a.name === accountName);
+      const acctInfo = (window._accountsOverviewAsOn && window._accountsOverviewAsOn === targetAsOn)
+        ? (ovMatch || dashMatch)
+        : (dashMatch || ovMatch);
       const label = (acctInfo && acctInfo.account_name) ? acctInfo.account_name : accountName;
       const group = (acctInfo && acctInfo.group_label) ? acctInfo.group_label : '';
       const balText = acctInfo ? fmtInr(acctInfo.balance) : '-';
@@ -6094,20 +6405,21 @@ function _hasRuleForLog(log) {
       balElInit.style.color = (acctInfo && Number(acctInfo.balance) < 0) ? 'var(--danger-text, #dc2626)' : 'var(--text-main)';
       document.getElementById('aqd-meta').textContent = (acctInfo && acctInfo.tx_count != null) ? (acctInfo.tx_count + ' entries') : '';
 
-      fetch('/api/method/family_erp.api.portal.get_accounts_overview', { credentials: 'same-origin' })
+      fetch(apiUrl('get_accounts_overview', targetAsOn ? { as_on_date: targetAsOn } : {}), { credentials: 'same-origin' })
         .then(r => r.json())
         .then(json => {
-          const accounts = json && json.message && json.message.accounts;
+          const accounts = json && json.message && (json.message.items || json.message.accounts);
           if (!Array.isArray(accounts)) return;
           accountsOverviewCache = accounts;
+          window._accountsOverviewAsOn = targetAsOn;
           const fresh = accounts.find(a => a.name === accountName);
-          if (!fresh || acctStmtState.accountName !== accountName) return;
-          acctStmtState.acctInfo = fresh;
+          if (!fresh || !window._acctStmtState || window._acctStmtState.accountName !== accountName) return;
+          window._acctStmtState.acctInfo = fresh;
           const balElFresh = document.getElementById('aqd-balance');
           balElFresh.textContent = fmtInr(fresh.balance);
           balElFresh.style.color = Number(fresh.balance) < 0 ? 'var(--danger-text, #dc2626)' : 'var(--text-main)';
           if (fresh.tx_count != null) document.getElementById('aqd-meta').textContent = fresh.tx_count + ' entries';
-          if (acctStmtState.rawItems && acctStmtState.rawItems.length) renderAccountStatementRows();
+          if (window._acctStmtState.rawItems && window._acctStmtState.rawItems.length) _renderAccountStatement();
         })
         .catch(() => {});
 
@@ -6127,6 +6439,15 @@ function _hasRuleForLog(log) {
         adjBtn.style.display = CAN_WRITE ? 'inline-flex' : 'none';
         adjBtn.onclick = () => openAdjustModal(accountName);
       }
+
+      const aqdFromEl = document.getElementById('aqd-from-date');
+      const aqdToEl = document.getElementById('aqd-to-date');
+      const aqdSearchEl = document.getElementById('aqd-search');
+      if (aqdFromEl) aqdFromEl.value = '';
+      if (aqdToEl) aqdToEl.value = targetAsOn || '';
+      if (aqdSearchEl) aqdSearchEl.value = '';
+      aqdStmtTypeFilter = '';
+      document.querySelectorAll('#aqd-type-pills .pill-btn').forEach((b, idx) => b.classList.toggle('active', idx === 0));
 
       window._acctStmtState = {
         accountName: accountName,
@@ -6160,7 +6481,10 @@ function _hasRuleForLog(log) {
       try {
         const limit = reset ? Math.max(pageSize || 50, prevCount || 0) : (pageSize || 100);
         const offset = st.rawItems.length;
-        const res = await fetch(apiUrl('get_transactions', { account: st.accountName, limit: limit, offset: offset }), { credentials: 'same-origin' });
+        const toDateParam = document.getElementById('aqd-to-date')?.value || '';
+        const params = { account: st.accountName, limit: limit, offset: offset };
+        if (toDateParam) params.to_date = toDateParam;
+        const res = await fetch(apiUrl('get_transactions', params), { credentials: 'same-origin' });
         const json = await res.json();
         const msg = json.message || {};
         const batch = msg.items || [];
@@ -6238,12 +6562,38 @@ function _hasRuleForLog(log) {
       const fEl = document.getElementById('aqd-from-date'); if (fEl) fEl.value = '';
       const tEl = document.getElementById('aqd-to-date'); if (tEl) tEl.value = '';
       const qEl = document.getElementById('aqd-search'); if (qEl) qEl.value = '';
+      const st = window._acctStmtState;
+      if (st) {
+        st.filteredItems = null;
+        st.filteredTotal = 0;
+        if (typeof loadMoreAccountStatement === 'function') loadMoreAccountStatement(50, true);
+      }
       triggerAcctStmtServerFilter(false);
     }
     async function triggerAcctStmtServerFilter(append) {
       const st = window._acctStmtState;
       if (!st || !st.accountName) return;
       const fp = _getAcctStmtFilterParams();
+      if (!append) {
+        const toDateVal = fp.to_date || '';
+        fetch(apiUrl('get_accounts_overview', toDateVal ? { as_on_date: toDateVal } : {}), { credentials: 'same-origin' })
+          .then(r => r.json())
+          .then(json => {
+            const accounts = json && json.message && (json.message.items || json.message.accounts);
+            if (!Array.isArray(accounts) || !window._acctStmtState || window._acctStmtState.accountName !== st.accountName) return;
+            const fresh = accounts.find(a => a.name === st.accountName);
+            if (!fresh) return;
+            window._acctStmtState.acctInfo = fresh;
+            const balEl = document.getElementById('aqd-balance');
+            if (balEl) {
+              balEl.textContent = fmtInr(fresh.balance);
+              balEl.style.color = Number(fresh.balance) < 0 ? 'var(--danger-text, #dc2626)' : 'var(--text-main)';
+            }
+            if (fresh.tx_count != null) document.getElementById('aqd-meta').textContent = fresh.tx_count + ' entries';
+            if (typeof _renderAccountStatement === 'function') _renderAccountStatement();
+          })
+          .catch(() => {});
+      }
       if (!_hasAcctStmtFilter(fp)) {
         st.filteredItems = null;
         st.filteredTotal = 0;
@@ -6295,15 +6645,16 @@ function _hasRuleForLog(log) {
       if (!st || !listEl) return;
       const fp = _getAcctStmtFilterParams();
       const hasFilter = _hasAcctStmtFilter(fp);
-      if (hasFilter && Array.isArray(st.filteredItems) && !st.filteredItems.length) {
+      const useFiltered = hasFilter && Array.isArray(st.filteredItems);
+      if (useFiltered && !st.filteredItems.length) {
         listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;padding:0.75rem 0;">No matching transactions found for this account.</div>';
         return;
       }
-      if (!hasFilter && !st.rawItems.length) {
+      if (!useFiltered && !st.rawItems.length) {
         listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No recent transactions for this account.</div>';
         return;
       }
-      const sourceItems = hasFilter ? (st.filteredItems || []) : st.rawItems;
+      const sourceItems = useFiltered ? st.filteredItems : st.rawItems;
       const computedRows = _computeStatementClosingBalances(st.rawItems, st.accountName, st.acctInfo);
       if (!st.acctInfo && computedRows.length && computedRows[0]._stmt_closing !== null) {
         const balEl = document.getElementById('aqd-balance');
@@ -6356,10 +6707,10 @@ function _hasRuleForLog(log) {
         '</div>';
       }).join('') + '</div>';
 
-      const activeLoaded = hasFilter ? rows.length : st.rawItems.length;
-      const activeTotal = hasFilter ? Number(st.filteredTotal || rows.length) : Number(st.total || st.rawItems.length);
+      const activeLoaded = useFiltered ? rows.length : st.rawItems.length;
+      const activeTotal = useFiltered ? Number(st.filteredTotal || rows.length) : Number(st.total || st.rawItems.length);
       const remaining = Math.max(0, activeTotal - activeLoaded);
-      const moreAction = hasFilter ? 'triggerAcctStmtServerFilter(true)' : 'loadMoreAccountStatement(100)';
+      const moreAction = useFiltered ? 'triggerAcctStmtServerFilter(true)' : 'loadMoreAccountStatement(100)';
       const footerHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;margin-top:0.9rem;padding-top:0.75rem;border-top:1px solid var(--border-subtle);">' +
         '<span style="font-size:0.78rem;color:var(--text-muted);">Showing ' + activeLoaded + ' of ' + activeTotal + (hasFilter ? ' matching entries' : ' entries') + '</span>' +
         (remaining > 0
@@ -6381,7 +6732,7 @@ function _hasRuleForLog(log) {
       if (!keyAccounts.length) {
         keyAccounts = dashAccountsCache
           .filter(a => a.account_type === 'Bank' || a.account_type === 'Cash')
-          .sort((a, b) => Math.abs(b.balance || 0) - Math.abs(a.balance || 0))
+          .sort((a, b) => (a.account_name || '').localeCompare(b.account_name || ''))
           .slice(0, 6);
       }
       if (!keyAccounts.length) {
@@ -6390,11 +6741,192 @@ function _hasRuleForLog(log) {
       }
       el.innerHTML = keyAccounts.map(a => {
         const pinMark = pinnedSet.has(a.name) ? '&#128204; ' : '';
-        return '<div class="acct-row" data-acct="' + escHtml(a.name) + '">' +
-          '<div style="min-width:0;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)">' + pinMark + escHtml(a.account_name) + '</button></div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
-          '<div class="acct-bal" style="font-weight:700; white-space:nowrap;">' + fmtInr(a.balance) + '</div>' +
+        return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}">' +
+          '<div style="min-width:0;flex:1;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + pinMark + escHtml(a.account_name) + '</div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
+          '<div class="acct-bal" style="font-weight:700; white-space:nowrap; display:inline-flex; align-items:center; gap:0.35rem;">' + fmtHomeInr(a.balance) + '<span class="row-chevron" aria-hidden="true">&rsaquo;</span></div>' +
         '</div>';
       }).join('');
+    }
+
+    function _getDashMonthRange() {
+      const picker = document.getElementById('dash-month-picker');
+      const now = new Date();
+      const pad = n => String(n).padStart(2, '0');
+      const todayLocal = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+      const month = (picker && picker.value) ? picker.value : todayLocal.slice(0, 7);
+      const parts = month.split('-').map(Number);
+      const lastDay = new Date(parts[0], parts[1], 0).getDate();
+      const rawEnd = month + '-' + pad(lastDay);
+      return {
+        month: month,
+        fromDate: month + '-01',
+        toDate: rawEnd > todayLocal ? todayLocal : rawEnd
+      };
+    }
+
+    function applyHomeDrilldownFilters(opts) {
+      opts = opts || {};
+      // Clear all previous filters deterministically so every link shows exact matching data
+      if (Array.isArray(txTypeFilters)) txTypeFilters = opts.types ? opts.types.slice() : [];
+      txTypeFilter = (opts.types && opts.types.length === 1) ? opts.types[0] : '';
+      if (typeof _syncTxTypePillsUI === 'function') _syncTxTypePillsUI();
+
+      // Accounts filter
+      if (typeof clearTxAccountFilter === 'function') {
+        const _origLoad = window.loadTransactions;
+        // Reset state directly without triggering duplicate fetch
+        if (typeof txSelectedAccounts !== 'undefined' && Array.isArray(txSelectedAccounts)) txSelectedAccounts = [];
+        if (typeof txAccountFilter !== 'undefined') txAccountFilter = '';
+        if (typeof txAcctFilter !== 'undefined') txAcctFilter = '';
+      }
+      const acctInput = document.getElementById('tx-acct-filter');
+      if (acctInput) acctInput.value = '';
+      const acctClear = document.getElementById('tx-acct-clear-btn');
+      if (acctClear) acctClear.style.display = 'none';
+
+      // Tags filter
+      txSelectedTags = Array.isArray(opts.tags) ? opts.tags.slice() : [];
+      const tagInput = document.getElementById('tx-tag-filter');
+      if (tagInput) {
+        tagInput.value = '';
+        tagInput.placeholder = txSelectedTags.length ? (txSelectedTags.length + ' tag(s) selected...') : 'Filter tags (multi)...';
+      }
+      const tagClear = document.getElementById('tx-tag-clear-btn');
+      if (tagClear) tagClear.style.display = txSelectedTags.length ? 'inline-flex' : 'none';
+
+      // Search & Needs Review
+      const searchEl = document.getElementById('tx-search');
+      if (searchEl) searchEl.value = opts.search || '';
+      window._txNeedsReviewOnly = false;
+      const nrBtn = document.getElementById('tx-needs-review-btn');
+      if (nrBtn) {
+        nrBtn.classList.remove('btn-primary');
+        nrBtn.classList.add('btn-outline');
+      }
+
+      // Dates
+      const fromEl = document.getElementById('tx-from-date');
+      const toEl = document.getElementById('tx-to-date');
+      if (fromEl) fromEl.value = opts.fromDate || '';
+      if (toEl) toEl.value = opts.toDate || '';
+      const clearDatesBtn = document.getElementById('tx-clear-dates-btn');
+      if (clearDatesBtn) clearDatesBtn.style.display = (opts.fromDate || opts.toDate) ? 'inline-flex' : 'none';
+
+      if (typeof renderTxActiveFilters === 'function') renderTxActiveFilters();
+      showTab('transactions');
+      if (typeof loadTransactions === 'function') loadTransactions(false);
+    }
+
+    function resetAndOpenTransactions() {
+      applyHomeDrilldownFilters({});
+    }
+
+    function openBudgetsForDashMonth() {
+      const range = _getDashMonthRange();
+      const bPicker = document.getElementById('budget-month-picker');
+      if (bPicker && range.month) bPicker.value = range.month;
+      showTab('budget');
+      if (typeof loadBudgets === 'function') loadBudgets();
+    }
+
+    function _renderBsGroupRows(groups, emptyMsg) {
+      if (!Array.isArray(groups) || !groups.length) {
+        return '<tr><td colspan="2" style="text-align:center;color:var(--text-muted);padding:1.5rem;">' + escHtml(emptyMsg) + '</td></tr>';
+      }
+      return groups.map(grp => {
+        const exp = grp.default_expanded ? 'true' : 'false';
+        const header = '<tr class="bs-group-header" data-group="' + escHtml(grp.group_id) + '" data-expanded="' + exp + '" onclick="toggleBsGroup(this)">' +
+          '<td><span class="bs-chevron">&#9656;</span><strong>' + escHtml(grp.category) + '</strong><span class="bs-count-badge">' + grp.count + '</span></td>' +
+          '<td class="num"><strong>' + escHtml(grp.group_total_formatted) + '</strong></td>' +
+        '</tr>';
+        const children = (grp.accounts || []).map(row =>
+          '<tr class="bs-group-child" data-parent="' + escHtml(grp.group_id) + '" data-acct="' + escHtml(row.account) + '" onclick="openBankAccount(this.dataset.acct)"' + (grp.default_expanded ? '' : ' style="display:none;"') + '>' +
+            '<td><span class="acct-link-btn">' + escHtml(row.account_name) + '</span></td>' +
+            '<td class="num">' + escHtml(row.balance_formatted) + '</td>' +
+          '</tr>'
+        ).join('');
+        return header + children;
+      }).join('');
+    }
+
+    async function loadBalanceSheet(asOnDate) {
+      const inputEl = document.getElementById('bs-as-on-input');
+      const targetDate = asOnDate || (inputEl && inputEl.value) || '';
+      if (inputEl && targetDate) inputEl.value = targetDate;
+      try {
+        const res = await fetch(apiUrl('get_balance_sheet_data', targetDate ? { as_on_date: targetDate } : {}), { credentials: 'same-origin' });
+        const json = await res.json();
+        const d = json && json.message;
+        if (!d) return;
+        const asOnDisp = d.bs_as_on_display || targetDate;
+        if (inputEl && d.bs_as_on_date) inputEl.value = d.bs_as_on_date;
+        const nw = document.getElementById('bs-net-worth-val');
+        if (nw) nw.textContent = d.bs_net_worth_formatted;
+        const sub = document.getElementById('bs-as-on-subtext');
+        if (sub) sub.textContent = 'Net Worth (Assets \u2212 Liabilities) as of ' + asOnDisp;
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        setTxt('bs-total-assets-kpi', d.bs_total_assets_formatted);
+        setTxt('bs-total-liabilities-kpi', d.bs_total_liabilities_formatted);
+        setTxt('bs-total-equity-kpi', d.bs_total_equity_formatted);
+        setTxt('bs-total-assets-cell', d.bs_total_assets_formatted);
+        setTxt('bs-total-liabilities-cell', d.bs_total_liabilities_formatted);
+        setTxt('bs-total-equity-cell', d.bs_total_equity_formatted);
+        const aBody = document.getElementById('bs-assets-tbody');
+        if (aBody) aBody.innerHTML = _renderBsGroupRows(d.bs_asset_groups, 'No asset balances recorded as of ' + asOnDisp + '.');
+        const lBody = document.getElementById('bs-liabilities-tbody');
+        if (lBody) lBody.innerHTML = _renderBsGroupRows(d.bs_liability_groups, 'No liability balances recorded as of ' + asOnDisp + '.');
+        const eBody = document.getElementById('bs-equity-tbody');
+        if (eBody) eBody.innerHTML = _renderBsGroupRows(d.bs_equity_groups, 'No equity balances recorded as of ' + asOnDisp + '.');
+      } catch (e) {
+        console.error('Balance sheet load error', e);
+      }
+    }
+
+    function openBalanceSheetForDashMonth() {
+      const range = _getDashMonthRange();
+      showTab('balance-sheet');
+      if (range && range.toDate) loadBalanceSheet(range.toDate);
+    }
+
+    function openIeForDashMonth(pieTab) {
+      const range = _getDashMonthRange();
+      const parts = (range.month || '').split('-').map(Number);
+      const fyStart = (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1]))
+        ? (parts[1] >= 4 ? parts[0] : parts[0] - 1)
+        : _getCurrentFyStartYear();
+
+      showTab('income-expense');
+
+      const fySel = document.getElementById('ie-fy-select');
+      if (fySel) {
+        if (!fySel.options.length && typeof initIeFySelector === 'function') initIeFySelector();
+        fySel.value = String(fyStart);
+        if (typeof loadIeFySummary === 'function') loadIeFySummary(fyStart);
+      }
+
+      // Focus the selected Home month inside the 12-month chart & category pies
+      const applyMonth = () => {
+        if (Array.isArray(monthlyTrendCache) && monthlyTrendCache.length) {
+          const idx = monthlyTrendCache.findIndex(item => item.month === range.month);
+          if (idx >= 0 && typeof selectTrendMonth === 'function') {
+            selectTrendMonth(idx);
+          }
+        }
+        if (pieTab && typeof switchPieChartTab === 'function') {
+          switchPieChartTab('ie', pieTab);
+          const pieCard = document.getElementById('ie-pie-charts-body');
+          if (pieCard) {
+            pieCard.classList.remove('is-collapsed');
+            setTimeout(() => pieCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 120);
+          }
+        }
+      };
+
+      if (Array.isArray(monthlyTrendCache) && monthlyTrendCache.length) {
+        applyMonth();
+      } else {
+        setTimeout(applyMonth, 350);
+      }
     }
 
     function setTxTypeFilter(type, btn) {
@@ -6501,17 +7033,17 @@ function _hasRuleForLog(log) {
           const frag = items.map(tx => {
             txCacheByVoucher[tx.name] = tx;
             const ruleBtn = CAN_WRITE
-              ? '<button type="button" class="btn btn-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); openCreateRuleFromTx(this.dataset.vno)">Create Rule</button>'
+              ? '<button type="button" class="btn btn-outline tx-card-action-btn" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); openCreateRuleFromTx(this.dataset.vno)">Create Rule</button>'
               : '';
             const delBtn = CAN_WRITE
-              ? '<button type="button" class="btn btn-danger-outline" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); deleteTransaction(this.dataset.vno)">Cancel</button>'
+              ? '<button type="button" class="btn btn-danger-outline tx-card-action-btn" style="padding:0.25rem 0.55rem;font-size:0.75rem;" data-vno="' + escHtml(tx.name) + '" onclick="event.stopPropagation(); deleteTransaction(this.dataset.vno)">Cancel</button>'
               : '';
             const attBadge = tx.attachments_count > 0 ? ' &bull; ' + tx.attachments_count + ' file(s)' : '';
             const bulkChk = CAN_WRITE
               ? '<input type="checkbox" class="tx-bulk-chk" data-vno="' + escHtml(tx.name) + '"' + ((window._txSelectedSet && window._txSelectedSet.has(tx.name)) ? ' checked' : '') + ' onclick="event.stopPropagation(); toggleTxCardSelect(this.dataset.vno, this.checked)" style="margin-right:0.25rem;" title="Select for bulk action">'
               : '';
             return '<div class="tx-card clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
-              '<div style="flex:1 1 260px;">' +
+              '<div class="tx-card-main" style="flex:1 1 260px;">' +
                 '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem;flex-wrap:wrap;">' +
                   bulkChk +
                   txBadgeHtml(tx.type || tx.tx_type, tx) +
@@ -6521,8 +7053,8 @@ function _hasRuleForLog(log) {
                 (tx.description ? '<div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.15rem;">' + escHtml(tx.description) + '</div>' : '') +
                 renderTxTagPills(tx.name, tx.tags || []) +
               '</div>' +
-              '<div style="display:flex;align-items:center;gap:0.75rem;">' +
-                '<div style="font-size:1.05rem;font-weight:800;">' + fmtInr(tx.amount) + '</div>' +
+              '<div class="tx-card-right" style="display:flex;align-items:center;gap:0.75rem;">' +
+                '<div class="tx-amt" style="font-size:1.05rem;font-weight:800;">' + fmtInr(tx.amount) + '</div>' +
                 ruleBtn +
                 delBtn +
               '</div>' +
@@ -6531,11 +7063,13 @@ function _hasRuleForLog(log) {
           listEl.insertAdjacentHTML('beforeend', frag);
         }
 
+        if (typeof updateTxMobileFilterBadge === 'function') updateTxMobileFilterBadge();
+
         // Mirror latest 10 unfiltered rows into the calm Home Recent Transactions card
         const homeRecentEl = document.getElementById('home-recent-tx-list');
         if (homeRecentEl && !append) {
           const isDefaultUnfiltered = !txTypeFilter && !(Array.isArray(txTypeFilters) ? txTypeFilters.length : 0) && !_getTxActiveAccountNames().length && !(document.getElementById('tx-search') || {}).value && !(document.getElementById('tx-from-date') || {}).value && !(document.getElementById('tx-to-date') || {}).value && !(Array.isArray(txSelectedTags) ? txSelectedTags.length : 0);
-          if (isDefaultUnfiltered || homeRecentEl.textContent.includes('Loading recent transactions')) {
+          if (isDefaultUnfiltered || homeRecentEl.querySelector('.skeleton-card') || homeRecentEl.textContent.includes('Loading recent transactions')) {
             const topCards = Array.from(listEl.children).slice(0, 10);
             homeRecentEl.innerHTML = topCards.length
               ? topCards.map(el => el.outerHTML).join('')
@@ -6558,7 +7092,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteTransaction(voucherNo) {
-      if (!confirm('Cancel transaction ' + voucherNo + '? This will reverse its accounting entries.')) return;
+      if (!(await portalConfirm('Cancel transaction ' + voucherNo + '? This will reverse its accounting entries.'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_transaction', {
           method: 'POST',
@@ -6705,7 +7239,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteTxAttachment(fileId, fileName) {
-      if (!confirm('Delete attachment "' + fileName + '"?')) return;
+      if (!(await portalConfirm('Delete attachment "' + fileName + '"?'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_transaction_attachment', {
           method: 'POST',
@@ -7600,11 +8134,13 @@ function _hasRuleForLog(log) {
       if (!stmtTab || !stmtTab.classList.contains('active') || !st || !st.accountName) return;
       const accountName = st.accountName;
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.get_accounts_overview', { credentials: 'same-origin' });
+        const toDateVal = document.getElementById('aqd-to-date')?.value || '';
+        const res = await fetch(apiUrl('get_accounts_overview', toDateVal ? { as_on_date: toDateVal } : {}), { credentials: 'same-origin' });
         const json = await res.json();
-        const accounts = json && json.message && json.message.accounts;
+        const accounts = json && json.message && (json.message.items || json.message.accounts);
         if (Array.isArray(accounts)) {
           accountsOverviewCache = accounts;
+          window._accountsOverviewAsOn = toDateVal;
           const fresh = accounts.find(a => a.name === accountName);
           if (fresh && window._acctStmtState && window._acctStmtState.accountName === accountName) {
             window._acctStmtState.acctInfo = fresh;
@@ -7633,7 +8169,7 @@ function _hasRuleForLog(log) {
       const tx = txCacheByVoucher[currentDetailVoucher];
       if (!tx || !tx.is_family_tx || !tx.family_company) return;
       const defaultAmt = Math.round(Number(tx.amount || 0) * 10) / 100;
-      const raw = prompt(
+      const raw = await portalPrompt(
         'Pass reward points benefit to ' + tx.family_company + ' (reduces their dues).\n' +
         'Ticket / Tx amount: ' + fmtInr(tx.amount) + '\n' +
         'Enter benefit amount (10% = ₹' + defaultAmt + '):',
@@ -7723,7 +8259,7 @@ function _hasRuleForLog(log) {
     async function deleteFromTxDetailModal() {
       const vno = currentDetailVoucher;
       if (!vno) return;
-      if (!confirm('Delete transaction ' + vno + '? This will cancel and reverse its ledger entries.')) return;
+      if (!(await portalConfirm('Delete transaction ' + vno + '? This will cancel and reverse its ledger entries.'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_transaction', {
           method: 'POST',
@@ -8387,8 +8923,8 @@ function _hasRuleForLog(log) {
       el.innerHTML = items.map(i => {
         const pct = Math.max(3, Math.round((i.amount / maxAmt) * 100));
         const badge = i.is_todo ? ' <span class="tag-pill tag-pill-todo">To-Do</span>' : '';
-        return '<div>' +
-          '<div class="cat-row-top"><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + escHtml(i.color || '#2563eb') + ';margin-right:0.35rem;"></span><button type="button" class="acct-link-btn" onclick="filterTransactionsByTag(\'' + escHtml(i.tag_name) + '\')">' + escHtml(i.tag_name) + '</button>' + badge + ' (' + i.tx_count + ')</span><strong>' + fmtInr(i.amount) + '</strong></div>' +
+        return '<div class="tag-row-clickable" role="button" tabindex="0" onclick="filterTransactionsByTag(\'' + escJsAttr(i.tag_name) + '\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();filterTransactionsByTag(\'' + escJsAttr(i.tag_name) + '\');}">' +
+          '<div class="cat-row-top"><span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + escHtml(i.color || '#2563eb') + ';margin-right:0.35rem;"></span>' + escHtml(i.tag_name) + badge + ' (' + i.tx_count + ')</span><strong>' + fmtHomeInr(i.amount) + '</strong></div>' +
           '<div class="cat-track"><div class="cat-fill" style="width:' + pct + '%;background:' + escHtml(i.color || '#3b82f6') + ';"></div></div>' +
         '</div>';
       }).join('');
@@ -8593,7 +9129,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteTemplate(name) {
-      if (!confirm('Delete this template?')) return;
+      if (!(await portalConfirm('Delete this template?'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_template', {
           method: 'POST',
@@ -8751,7 +9287,7 @@ function _hasRuleForLog(log) {
         showToast('Read-only access: cannot create tags', 'error');
         return;
       }
-      const raw = prompt('New tag name (e.g. JK Ladakh):');
+      const raw = await portalPrompt('New tag name (e.g. JK Ladakh):');
       if (raw === null) return;
       const tagName = raw.trim();
       if (!tagName || tagName.includes(',')) {
@@ -8853,7 +9389,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteTag(name) {
-      if (!confirm('Delete this tag rule?')) return;
+      if (!(await portalConfirm('Delete this tag rule?'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_tag', {
           method: 'POST',
@@ -9062,28 +9598,31 @@ function _hasRuleForLog(log) {
       const warn = items.filter(b => b.status === 'warn' || ((b.percent_used || 0) >= 80 && (b.percent_used || 0) < 100));
       let badgeCls = 'status-pill-ok';
       const totalRem = items.reduce((acc, b) => acc + Math.max(0, Number(b.remaining || 0)), 0);
-      let summary = items.length + ' active budget' + (items.length > 1 ? 's' : '') + ' on track (' + fmtInr(totalRem) + ' remaining)';
+      let summary = items.length + ' active budget' + (items.length > 1 ? 's' : '') + ' on track (' + fmtHomeInr(totalRem) + ' remaining)';
       if (over.length) {
         badgeCls = 'status-pill-over';
         const overAmt = Math.abs(Number(over[0].remaining ?? ((over[0].spent || 0) - (over[0].amount || over[0].budget_amount || 0))));
-        summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%, ' + fmtInr(overAmt) + ' over)';
+        summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%, ' + fmtHomeInr(overAmt) + ' over)';
       } else if (warn.length) {
         badgeCls = 'status-pill-warn';
         const remAmt = Math.max(0, Number(warn[0].remaining ?? ((warn[0].amount || warn[0].budget_amount || 0) - (warn[0].spent || 0))));
-        summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%, ' + fmtInr(remAmt) + ' left)';
+        summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%, ' + fmtHomeInr(remAmt) + ' left)';
       }
       el.innerHTML = '<div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">' +
         '<span class="tx-badge ' + badgeCls + '">Budgets</span>' +
         '<span style="font-weight:600;">' + summary + '</span>' +
         '</div>' +
-        '<button type="button" class="view-all-link" onclick="showTab(\'budget\')">Manage Budgets &rarr;</button>';
+        '<button type="button" class="view-all-link" onclick="openBudgetsForDashMonth()">Manage Budgets &rarr;</button>';
     }
 
-    async function loadAccountsOverview() {
+    async function loadAccountsOverview(asOnDate) {
       try {
-        const res = await fetch(apiUrl('get_accounts_overview'), { credentials: 'same-origin' });
+        const range = (typeof _getDashMonthRange === 'function') ? _getDashMonthRange() : null;
+        const targetDate = asOnDate || (range && range.toDate) || '';
+        const res = await fetch(apiUrl('get_accounts_overview', targetDate ? { as_on_date: targetDate } : {}), { credentials: 'same-origin' });
         const json = await res.json();
         accountsOverviewCache = (json.message && json.message.items) ? json.message.items : [];
+        window._accountsOverviewAsOn = targetDate;
         _populateAccountTypeFilter();
         renderAccountsOverview();
       } catch (e) { console.error('Accounts overview load error', e); }
@@ -9273,19 +9812,20 @@ function _hasRuleForLog(log) {
       }
       el.innerHTML = filtered.map(a => {
         const isPinned = pinnedSet.has(a.name);
-        const pinBtn = '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" onclick="togglePinAccount(this.dataset.acct)">' + (isPinned ? 'Pinned' : 'Pin') + '</button>';
+        const pinBtn = '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); togglePinAccount(this.dataset.acct)">' + (isPinned ? 'Pinned' : 'Pin') + '</button>';
         const adjBtn = CAN_WRITE
-          ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
-            '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="openAdjustModal(this.dataset.acct)">Adjust</button>'
+          ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
+            '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openAdjustModal(this.dataset.acct)">Adjust</button>'
           : '';
-        return '<div class="acct-row" data-acct="' + escHtml(a.name) + '" style="flex-wrap:wrap;">' +
+        return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}" style="flex-wrap:wrap;">' +
           '<div style="flex:1 1 200px;">' +
-            '<div><button type="button" class="acct-link-btn" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)"><strong>' + escHtml(a.account_name) + '</strong></button><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
+            '<div><strong>' + escHtml(a.account_name) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">' + a.tx_count + ' entries' + (a.last_date ? ' &bull; Last: ' + escHtml(fmtDate(a.last_date)) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.45rem;">' +
             '<strong style="white-space:nowrap;">' + fmtInr(a.balance) + '</strong>' +
             pinBtn + adjBtn +
+            '<span class="row-chevron" aria-hidden="true">&rsaquo;</span>' +
           '</div>' +
         '</div>';
       }).join('');
@@ -9488,7 +10028,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteBudget(name) {
-      if (!confirm('Delete this budget?')) return;
+      if (!(await portalConfirm('Delete this budget?'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_budget', {
           method: 'POST',
@@ -9526,10 +10066,16 @@ function _hasRuleForLog(log) {
       document.querySelectorAll('.pref-card-chk').forEach(chk => {
         chk.checked = !hidden.has(chk.value);
       });
+      const decChk = document.getElementById('pref-show-decimals');
+      if (decChk) decChk.checked = shouldShowHomeDecimals();
     }
 
     async function submitPreferencesForm(e) {
       e.preventDefault();
+      const decChk = document.getElementById('pref-show-decimals');
+      if (decChk) {
+        try { localStorage.setItem('family_portal_show_decimals', decChk.checked ? '1' : '0'); } catch (_) {}
+      }
       const hiddenCards = [];
       document.querySelectorAll('.pref-card-chk').forEach(chk => {
         if (!chk.checked) hiddenCards.push(chk.value);
@@ -9549,6 +10095,7 @@ function _hasRuleForLog(log) {
         const json = await res.json();
         if (!res.ok || json.exc) { showToast('Failed to save preferences', 'error'); return; }
         applyPreferences(json.message);
+        if (typeof loadDashboard === 'function') loadDashboard();
         showToast('Preferences saved', 'success');
       } catch (err) { showToast('Error saving preferences', 'error'); }
     }
@@ -9664,7 +10211,7 @@ function _hasRuleForLog(log) {
 
     async function promptAdjustSavingsGoal(id, title, sign) {
       const label = sign > 0 ? `Amount to add to "${title}" (₹):` : `Amount to withdraw from "${title}" (₹):`;
-      const raw = prompt(label, '1000');
+      const raw = await portalPrompt(label, '1000');
       if (raw === null) return;
       const amt = Number(String(raw).replace(/,/g, '').trim());
       if (!Number.isFinite(amt) || amt <= 0) {
@@ -9681,7 +10228,7 @@ function _hasRuleForLog(log) {
     }
 
     async function deleteSavingsGoalUI(id) {
-      if (!confirm('Delete this savings goal?')) return;
+      if (!(await portalConfirm('Delete this savings goal?'))) return;
       try {
         await _stmtPost('delete_savings_goal', { name: id });
         showToast('Savings goal deleted', 'success');
@@ -9984,7 +10531,7 @@ function _hasRuleForLog(log) {
     }
 
     async function updateTenantBillStatus(billName, action) {
-      if (action === 'cancel' && !confirm(`Cancel bill ${billName} and its linked Sales Invoice?`)) return;
+      if (action === 'cancel' && !(await portalConfirm(`Cancel bill ${billName} and its linked Sales Invoice?`))) return;
       try {
         await _stmtPost('submit_or_cancel_tenant_bill', { bill_name: billName, action });
         showToast(action === 'submit' ? 'Bill submitted' : 'Bill cancelled', 'success');
@@ -10095,6 +10642,7 @@ function _hasRuleForLog(log) {
       const av = a.action_value || '';
       if (at === 'skip_transaction') return { text: 'Skip Entry', cls: 'action skip' };
       if (at === 'convert_transfer') return { text: 'Transfer -> ' + av, cls: 'action' };
+      if (at === 'match_credit_card_due') return { text: 'Match CC Due' + (av ? ' (±₹' + av + ')' : ''), cls: 'action' };
       if (at === 'set_destination_account') return { text: 'To -> ' + av, cls: 'action' };
       if (at === 'set_source_account') return { text: 'From -> ' + av, cls: 'action' };
       if (at === 'add_tag') return { text: '+Tag: ' + av, cls: 'action' };
@@ -10436,7 +10984,7 @@ function _hasRuleForLog(log) {
         showToast('Cannot delete "' + (groupTitle || groupName) + '" because it contains ' + grp.rules.length + ' rule(s). Move or delete those rules first.', 'error');
         return;
       }
-      if (!confirm('Delete rule group "' + (groupTitle || groupName) + '"?')) return;
+      if (!(await portalConfirm('Delete rule group "' + (groupTitle || groupName) + '"?'))) return;
 
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_rule_group', {
@@ -10531,6 +11079,7 @@ function _hasRuleForLog(log) {
       { value: 'set_destination_account', label: 'Set Destination Account' },
       { value: 'set_source_account', label: 'Set Source Account' },
       { value: 'convert_transfer', label: 'Convert to Transfer' },
+      { value: 'match_credit_card_due', label: 'Match Credit Card Due (Auto-Transfer)' },
       { value: 'add_tag', label: 'Add Tag' },
       { value: 'remove_all_tags', label: 'Remove All Tags' },
       { value: 'set_description', label: 'Set Description' },
@@ -10544,7 +11093,7 @@ function _hasRuleForLog(log) {
       if (!dl) return;
       if (!allAccountsDatalistCache || !allAccountsDatalistCache.length) {
         try {
-          const res = await fetch('/api/method/family_erp.api.portal.get_all_accounts', { credentials: 'same-origin' });
+          const res = await fetch(apiUrl('get_all_accounts'), { credentials: 'same-origin' });
           const json = await res.json();
           if (json && json.message && Array.isArray(json.message.accounts)) {
             allAccountsDatalistCache = json.message.accounts;
@@ -10566,7 +11115,7 @@ function _hasRuleForLog(log) {
 
     async function deleteAutomationRule(ruleName, ruleTitle) {
       if (!ruleName) return;
-      if (!window.confirm('Delete automation rule "' + (ruleTitle || ruleName) + '"? This cannot be undone.')) return;
+      if (!(await portalConfirm('Delete automation rule "' + (ruleTitle || ruleName) + '"? This cannot be undone.'))) return;
       try {
         const res = await fetch('/api/method/family_erp.api.portal.delete_automation_rule', {
           method: 'POST',
@@ -11006,6 +11555,11 @@ function _hasRuleForLog(log) {
       return '';
     }
 
+    function _actionValuePlaceholder(at) {
+      if (at === 'match_credit_card_due') return 'Tolerance Value (default ₹1)';
+      return 'Value...';
+    }
+
     function _renderRuleActionTagPicker(row) {
       const picker = row && row.querySelector('.rule-act-tag-picker');
       const valInput = row && row.querySelector('.rule-act-val');
@@ -11041,7 +11595,7 @@ function _hasRuleForLog(log) {
         showToast('Read-only access: cannot create tags', 'error');
         return;
       }
-      const raw = prompt('New tag name (e.g. JK Ladakh):');
+      const raw = await portalPrompt('New tag name (e.g. JK Ladakh):');
       if (raw === null) return;
       const tagName = raw.trim();
       if (!tagName || tagName.includes(',')) {
@@ -11087,10 +11641,11 @@ function _hasRuleForLog(log) {
       const noVal = _actionNeedsNoValue(item.action_type);
       const isTag = _actionIsTagPicker(item.action_type);
       const listId = _actionValueListAttr(item.action_type);
+      const placeholder = _actionValuePlaceholder(item.action_type);
       row.innerHTML =
         '<select class="date-input rule-act-type" style="flex:1 1 180px;" onchange="onRuleActionTypeChange(this)">' + opts + '</select>' +
         '<input type="text" class="date-input rule-act-val" style="flex:2 1 180px;' + ((noVal || isTag) ? 'display:none;' : '') + '" value="' + escHtml(noVal ? '' : (item.action_value || '')) + '"' +
-          (listId ? ' list="' + listId + '"' : '') + ' placeholder="Value..." oninput="scheduleRuleConflictCheck()">' +
+          (listId ? ' list="' + listId + '"' : '') + ' placeholder="' + escHtml(placeholder) + '" oninput="scheduleRuleConflictCheck()">' +
         '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="this.parentElement.remove();scheduleRuleConflictCheck()">&times;</button>' +
         '<div class="rule-act-tag-picker" style="flex:1 1 100%;margin-top:0.25rem;' + (isTag ? '' : 'display:none;') + '"></div>';
       box.appendChild(row);
@@ -11114,6 +11669,7 @@ function _hasRuleForLog(log) {
           const listId = _actionValueListAttr(sel.value);
           if (listId) valInput.setAttribute('list', listId);
           else valInput.removeAttribute('list');
+          valInput.setAttribute('placeholder', _actionValuePlaceholder(sel.value));
         }
       }
       if (picker) {
@@ -11751,14 +12307,14 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_core.js?v=1"></script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=19"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=5"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=5"></script>
-  <script src="/assets/family_erp/js/portal_tier2.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=26"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=12"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=6"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=7"></script>
+  <script src="/assets/family_erp/js/portal_tier2.js?v=7"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=5"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=4"></script>
-  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=6"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=5"></script>
+  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=4"></script>
 </body>
 </html>

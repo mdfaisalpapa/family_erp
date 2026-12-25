@@ -397,6 +397,16 @@
   };
 
   window.filterTransactionsByTag = function (tagName) {
+    if (typeof window.applyHomeDrilldownFilters === 'function' && typeof window._getDashMonthRange === 'function') {
+      const range = window._getDashMonthRange();
+      window.applyHomeDrilldownFilters({
+        tags: [tagName],
+        fromDate: range.fromDate,
+        toDate: range.toDate
+      });
+      toast(`Filtered transactions by tag "${tagName}" (${range.month})`, 'info');
+      return;
+    }
     showTab('transactions');
     const search = document.getElementById('tx-search');
     if (search) {
@@ -408,6 +418,15 @@
   };
 
   window.filterHomeTxByType = function (txType) {
+    if (typeof window.applyHomeDrilldownFilters === 'function' && typeof window._getDashMonthRange === 'function') {
+      const range = window._getDashMonthRange();
+      window.applyHomeDrilldownFilters({
+        types: txType ? [txType] : [],
+        fromDate: range.fromDate,
+        toDate: range.toDate
+      });
+      return;
+    }
     showTab('transactions');
     const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${txType}"]`);
     if (typeof setTxTypeFilter === 'function') setTxTypeFilter(txType, pill);
@@ -471,11 +490,14 @@
   async function refreshNavPendingBadge() {
     const navBadge = document.getElementById('nav-pending-badge');
     const tabBadge = document.getElementById('stmt-pending-tab-badge');
-    if (!navBadge && !tabBadge) return;
+    const mobileMoreBadge = document.getElementById('mobile-more-badge');
+    const mobileSheetBadge = document.getElementById('mobile-more-sheet-badge');
+    const switcherBadge = document.getElementById('switcher-badge-automation');
+    if (!navBadge && !tabBadge && !mobileMoreBadge && !mobileSheetBadge && !switcherBadge) return;
     try {
       const data = await _stmtGet('get_pending_staged_rows', { limit: 1 });
       const total = Number((data && data.summary && data.summary.total) || 0);
-      [navBadge, tabBadge].forEach((b) => {
+      [navBadge, tabBadge, mobileMoreBadge, mobileSheetBadge, switcherBadge].forEach((b) => {
         if (!b) return;
         b.textContent = String(total);
         b.style.display = total > 0 ? 'inline-block' : 'none';
@@ -707,7 +729,7 @@
   };
 
   window.markTenantBillPaidUI = async function (billName) {
-    if (!confirm(`Mark bill ${billName} as PAID and create an ERPNext Payment Entry?`)) return;
+    if (!(await portalConfirm(`Mark bill ${billName} as PAID and create an ERPNext Payment Entry?`))) return;
     try {
       const res = await _stmtPost('mark_tenant_bill_paid', { bill_name: billName });
       toast(res.already_paid ? 'Bill is already paid.' : `Payment recorded: ${res.payment_entry} (${inr(res.paid_amount)})`, 'success');
@@ -972,12 +994,26 @@
       : '<div style="font-size:0.8rem;color:var(--text-muted);padding:0.5rem;">No matches.</div>';
   };
 
+  const MOON_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
+  const SUN_ICON_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>';
+
+  function _syncThemeMeta(isDark) {
+    const tb = document.getElementById('theme-toggle-btn');
+    if (tb) tb.innerHTML = isDark ? SUN_ICON_SVG : MOON_ICON_SVG;
+    const tc = document.querySelector('meta[name="theme-color"]');
+    if (tc) tc.setAttribute('content', isDark ? '#141922' : '#1e3a8a');
+    const sb = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+    if (sb) sb.setAttribute('content', isDark ? 'black-translucent' : 'default');
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     try {
       const savedTheme = localStorage.getItem('family_portal_theme');
-      if (savedTheme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
-      const tb = document.getElementById('theme-toggle-btn');
-      if (tb) tb.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const isDark = savedTheme === 'dark' || (!savedTheme && prefersDark);
+      if (isDark) document.documentElement.setAttribute('data-theme', 'dark');
+      else document.documentElement.removeAttribute('data-theme');
+      _syncThemeMeta(isDark);
     } catch (_) {}
     setTimeout(() => {
       if (typeof syncHeroPeriodLabel === 'function') syncHeroPeriodLabel();
@@ -993,8 +1029,7 @@
     if (next === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
     else document.documentElement.removeAttribute('data-theme');
     try { localStorage.setItem('family_portal_theme', next); } catch (_) {}
-    const tb = document.getElementById('theme-toggle-btn');
-    if (tb) tb.textContent = next === 'dark' ? '☀️' : '🌙';
+    _syncThemeMeta(next === 'dark');
   };
 
   window.downloadPortalCsv = function (method, params) {
@@ -1111,7 +1146,7 @@
 
   window.bulkGenerateRentBillsUI = async function () {
     const bm = new Date().toISOString().slice(0, 7);
-    if (!confirm(`Generate Draft rent bills for ALL active leases for ${bm}?`)) return;
+    if (!(await portalConfirm(`Generate Draft rent bills for ALL active leases for ${bm}?`))) return;
     try {
       const res = await _stmtPost('bulk_generate_monthly_rent_bills', { billing_month: bm, submit: 0 });
       toast(`Created ${res.created_count || 0} draft bill(s) (${res.skipped || 0} already existed)`, 'success');
@@ -1384,8 +1419,8 @@
     }
   };
 
-  window.saveCurrentTxViewUI = function () {
-    const name = (prompt('Name for this saved filter view:', '') || '').trim();
+  window.saveCurrentTxViewUI = async function () {
+    const name = ((await portalPrompt('Name for this saved filter view:', '')) || '').trim();
     if (!name) return;
     const views = _getSavedTxViews();
     const activeTypes = (typeof txTypeFilters !== 'undefined' && Array.isArray(txTypeFilters)) ? txTypeFilters.slice() : [];
@@ -2127,7 +2162,7 @@
     </div>`;
     modal.classList.add('open');
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_doc_history?doctype=${encodeURIComponent(doctype)}&docname=${encodeURIComponent(docname)}`, { credentials: 'same-origin' });
+      const r = await fetch(apiUrl('get_doc_history', { doctype: doctype, docname: docname }), { credentials: 'same-origin' });
       const j = await r.json();
       const events = (j.message && j.message.events) || [];
       const body = document.getElementById('doc-history-body');
@@ -2163,7 +2198,7 @@
     }
     _payeeTimer = setTimeout(async () => {
       try {
-        const r = await fetch(`/api/method/family_erp.api.portal.suggest_payee_defaults?query=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+        const r = await fetch(apiUrl('suggest_payee_defaults', { query: q }), { credentials: 'same-origin' });
         const j = await r.json();
         const msg = j.message || {};
         if (!msg.last) {
@@ -2208,8 +2243,9 @@
     const val = inp ? inp.value.trim() : '';
     out.textContent = 'Checking...';
     try {
-      const qs = val !== '' ? `&closing_balance=${encodeURIComponent(val)}` : '';
-      const r = await fetch(`/api/method/family_erp.api.portal.get_statement_balance_check?log_name=${encodeURIComponent(logName)}${qs}`, { credentials: 'same-origin' });
+      const params = { log_name: logName };
+      if (val !== '') params.closing_balance = val;
+      const r = await fetch(apiUrl('get_statement_balance_check', params), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) {
@@ -2279,6 +2315,375 @@
     } catch (_) {
       window.prompt('Copy reminder text:', text);
     }
+  };
+
+  // ---------- 12. Native Mobile Polish: Scroll Lock, Back Button, Swipe Sheets, Haptics & Pull-to-Refresh ----------
+  function _haptic(ms) {
+    try {
+      if (navigator.vibrate) navigator.vibrate(ms || 10);
+    } catch (_) {}
+  }
+  window._portalHaptic = _haptic;
+
+  function _getOpenOverlayElements() {
+    const out = [];
+    document.querySelectorAll('.modal-backdrop.open').forEach((el) => out.push({ type: 'modal', el }));
+    const sp = document.getElementById('section-picker-sheet');
+    if (sp && sp.classList.contains('open')) out.push({ type: 'section-picker', el: sp });
+    const mm = document.getElementById('mobile-more-sheet');
+    if (mm && mm.classList.contains('open')) out.push({ type: 'mobile-more', el: mm });
+    return out;
+  }
+
+  function _closeTopOverlay(item) {
+    if (!item) return;
+    if (item.type === 'section-picker' && typeof window.closeSectionPicker === 'function') {
+      window.closeSectionPicker();
+    } else if (item.type === 'mobile-more' && typeof window.closeMobileMoreMenu === 'function') {
+      window.closeMobileMoreMenu();
+    } else if (item.type === 'modal' && item.el) {
+      item.el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      if (item.el.classList.contains('open')) item.el.classList.remove('open');
+    }
+  }
+
+  (function initNativeMobileBehaviors() {
+    let pushedOverlayDepth = 0;
+    let handlingPop = false;
+    let ignoringSelfPop = false;
+    let lastCount = 0;
+    let lastNavKey = '';
+
+    function _getActiveNavState() {
+      const activeTabEl = document.querySelector('.tab-content.active');
+      const tab = activeTabEl ? activeTabEl.id.replace(/^tab-/, '') : 'dashboard';
+      let subTab = '';
+      if (tab === 'automation') {
+        const autoBtn = document.querySelector('.automation-tab-btn.active');
+        subTab = autoBtn ? (autoBtn.dataset.automationTab || '') : '';
+      } else if (activeTabEl) {
+        const activeSub = activeTabEl.querySelector('.sub-panel.active');
+        subTab = activeSub ? activeSub.id.replace(/^tab-/, '') : '';
+      }
+      return { portalTab: tab, portalSubTab: subTab };
+    }
+
+    function _navKey(st) {
+      return `${st.portalTab || ''}::${st.portalSubTab || ''}`;
+    }
+
+    function _recordNavHistory(forceReplace) {
+      if (handlingPop || ignoringSelfPop) return;
+      const st = _getActiveNavState();
+      const key = _navKey(st);
+      if (!forceReplace && key === lastNavKey) return;
+      lastNavKey = key;
+      try {
+        if (forceReplace) window.history.replaceState(st, '');
+        else window.history.pushState(st, '');
+      } catch (_) {}
+    }
+
+    function syncOverlayState() {
+      const open = _getOpenOverlayElements();
+      const count = open.length;
+      document.body.classList.toggle('portal-modal-open', count > 0);
+      if (!handlingPop) {
+        if (count > lastCount) {
+          try {
+            window.history.pushState({ portalOverlay: true, depth: pushedOverlayDepth + 1 }, '');
+            pushedOverlayDepth += 1;
+          } catch (_) {}
+        } else if (count < lastCount && pushedOverlayDepth > 0) {
+          // Manual close (X, backdrop, Save, Cancel, Esc): pop the stale overlay history entry
+          const delta = Math.min(lastCount - count, pushedOverlayDepth);
+          pushedOverlayDepth -= delta;
+          ignoringSelfPop = true;
+          try {
+            window.history.go(-delta);
+          } catch (_) {
+            ignoringSelfPop = false;
+          }
+          setTimeout(() => { ignoringSelfPop = false; }, 120);
+        }
+      }
+      lastCount = count;
+    }
+
+    window.addEventListener('popstate', (ev) => {
+      if (ignoringSelfPop) {
+        ignoringSelfPop = false;
+        return;
+      }
+      const open = _getOpenOverlayElements();
+      if (open.length > 0) {
+        handlingPop = true;
+        if (pushedOverlayDepth > 0) pushedOverlayDepth -= 1;
+        _closeTopOverlay(open[open.length - 1]);
+        setTimeout(() => {
+          handlingPop = false;
+          syncOverlayState();
+        }, 0);
+        return;
+      }
+      const st = ev.state;
+      if (st && st.portalTab) {
+        handlingPop = true;
+        lastNavKey = _navKey(st);
+        try {
+          if (typeof window.showTab === 'function') window.showTab(st.portalTab);
+          if (st.portalTab === 'automation' && st.portalSubTab && typeof window.switchAutomationTab === 'function') {
+            window.switchAutomationTab(st.portalSubTab);
+          } else if (st.portalSubTab && typeof window.showSubTab === 'function') {
+            window.showSubTab(st.portalTab, st.portalSubTab);
+          }
+        } catch (_) {}
+        setTimeout(() => { handlingPop = false; }, 0);
+      }
+    });
+
+    document.addEventListener('DOMContentLoaded', () => {
+      // Seed initial history entry with current tab/sub-tab state
+      _recordNavHistory(true);
+
+      // Wrap tab/sub-tab switchers so Android/iOS Back navigates through visited tabs
+      if (!window._portalHistoryWrapped) {
+        window._portalHistoryWrapped = true;
+        const _origShowTab = window.showTab;
+        if (typeof _origShowTab === 'function') {
+          window.showTab = function () {
+            const res = _origShowTab.apply(this, arguments);
+            setTimeout(() => _recordNavHistory(false), 0);
+            return res;
+          };
+        }
+        const _origShowSubTab = window.showSubTab;
+        if (typeof _origShowSubTab === 'function') {
+          window.showSubTab = function () {
+            const res = _origShowSubTab.apply(this, arguments);
+            setTimeout(() => _recordNavHistory(false), 0);
+            return res;
+          };
+        }
+        const _origSwitchAuto = window.switchAutomationTab;
+        if (typeof _origSwitchAuto === 'function') {
+          window.switchAutomationTab = function () {
+            const res = _origSwitchAuto.apply(this, arguments);
+            setTimeout(() => _recordNavHistory(false), 0);
+            return res;
+          };
+        }
+      }
+
+      // Observe .open class changes on modals and bottom sheets
+      const mo = new MutationObserver(() => syncOverlayState());
+      document.querySelectorAll('.modal-backdrop, #mobile-more-sheet, #section-picker-sheet').forEach((el) => {
+        mo.observe(el, { attributes: true, attributeFilter: ['class'] });
+      });
+
+      // Subtle haptic pulse on FAB tap
+      const fab = document.querySelector('.mobile-fab');
+      if (fab) fab.addEventListener('click', () => _haptic(10), { passive: true });
+
+      // Swipe-down to dismiss bottom sheets & mobile modals
+      function attachSwipeDismiss(el, getTarget, onClose) {
+        let startY = 0;
+        let currentY = 0;
+        let dragging = false;
+        el.addEventListener('touchstart', (e) => {
+          if (!e.touches || e.touches.length !== 1) return;
+          const target = getTarget();
+          if (!target) return;
+          if (target.scrollTop > 2) return;
+          startY = e.touches[0].clientY;
+          currentY = startY;
+          dragging = true;
+          target.style.transition = 'none';
+        }, { passive: true });
+        el.addEventListener('touchmove', (e) => {
+          if (!dragging || !e.touches || e.touches.length !== 1) return;
+          const target = getTarget();
+          if (!target) return;
+          currentY = e.touches[0].clientY;
+          const dy = currentY - startY;
+          if (dy > 0) {
+            target.style.transform = `translateY(${dy}px)`;
+          }
+        }, { passive: true });
+        const endDrag = () => {
+          if (!dragging) return;
+          dragging = false;
+          const target = getTarget();
+          if (!target) return;
+          const dy = currentY - startY;
+          target.style.transition = '';
+          target.style.transform = '';
+          if (dy > 85) {
+            _haptic(8);
+            onClose();
+          }
+        };
+        el.addEventListener('touchend', endDrag, { passive: true });
+        el.addEventListener('touchcancel', endDrag, { passive: true });
+      }
+
+      const mmSheet = document.getElementById('mobile-more-sheet');
+      if (mmSheet) attachSwipeDismiss(mmSheet, () => mmSheet, () => window.closeMobileMoreMenu && window.closeMobileMoreMenu());
+      const spSheet = document.getElementById('section-picker-sheet');
+      if (spSheet) attachSwipeDismiss(spSheet, () => spSheet, () => window.closeSectionPicker && window.closeSectionPicker());
+      document.querySelectorAll('.modal-dialog').forEach((dlg) => {
+        const backdrop = dlg.closest('.modal-backdrop');
+        if (!backdrop) return;
+        attachSwipeDismiss(dlg, () => (window.innerWidth <= 767 ? dlg : null), () => _closeTopOverlay({ type: 'modal', el: backdrop }));
+      });
+
+      // Lightweight pull-to-refresh on Home and Transactions
+      const ptrEl = document.getElementById('ptr-indicator');
+      let ptrStartY = 0;
+      let ptrPull = 0;
+      let ptrActive = false;
+      let ptrRefreshing = false;
+
+      document.addEventListener('touchstart', (e) => {
+        if (ptrRefreshing || window.innerWidth > 767) return;
+        if (document.body.classList.contains('portal-modal-open')) return;
+        if (window.scrollY > 2) return;
+        const dashActive = document.getElementById('tab-dashboard')?.classList.contains('active');
+        const txActive = document.getElementById('tab-transactions')?.classList.contains('active');
+        if (!dashActive && !txActive) return;
+        if (!e.touches || e.touches.length !== 1) return;
+        ptrStartY = e.touches[0].clientY;
+        ptrPull = 0;
+        ptrActive = true;
+      }, { passive: true });
+
+      document.addEventListener('touchmove', (e) => {
+        if (!ptrActive || !ptrEl || !e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - ptrStartY;
+        if (dy > 12 && window.scrollY <= 0) {
+          ptrPull = Math.min(dy * 0.55, 76);
+          ptrEl.classList.add('visible');
+          ptrEl.style.transform = `translate(-50%, ${Math.round(ptrPull - 20)}px)`;
+          ptrEl.textContent = ptrPull >= 56 ? 'Release to refresh' : 'Pull to refresh';
+        } else if (dy <= 0) {
+          ptrPull = 0;
+          ptrEl.classList.remove('visible');
+          ptrEl.style.transform = 'translate(-50%, -140%)';
+        }
+      }, { passive: true });
+
+      document.addEventListener('touchend', async () => {
+        if (!ptrActive || !ptrEl) return;
+        ptrActive = false;
+        if (ptrPull >= 56 && !ptrRefreshing) {
+          ptrRefreshing = true;
+          _haptic(10);
+          ptrEl.textContent = 'Refreshing...';
+          ptrEl.style.transform = 'translate(-50%, 10px)';
+          try {
+            if (document.getElementById('tab-dashboard')?.classList.contains('active') && typeof window.loadDashboard === 'function') {
+              await window.loadDashboard();
+            } else if (document.getElementById('tab-transactions')?.classList.contains('active') && typeof window.loadTransactions === 'function') {
+              await window.loadTransactions(false);
+            }
+          } catch (_) {}
+          setTimeout(() => {
+            ptrEl.classList.remove('visible');
+            ptrEl.style.transform = 'translate(-50%, -140%)';
+            ptrRefreshing = false;
+          }, 260);
+        } else {
+          ptrEl.classList.remove('visible');
+          ptrEl.style.transform = 'translate(-50%, -140%)';
+        }
+      }, { passive: true });
+    });
+
+    // Subtle haptic pulse on successful toast
+    const _origShowToast = window.showToast;
+    if (typeof _origShowToast === 'function') {
+      window.showToast = function (msg, type) {
+        if (type === 'success') _haptic(12);
+        return _origShowToast.apply(this, arguments);
+      };
+    }
+  })();
+
+  // ---------- 13. Custom Async Bottom-Sheet Confirm / Prompt Dialogs ----------
+  function _openPortalDialog(opts) {
+    return new Promise((resolve) => {
+      const modal = document.getElementById('portal-dialog-modal');
+      if (!modal) {
+        if (opts.mode === 'prompt') resolve(window.prompt(opts.message || '', opts.defaultValue || ''));
+        else resolve(window.confirm(opts.message || ''));
+        return;
+      }
+      const titleEl = document.getElementById('portal-dialog-title');
+      const msgEl = document.getElementById('portal-dialog-message');
+      const inputWrap = document.getElementById('portal-dialog-input-wrap');
+      const inputEl = document.getElementById('portal-dialog-input');
+      const okBtn = document.getElementById('portal-dialog-ok-btn');
+      const cancelBtn = document.getElementById('portal-dialog-cancel-btn');
+
+      titleEl.textContent = opts.title || (opts.mode === 'prompt' ? 'Enter Value' : 'Confirm');
+      msgEl.textContent = opts.message || '';
+      okBtn.textContent = opts.okText || (opts.mode === 'prompt' ? 'OK' : 'Confirm');
+      cancelBtn.textContent = opts.cancelText || 'Cancel';
+      okBtn.className = 'btn ' + (opts.danger ? 'btn-danger-outline' : 'btn-primary');
+
+      if (opts.mode === 'prompt') {
+        inputWrap.style.display = 'block';
+        inputEl.value = opts.defaultValue == null ? '' : String(opts.defaultValue);
+      } else {
+        inputWrap.style.display = 'none';
+      }
+
+      let done = false;
+      const finish = (val) => {
+        if (done) return;
+        done = true;
+        window._portalDialogResolve = null;
+        modal.classList.remove('open');
+        inputEl.onkeydown = null;
+        okBtn.onclick = null;
+        resolve(opts.mode === 'prompt' ? val : Boolean(val));
+      };
+
+      window._portalDialogResolve = (v) => finish(opts.mode === 'prompt' ? null : false);
+      okBtn.onclick = () => finish(opts.mode === 'prompt' ? inputEl.value : true);
+      inputEl.onkeydown = (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(inputEl.value); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); finish(null); }
+      };
+
+      modal.classList.add('open');
+      if (opts.mode === 'prompt') {
+        setTimeout(() => { try { inputEl.focus(); inputEl.select(); } catch (_) {} }, 60);
+      } else {
+        setTimeout(() => { try { okBtn.focus(); } catch (_) {} }, 60);
+      }
+    });
+  }
+
+  window.portalConfirm = function (message, opts) {
+    const isDanger = /delete|cancel|remove|undo|cannot be undone/i.test(String(message || ''));
+    return _openPortalDialog(Object.assign({
+      mode: 'confirm',
+      title: isDanger ? 'Please Confirm' : 'Confirm Action',
+      message: String(message || ''),
+      okText: isDanger ? 'Confirm' : 'Continue',
+      danger: isDanger
+    }, opts || {}));
+  };
+
+  window.portalPrompt = function (message, defaultValue, opts) {
+    return _openPortalDialog(Object.assign({
+      mode: 'prompt',
+      title: 'Input',
+      message: String(message || ''),
+      defaultValue: defaultValue == null ? '' : String(defaultValue),
+      okText: 'Save'
+    }, opts || {}));
   };
 
 })();

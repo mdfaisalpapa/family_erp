@@ -131,10 +131,10 @@
   // ---------- 2. Credit Card Statement Cycles ----------
   const CC_LIMIT_KEY = 'family_erp_cc_limits';
   function _getCcLimits() { try { return JSON.parse(localStorage.getItem(CC_LIMIT_KEY) || '{}'); } catch (_) { return {}; } }
-  window.setCcLimitPrompt = function (acct) {
+  window.setCcLimitPrompt = async function (acct) {
     const limits = _getCcLimits();
     const cur = limits[acct] || '';
-    const v = window.prompt(`Enter credit limit (₹) for ${acct} (stored in your browser):`, cur);
+    const v = await portalPrompt(`Enter credit limit (₹) for ${acct} (stored in your browser):`, cur);
     if (v === null) return;
     const num = Number(v);
     if (v === '' || Number.isNaN(num) || num <= 0) delete limits[acct];
@@ -164,13 +164,13 @@
         const owed = Math.max(0, Number(c.current_owed || 0));
         const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
         const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
-        return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
+        return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
-              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${escJs(c.account)}')">${esc(c.account_name)}</button></strong>
+              <strong>${esc(c.account_name)}</strong>
               <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}</div>
             </div>
-            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="setCcLimitPrompt('${escJs(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
+            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); setCcLimitPrompt('${escJs(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
           </div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
@@ -195,9 +195,28 @@
 
   // ---------- 3. 30 / 60 / 90-day Cash Flow Forecast & Calendar ----------
   let _cfDays = 60;
+  let _cfAutoPredicted = false;
   let _lastPrediction = null;
   let _predictCtx = { targetInputId: '', reloadFnName: '' };
   let _openPredictCats = new Set();
+
+  function _expStorageKey(inputId) {
+    const comp = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
+    return `family_erp_manual_exp::${comp}::${inputId}`;
+  }
+  window.saveManualMonthlyExpense = function (inputId, val) {
+    const inp = document.getElementById(inputId);
+    if (inp) inp.dataset.manual = '1';
+    try { localStorage.setItem(_expStorageKey(inputId), String(val ?? '0')); } catch (_) {}
+  };
+  window.clearManualMonthlyExpense = function (inputId) {
+    const inp = document.getElementById(inputId);
+    if (inp) delete inp.dataset.manual;
+    try { localStorage.removeItem(_expStorageKey(inputId)); } catch (_) {}
+  };
+  window.getManualMonthlyExpense = function (inputId) {
+    try { return localStorage.getItem(_expStorageKey(inputId)); } catch (_) { return null; }
+  };
 
   function _renderPredictLogicBody(d) {
     const body = document.getElementById('cf-predict-logic-body');
@@ -256,11 +275,16 @@
       ? `<details style="margin-bottom:0.65rem;">
           <summary style="cursor:pointer;font-size:0.75rem;color:var(--primary);font-weight:600;">Active Recurring Expense Rules Subtracted (${esc(inr(d.recurring_monthly_exp))}/mo)</summary>
           <div style="display:grid;gap:0.22rem;margin-top:0.3rem;padding:0.35rem 0.45rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);">
-            ${d.recurring_rules.map((rr) => `<label style="display:flex;align-items:center;gap:0.45rem;font-size:0.74rem;cursor:pointer;${rr.excluded ? 'opacity:0.5;text-decoration:line-through;' : ''}">
-              <input type="checkbox" ${rr.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} onchange="togglePredictExclusionUI('rule', '${esc(rr.name)}', !this.checked)">
-              <span style="flex:1;min-width:0;">${esc(rr.rule_name)} <span style="color:var(--text-muted);font-size:0.69rem;">(${esc(rr.frequency)} ${esc(inr(rr.amount))})</span></span>
+            ${d.recurring_rules.map((rr) => {
+              const autoSkipped = Boolean(rr.account_excluded || rr.non_liquid);
+              const disabled = !canW || autoSkipped;
+              const reason = rr.skip_reason ? ` &middot; <em>${esc(rr.skip_reason)}</em>` : '';
+              return `<label style="display:flex;align-items:center;gap:0.45rem;font-size:0.74rem;cursor:${disabled ? 'default' : 'pointer'};${rr.excluded ? 'opacity:0.5;text-decoration:line-through;' : ''}">
+              <input type="checkbox" ${rr.excluded ? '' : 'checked'} ${disabled ? 'disabled' : ''} onchange="togglePredictExclusionUI('rule', '${esc(rr.name)}', !this.checked)">
+              <span style="flex:1;min-width:0;">${esc(rr.rule_name)} <span style="color:var(--text-muted);font-size:0.69rem;">(${esc(rr.frequency)} ${esc(inr(rr.amount))}${reason})</span></span>
               <strong style="font-variant-numeric:tabular-nums;">${esc(inr(rr.monthly_equiv))}/mo</strong>
-            </label>`).join('')}
+            </label>`;
+            }).join('')}
           </div>
         </details>`
       : '';
@@ -367,6 +391,7 @@
   window._openPredictCats = _openPredictCats;
 
   window.applyPredictedExpenseFromModal = function (targetInputId, reloadFnName, val) {
+    if (window.clearManualMonthlyExpense) window.clearManualMonthlyExpense(targetInputId);
     const inp = document.getElementById(targetInputId);
     if (inp) inp.value = String(Math.round(Number(val || 0)));
     const m = document.getElementById('cf-predict-logic-modal');
@@ -388,6 +413,8 @@
         return;
       }
       _lastPrediction = m;
+      window._lastPrediction = m;
+      if (window.clearManualMonthlyExpense) window.clearManualMonthlyExpense(targetInputId);
       if (inp) inp.value = String(Math.round(m.recommended || 0));
       if (hint) {
         hint.innerHTML = `Predicted <strong>${esc(inr(m.recommended))}/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openPredictLogicModal('${escJs(targetInputId)}','${escJs(reloadFnName || '')}')">How it&rsquo;s calculated</button>`;
@@ -407,9 +434,39 @@
     const strip = document.getElementById('cf-summary-strip');
     const chartWrap = document.getElementById('cf-chart-wrap');
     const evWrap = document.getElementById('cf-events-wrap');
-    const mExp = Number((document.getElementById('cf-monthly-expense') || {}).value || 0);
+    const mExpInp = document.getElementById('cf-monthly-expense');
+    let mExp = Number((mExpInp || {}).value || 0);
     if (!evWrap) return;
     evWrap.innerHTML = 'Loading forecast...';
+    if (!_cfAutoPredicted && mExpInp) {
+      const savedManual = window.getManualMonthlyExpense ? window.getManualMonthlyExpense('cf-monthly-expense') : null;
+      if (savedManual !== null) {
+        _cfAutoPredicted = true;
+        mExpInp.dataset.manual = '1';
+        mExpInp.value = savedManual;
+        mExp = Number(savedManual || 0);
+      } else if (!mExpInp.dataset.manual && mExp === 0) {
+        _cfAutoPredicted = true;
+        try {
+          let pm = window._lastPrediction;
+          if (!pm || !pm.ok) {
+            const pr = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+            const pj = await pr.json();
+            pm = pj.message || {};
+          }
+          if (pm.ok && pm.months_analyzed && Number(pm.recommended || 0) > 0) {
+            _lastPrediction = pm;
+            window._lastPrediction = pm;
+            mExp = Math.round(Number(pm.recommended));
+            mExpInp.value = String(mExp);
+            const hint = document.getElementById('cf-predict-hint');
+            if (hint) {
+              hint.innerHTML = `Auto-predicted <strong>${esc(inr(mExp))}/mo</strong> &middot; <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openPredictLogicModal('cf-monthly-expense','loadCashflowForecast')">How it&rsquo;s calculated</button>`;
+            }
+          }
+        } catch (_) {}
+      }
+    }
     try {
       const r = await fetch(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}&monthly_expense=${encodeURIComponent(mExp)}`, { credentials: 'same-origin' });
       const j = await r.json();

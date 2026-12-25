@@ -338,7 +338,7 @@
   };
 
   window.linkAllSafeMatchesUI = async function () {
-    if (!confirm('Link all pending rows whose amount matches an existing Journal Entry within ±2 days?')) return;
+    if (!(await portalConfirm('Link all pending rows whose amount matches an existing Journal Entry within ±2 days?'))) return;
     try {
       const r = await fetch('/api/method/family_erp.api.portal.link_all_safe_pending_matches', {
         method: 'POST',
@@ -521,13 +521,13 @@
         const dueBadge = dueDays !== null
           ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">Due in ${dueDays}d</span>`
           : '';
-        return `<div class="acct-row" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
+        return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
-              <strong><button type="button" class="acct-link-btn" onclick="openBankAccount('${escJs(c.account)}')">${esc(c.account_name)}</button></strong> ${dueBadge}
+              <strong>${esc(c.account_name)}</strong> ${dueBadge}
               <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${cfg.stmt_day}th` : ''}${cfg.due_day ? ` · Due ${cfg.due_day}th` : ''}</div>
             </div>
-            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
           </div>
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>

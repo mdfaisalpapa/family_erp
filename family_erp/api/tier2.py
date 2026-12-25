@@ -213,28 +213,246 @@ def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months
 
 @frappe.whitelist()
 def get_loans():
-	"""Return saved loans with live EMI amortization metrics and 24(b) home loan interest estimate."""
+	"""Return saved loans with live EMI amortization metrics, linked ledger balance, and linked recurring EMI info."""
 	company, can_write = _resolve_portal_company()
 	loans = _read_loans(company)
+
+	# Fetch selectable Liability accounts & Recurring Rules for linking
+	liability_accounts = frappe.db.sql(
+		"""
+		SELECT name, account_name
+		FROM `tabAccount`
+		WHERE company = %(company)s
+			AND is_group = 0
+			AND disabled = 0
+			AND root_type = 'Liability'
+		ORDER BY account_name ASC
+		""",
+		{"company": company},
+		as_dict=True,
+	)
+	recurring_rules = []
+	rec_map = {}
+	rec_by_account = {}
+	if frappe.db.table_exists("Family Recurring Rule"):
+		recurring_rules = frappe.get_all(
+			"Family Recurring Rule",
+			filters={"company": company, "is_active": 1},
+			fields=["name", "rule_name", "amount", "next_run_date", "from_account", "to_account"],
+			order_by="rule_name asc",
+		)
+		rec_map = {r.name: r for r in recurring_rules}
+		for r in recurring_rules:
+			if r.to_account:
+				rec_by_account.setdefault(r.to_account, r)
+			if r.from_account:
+				rec_by_account.setdefault(r.from_account, r)
+
+	# Batch-fetch live GL balances & statement interest history for linked + auto-detected Loan accounts
+	saved_linked = {(ln.get("liability_account") or "").strip() for ln in loans if (ln.get("liability_account") or "").strip()}
+	auto_loan_accts = [
+		a for a in liability_accounts
+		if "loan" in (a.account_name or "").lower() and a.name not in saved_linked
+	]
+	all_fetch_accts = sorted(saved_linked | {a.name for a in auto_loan_accts})
+	gl_bal_map = {}
+	int_info_map = {}
+	if all_fetch_accts:
+		import calendar
+		from frappe.utils import getdate, today as _today
+		t_date = getdate(_today())
+		fy_start_yr = t_date.year if t_date.month >= 4 else (t_date.year - 1)
+		fy_start = f"{fy_start_yr}-04-01"
+
+		bal_rows = frappe.db.sql(
+			"""
+			SELECT account, ROUND(COALESCE(SUM(credit - debit), 0), 2) AS bal
+			FROM `tabGL Entry`
+			WHERE company = %(company)s
+				AND is_cancelled = 0
+				AND account IN %(accounts)s
+			GROUP BY account
+			""",
+			{"company": company, "accounts": tuple(all_fetch_accts)},
+			as_dict=True,
+		)
+		gl_bal_map = {r.account: flt(r.bal, 2) for r in bal_rows}
+
+		int_rows = frappe.db.sql(
+			"""
+			SELECT account, posting_date, ROUND(credit, 2) AS amt
+			FROM `tabGL Entry`
+			WHERE company = %(company)s
+				AND is_cancelled = 0
+				AND account IN %(accounts)s
+				AND credit > 0
+				AND (LOWER(IFNULL(against, '')) LIKE '%%interest%%' OR LOWER(IFNULL(remarks, '')) LIKE '%%interest%%')
+			ORDER BY posting_date DESC, creation DESC
+			""",
+			{"company": company, "accounts": tuple(all_fetch_accts)},
+			as_dict=True,
+		)
+		for r in int_rows:
+			info = int_info_map.setdefault(r.account, {
+				"last_amount": 0.0,
+				"last_date": "",
+				"fy_paid": 0.0,
+				"implied_rate": 0.0,
+			})
+			pdate_str = str(r.posting_date)
+			if not info["last_date"]:
+				info["last_amount"] = flt(r.amt, 2)
+				info["last_date"] = pdate_str
+			if pdate_str >= fy_start:
+				info["fy_paid"] = round(info["fy_paid"] + flt(r.amt, 2), 2)
+
+		# Estimate annualized interest rate from latest posted monthly interest & balance as of that date
+		for acct, info in int_info_map.items():
+			if info["last_amount"] > 0 and info["last_date"]:
+				d_obj = getdate(info["last_date"])
+				days_in_mo = calendar.monthrange(d_obj.year, d_obj.month)[1]
+				bal_at_row = frappe.db.sql(
+					"""
+					SELECT COALESCE(SUM(credit - debit), 0) AS bal
+					FROM `tabGL Entry`
+					WHERE company = %(company)s
+						AND is_cancelled = 0
+						AND account = %(account)s
+						AND posting_date <= %(pdate)s
+					""",
+					{"company": company, "account": acct, "pdate": info["last_date"]},
+					as_dict=True,
+				)
+				bal_val = flt(bal_at_row[0].bal) if bal_at_row else 0.0
+				if bal_val > 0 and days_in_mo > 0:
+					info["implied_rate"] = round((info["last_amount"] / bal_val) * (365.0 / days_in_mo) * 100.0, 2)
+
 	enriched = []
 	total_bal = 0.0
 	total_emi = 0.0
 	est_24b = 0.0
+	total_fy_int = 0.0
 	for ln in loans:
-		m = _calc_emi_metrics(ln.get("principal"), ln.get("annual_rate"), ln.get("emi"), ln.get("remaining_months"))
-		item = {**ln, **m}
+		liab_acct = (ln.get("liability_account") or "").strip()
+		rec_id = (ln.get("recurring_rule") or "").strip()
+		has_live = bool(liab_acct and liab_acct in gl_bal_map)
+		live_bal = flt(gl_bal_map.get(liab_acct, 0.0), 2) if has_live else None
+		effective_principal = live_bal if (has_live and live_bal > 0) else flt(ln.get("principal"))
+		rec_info = rec_map.get(rec_id) or (rec_by_account.get(liab_acct) if liab_acct else None)
+		int_info = int_info_map.get(liab_acct, {}) if liab_acct else {}
+		rate_val = flt(ln.get("annual_rate")) or flt(int_info.get("implied_rate"))
+		rate_from_stmt = not flt(ln.get("annual_rate")) and flt(int_info.get("implied_rate")) > 0
+		emi_input = flt(ln.get("emi")) or (flt(rec_info.amount) if rec_info and flt(rec_info.amount) > 0 else 0)
+		m = _calc_emi_metrics(effective_principal, rate_val, emi_input, ln.get("remaining_months"))
+		item = {
+			**ln,
+			**m,
+			"principal": effective_principal,
+			"annual_rate": rate_val,
+			"rate_from_stmt": rate_from_stmt,
+			"last_interest_amount": flt(int_info.get("last_amount", 0.0), 2),
+			"last_interest_date": int_info.get("last_date", ""),
+			"fy_interest_paid": flt(int_info.get("fy_paid", 0.0), 2),
+			"has_live_balance": has_live and live_bal > 0,
+			"live_balance": live_bal,
+			"is_auto": False,
+			"recurring_rule": rec_id or (rec_info.name if rec_info else ""),
+			"recurring_rule_name": rec_info.rule_name if rec_info else "",
+			"recurring_amount": flt(rec_info.amount, 2) if rec_info else 0.0,
+			"next_emi_date": str(rec_info.next_run_date) if (rec_info and rec_info.next_run_date) else "",
+		}
 		enriched.append(item)
-		total_bal += flt(ln.get("principal"))
+		total_bal += effective_principal
 		total_emi += m["emi"]
+		total_fy_int += item["fy_interest_paid"]
 		if (ln.get("loan_type") or "").lower() == "home loan":
 			est_24b += m["next_interest"] * min(12, m["months_left"])
+
+	# Auto-include unlinked Loan Liability accounts with a balance or matched EMI rule
+	for a in auto_loan_accts:
+		bal = flt(gl_bal_map.get(a.name, 0.0), 2)
+		rec_info = rec_by_account.get(a.name)
+		int_info = int_info_map.get(a.name, {})
+		if abs(bal) < 0.01 and not rec_info:
+			continue
+		aname_low = (a.account_name or "").lower()
+		if "home" in aname_low:
+			ltype = "Home Loan"
+		elif "educat" in aname_low:
+			ltype = "Education Loan"
+		elif "car" in aname_low or "vehicle" in aname_low:
+			ltype = "Car Loan"
+		elif "gold" in aname_low:
+			ltype = "Gold Loan"
+		else:
+			ltype = "Other"
+		emi_val = flt(rec_info.amount, 2) if rec_info else 0.0
+		implied_rate = flt(int_info.get("implied_rate", 0.0))
+		effective_prin = bal if bal > 0 else 0.0
+		if effective_prin > 0 and emi_val > 0 and implied_rate > 0:
+			m = _calc_emi_metrics(effective_prin, implied_rate, emi_val, 120)
+		elif effective_prin > 0 and emi_val > 0:
+			m = _calc_emi_metrics(effective_prin, 8.5, emi_val, 120)
+		else:
+			m = {
+				"emi": emi_val,
+				"months_left": 0,
+				"total_interest_left": 0.0,
+				"next_interest": flt(int_info.get("last_amount", 0.0), 2),
+				"next_principal": 0.0,
+			}
+		fy_int = flt(int_info.get("fy_paid", 0.0), 2)
+		total_fy_int += fy_int
+		if ltype == "Home Loan" and m["next_interest"] > 0:
+			est_24b += m["next_interest"] * min(12, m["months_left"] or 12)
+		enriched.append({
+			"id": "",
+			"auto_key": a.name,
+			"name": a.account_name,
+			"loan_type": ltype,
+			"lender": "",
+			"principal": bal,
+			"annual_rate": implied_rate,
+			"rate_from_stmt": implied_rate > 0,
+			"last_interest_amount": flt(int_info.get("last_amount", 0.0), 2),
+			"last_interest_date": int_info.get("last_date", ""),
+			"fy_interest_paid": fy_int,
+			"remaining_months": m["months_left"],
+			"emi": m["emi"],
+			"total_interest_left": m["total_interest_left"],
+			"next_interest": m["next_interest"],
+			"next_principal": m["next_principal"],
+			"months_left": m["months_left"],
+			"liability_account": a.name,
+			"has_live_balance": True,
+			"live_balance": bal,
+			"is_auto": True,
+			"recurring_rule": rec_info.name if rec_info else "",
+			"recurring_rule_name": rec_info.rule_name if rec_info else "",
+			"recurring_amount": flt(rec_info.amount, 2) if rec_info else 0.0,
+			"next_emi_date": str(rec_info.next_run_date) if (rec_info and rec_info.next_run_date) else "",
+		})
+		if bal > 0:
+			total_bal += bal
+		total_emi += m["emi"]
 	return {
 		"ok": True,
 		"can_write": can_write,
 		"loans": enriched,
+		"liability_accounts": liability_accounts,
+		"recurring_rules": [
+			{
+				"name": r.name,
+				"rule_name": r.rule_name,
+				"amount": flt(r.amount, 2),
+				"next_run_date": str(r.next_run_date) if r.next_run_date else "",
+			}
+			for r in recurring_rules
+		],
 		"total_balance": round(total_bal, 2),
 		"total_monthly_emi": round(total_emi, 2),
 		"est_annual_24b_interest": round(est_24b, 2),
+		"total_fy_interest": round(total_fy_int, 2),
 	}
 
 
@@ -258,6 +476,8 @@ def save_loan(loan_json):
 		"annual_rate": round(max(0.0, flt(data.get("annual_rate"))), 3),
 		"remaining_months": max(1, int(flt(data.get("remaining_months") or 12))),
 		"emi": round(max(0.0, flt(data.get("emi"))), 2),
+		"liability_account": str(data.get("liability_account") or "").strip(),
+		"recurring_rule": str(data.get("recurring_rule") or "").strip(),
 	}
 	items = _read_loans(company)
 	replaced = False

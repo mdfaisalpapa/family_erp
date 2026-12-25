@@ -88,9 +88,9 @@
   };
 
   window.logRewardPointsPrompt = async function (cid, entryType) {
-    const val = window.prompt(`Enter points to ${entryType}:`, '500');
+    const val = await portalPrompt(`Enter points to ${entryType}:`, '500');
     if (!val || Number(val) <= 0) return;
-    const note = window.prompt('Note (optional):', entryType === 'earn' ? 'Statement earn' : 'Voucher redeem') || '';
+    const note = (await portalPrompt('Note (optional):', entryType === 'earn' ? 'Statement earn' : 'Voucher redeem')) || '';
     const r = await fetch('/api/method/family_erp.api.portal.log_reward_points', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin', body: JSON.stringify({ card_id: cid, delta: Number(val), entry_type: entryType, note }),
@@ -99,7 +99,7 @@
   };
 
   window.deleteRewardCardUI = async function (cid) {
-    if (!confirm('Delete this reward card tracker?')) return;
+    if (!(await portalConfirm('Delete this reward card tracker?'))) return;
     const r = await fetch('/api/method/family_erp.api.portal.delete_reward_card', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin', body: JSON.stringify({ card_id: cid }),
