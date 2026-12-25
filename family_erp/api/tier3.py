@@ -78,9 +78,7 @@ def get_yoy_variance(fy=None):
 	prev_exp_tot = round(sum(prev_exp.values()), 2)
 
 	# TNEB YoY comparison (units & amount by FY)
-	tneb_filters = {}
-	if not has_cross_company_property_access():
-		tneb_filters["owner_company"] = company
+	tneb_filters = {"owner_company": company}
 	cur_tneb = frappe.get_list(
 		"TNEB Meter Reading",
 		filters={**tneb_filters, "due_date": ["between", [cur_start, cur_end]]},
@@ -181,7 +179,10 @@ def scan_receipt_for_autofill(filename, content_base64):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	raw_b64 = str(content_base64 or "").split(",")[-1]
-	data = base64.b64decode(raw_b64)
+	try:
+		data = base64.b64decode(raw_b64, validate=True)
+	except Exception:
+		frappe.throw(_("Invalid base64 receipt content."))
 	if len(data) > 10 * 1024 * 1024:
 		frappe.throw(_("Receipt exceeds 10 MB limit."))
 
@@ -230,21 +231,31 @@ def simulate_rule_replay_90d(pattern, days=90, case_sensitive=0):
 	pat = str(pattern or "").strip()
 	if not pat:
 		return {"ok": False, "message": "Enter a trigger keyword or pattern to replay."}
+	if len(pat) > 120:
+		return {"ok": False, "message": "Pattern must be 120 characters or fewer."}
 	horizon = max(7, min(365, cint(days or 90)))
 	since_dt = str(add_days(getdate(today()), -horizon))
 
 	flags = 0 if cint(case_sensitive) else re.I
-	try:
-		rx = re.compile(pat, flags)
-		is_regex = True
-	except re.error:
+	is_unsafe_regex = bool(re.search(r"\([^)]*[+*][^)]*\)[+*{]", pat))
+	if is_unsafe_regex:
 		rx = None
 		is_regex = False
+	else:
+		try:
+			rx = re.compile(pat, flags)
+			is_regex = True
+		except re.error:
+			rx = None
+			is_regex = False
 
 	def _matches(txt):
 		s = str(txt or "")
 		if is_regex and rx:
-			return bool(rx.search(s))
+			try:
+				return bool(rx.search(s))
+			except re.error:
+				pass
 		return (pat in s) if cint(case_sensitive) else (pat.lower() in s.lower())
 
 	sr_rows = frappe.db.sql(

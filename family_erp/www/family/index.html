@@ -2745,6 +2745,16 @@
       return escHtml(jsSafe);
     }
 
+    function localIsoDate(d) {
+      const dt = d instanceof Date ? d : new Date();
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    }
+
+    function localIsoMonth(d) {
+      const dt = d instanceof Date ? d : new Date();
+      return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    }
+
     function fmtDate(isoStr) {
       if (!isoStr) return '';
       const s = String(isoStr).trim();
@@ -4422,7 +4432,7 @@ function _hasRuleForLog(log) {
         document.getElementById('rec-edit-name').value = '';
         form.reset();
         document.getElementById('rec-repeat-interval').value = '1';
-        document.getElementById('rec-start-date').value = new Date().toISOString().slice(0, 10);
+        document.getElementById('rec-start-date').value = localIsoDate();
         syncRecurringFormAccounts();
       }
       if (!show) {
@@ -5362,7 +5372,7 @@ function _hasRuleForLog(log) {
 
     async function loadDashboard() {
       const picker = document.getElementById('dash-month-picker');
-      const month = picker && picker.value ? picker.value : new Date().toISOString().slice(0, 7);
+      const month = picker && picker.value ? picker.value : localIsoMonth();
       if (picker && !picker.value) picker.value = month;
 
       const _now = new Date();
@@ -6255,7 +6265,7 @@ function _hasRuleForLog(log) {
       el.innerHTML = cats.slice(0, 5).map(c => {
         const pct = Math.max(3, Math.round((c.amount / maxAmt) * 100));
         const budBtn = (typeof CAN_WRITE !== 'undefined' && CAN_WRITE && c.account && typeof applySuggestedBudget === 'function')
-          ? ' <button type="button" class="btn btn-outline" style="padding:0.06rem 0.35rem;font-size:0.66rem;" onclick="applySuggestedBudget(\'' + escHtml(c.account) + '\',\'' + escHtml(c.account_name) + '\',' + Math.ceil((c.amount || 100) / 100) * 100 + ')" title="Create monthly budget">+ Budget</button>'
+          ? ' <button type="button" class="btn btn-outline" style="padding:0.06rem 0.35rem;font-size:0.66rem;" onclick="applySuggestedBudget(\'' + escJsAttr(c.account) + '\',\'' + escJsAttr(c.account_name) + '\',' + Math.ceil((c.amount || 100) / 100) * 100 + ')" title="Create monthly budget">+ Budget</button>'
           : '';
         return '<div>' +
           '<div class="cat-row-top"><span>' + _acctLinkHtml(c.account, c.account_name, true) + budBtn + '</span><strong>' + fmtInr(c.amount) + '</strong></div>' +
@@ -8193,7 +8203,7 @@ function _hasRuleForLog(log) {
             amount: benefitAmt,
             from_account: 'Reward Points Passed - FH',
             to_account: '',
-            posting_date: tx.posting_date || new Date().toISOString().slice(0, 10),
+            posting_date: tx.posting_date || localIsoDate(),
             description: 'Reward points benefit passed on (re: ' + tx.name + ')',
             tags: 'Reward Points,Flight'
           })
@@ -8736,7 +8746,7 @@ function _hasRuleForLog(log) {
         }
       }
       window._txModalContextAccount = ctxAcct;
-      document.getElementById('tx-date').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('tx-date').value = localIsoDate();
       document.getElementById('tx-amount-expr').value = '';
       document.getElementById('tx-amount-preview').textContent = '';
       document.getElementById('tx-description').value = '';
@@ -9859,7 +9869,7 @@ function _hasRuleForLog(log) {
       document.getElementById('adj-account-label').textContent = acc.account_name + ' (' + acc.group_label + ')';
       document.getElementById('adj-current-balance').textContent = fmtInr(acc.balance);
       document.getElementById('adj-target-balance').value = String(acc.balance);
-      document.getElementById('adj-date').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('adj-date').value = localIsoDate();
       document.getElementById('adj-desc').value = 'Balance Adjustment';
       document.getElementById('adjust-balance-modal').classList.add('open');
     }
@@ -9909,7 +9919,7 @@ function _hasRuleForLog(log) {
     async function loadBudgets() {
       if (typeof loadSavingsGoals === 'function') loadSavingsGoals();
       const picker = document.getElementById('budget-month-picker');
-      const month = picker && picker.value ? picker.value : new Date().toISOString().slice(0, 7);
+      const month = picker && picker.value ? picker.value : localIsoMonth();
       if (picker && !picker.value) picker.value = month;
       try {
         const res = await fetch(apiUrl('get_budgets', { month: month }), { credentials: 'same-origin' });
@@ -10396,7 +10406,7 @@ function _hasRuleForLog(log) {
       document.getElementById('lease-eb-share-pct').value = existing ? (existing.eb_share_pct || 0) : 0;
       document.getElementById('lease-tenant').value = existing ? existing.tenant : '';
       document.getElementById('lease-status').value = existing ? existing.status : 'Active';
-      document.getElementById('lease-start-date').value = existing ? existing.start_date : new Date().toISOString().slice(0, 10);
+      document.getElementById('lease-start-date').value = existing ? existing.start_date : localIsoDate();
       document.getElementById('lease-end-date').value = existing ? (existing.end_date || '') : '';
       document.getElementById('lease-monthly-rent').value = existing ? existing.monthly_rent : '';
       document.getElementById('lease-security-deposit').value = existing ? existing.security_deposit : 0;
@@ -10457,8 +10467,8 @@ function _hasRuleForLog(log) {
       if (billIdEl) billIdEl.value = '';
       sel.value = leaseName && active.some(l => l.name === leaseName) ? leaseName : active[0].name;
       const now = new Date();
-      document.getElementById('tbill-month').value = now.toISOString().slice(0, 7);
-      document.getElementById('tbill-posting-date').value = now.toISOString().slice(0, 10);
+      document.getElementById('tbill-month').value = localIsoMonth(now);
+      document.getElementById('tbill-posting-date').value = localIsoDate(now);
       document.getElementById('tbill-other').value = 0;
       document.getElementById('tbill-other-note').value = '';
       document.getElementById('tbill-submit-now').checked = true;

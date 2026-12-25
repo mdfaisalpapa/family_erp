@@ -616,7 +616,7 @@ def _find_original_expense_by_ref(ref_no, target_account, company, amount, exclu
             INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
             WHERE ({ref_where})
               AND COALESCE(NULLIF(r.orig_tx_type, ''), r.tx_type) = 'Expense'
-              AND r.stage_status IN ('Pending', 'Imported')
+              AND (r.stage_status IN ('Pending', 'Imported') OR (r.stage_status = 'Skipped' AND r.notes LIKE '%%Contra / cancelled order%%'))
               {acct_sql}
               {excl_sql}
               {comp_sql}
@@ -740,18 +740,19 @@ def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_l
     amt = round(abs(flt(amount or 0)), 2)
     same_account = (not orig.get("target_account")) or (orig.get("target_account") == target_account)
 
-    if same_account and orig["source"] == "staged" and orig["stage_status"] == "Pending" and orig["is_full_match"] and mark_pending_contra:
+    if same_account and orig["source"] == "staged" and orig["stage_status"] in ("Pending", "Skipped") and orig["is_full_match"] and mark_pending_contra:
         note = f"Contra / cancelled order (Ref: {clean_ref})"
-        other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
-        for other_row in other_log.staged_rows or []:
-            if other_row.name == orig["staged_row_name"] and other_row.stage_status == "Pending":
-                other_row.stage_status = "Skipped"
-                other_row.notes = _merge_row_note(other_row.notes, note)
-                other_log.rows_skipped = sum(
-                    1 for r in other_log.staged_rows if r.stage_status in ("Duplicate", "Skipped")
-                )
-                other_log.save(ignore_permissions=True)
-                break
+        if orig["stage_status"] == "Pending":
+            other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
+            for other_row in other_log.staged_rows or []:
+                if other_row.name == orig["staged_row_name"] and other_row.stage_status == "Pending":
+                    other_row.stage_status = "Skipped"
+                    other_row.notes = _merge_row_note(other_row.notes, note)
+                    other_log.rows_skipped = sum(
+                        1 for r in other_log.staged_rows if r.stage_status in ("Duplicate", "Skipped")
+                    )
+                    other_log.save(ignore_permissions=True)
+                    break
         return {
             "matched": True,
             "stage_status": "Skipped",
@@ -1602,19 +1603,24 @@ def retry_error_rows(log_name):
     for row in (log_doc.staged_rows or []):
         if row.stage_status == "Error":
             row.stage_status = "Pending"
-            row.notes = ""
-            dup = _staged_duplicate_reason(row.row_hash, exclude_log=log_name)
-            if not dup and row.reference_no:
-                dup = _ref_duplicate_reason(
-                    getattr(row, "target_account", None) or log_doc.target_account,
-                    row.reference_no,
-                    getattr(row, "orig_tx_type", None) or row.tx_type,
-                    row.amount,
-                    exclude_log=log_name,
-                )
+            kept = _preserve_note_prefixes(row.notes)
+            row.notes = " | ".join(kept)
+            item_dict = {
+                "tx_date": row.tx_date,
+                "tx_type": getattr(row, "orig_tx_type", None) or row.tx_type,
+                "amount": flt(row.amount),
+                "narration": getattr(row, "narration", "") or "",
+                "reference_no": row.reference_no or "",
+            }
+            dup = _duplicate_reason(
+                getattr(row, "target_account", None) or log_doc.target_account,
+                item_dict,
+                row.row_hash,
+                exclude_log=log_name,
+            )
             if dup:
                 row.stage_status = "Duplicate"
-                row.notes = dup
+                row.notes = _merge_row_note(row.notes, dup)
     log_doc.flags.ignore_permissions = True
     log_doc.save(ignore_permissions=True)
     return import_staged_rows(log_name)
@@ -1780,7 +1786,7 @@ def _is_non_refund_credit(narration, tx_type, amount):
     upper = str(narration or "").strip().upper()
     if any(k in upper for k in ("PAYMENT RECEIVED", "CASHBACK", "CARD CASHBACK", "AUTO DEBIT", "INTEREST")):
         return True
-    return tx_type == "Income" or flt(amount) < 0
+    return False
 
 
 def _compute_row_hash(account, item, occurrence=1):

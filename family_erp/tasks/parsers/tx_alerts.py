@@ -8,6 +8,7 @@ account_suffix (last 4 digits), merchant, and narration.
 """
 
 import datetime
+import html
 import re
 
 from frappe.utils import flt
@@ -76,6 +77,7 @@ def _strip_html(text):
 	clean = re.sub(r"<style[^>]*>.*?</style>", " ", text or "", flags=re.S | re.I)
 	clean = re.sub(r"<script[^>]*>.*?</script>", " ", clean, flags=re.S | re.I)
 	clean = re.sub(r"<[^>]+>", " ", clean)
+	clean = html.unescape(clean)
 	return re.sub(r"\s+", " ", clean).strip()
 
 

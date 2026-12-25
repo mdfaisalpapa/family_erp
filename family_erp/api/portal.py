@@ -1539,8 +1539,13 @@ def update_transaction(
 		new_src = (source_account or hydrated_old.get("family_funding_account") or hydrated_old.get("from_account") or "").strip()
 		_validate_account_belongs_to(new_src, company, "Funding Account")
 
+		old_ft_tx_type = None
+		old_ft_counterparty = None
 		if ft_existing:
 			old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+			if family_company == old_ft.family_company:
+				old_ft_tx_type = old_ft.transaction_type
+				old_ft_counterparty = old_ft.counterparty_account
 			old_ft.flags.ignore_permissions = True
 			old_ft.cancel()
 		else:
@@ -1559,12 +1564,17 @@ def update_transaction(
 				old_je.flags.ignore_permissions = True
 				old_je.cancel()
 
+		new_dst_fam = (destination_account or "").strip()
+		if new_dst_fam and frappe.db.get_value("Account", new_dst_fam, "company") != family_company:
+			new_dst_fam = ""
+
 		new_ft = frappe.new_doc("Family Transaction")
 		new_ft.posting_date = new_date
-		new_ft.transaction_type = family_tx_type or "Expense Paid on Behalf"
+		new_ft.transaction_type = family_tx_type or old_ft_tx_type or "Expense Paid on Behalf"
 		new_ft.primary_company = company
 		new_ft.funding_account = new_src
 		new_ft.family_company = family_company
+		new_ft.counterparty_account = new_dst_fam or old_ft_counterparty or None
 		new_ft.amount = new_amt
 		new_ft.description = new_desc
 		new_ft.flags.ignore_permissions = True
@@ -2630,8 +2640,8 @@ def delete_statement_log(log_name):
 	log = frappe.get_doc("Email Statement Log", log_name)
 	if log.company and log.company != company:
 		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
-	if log.status == "Imported":
-		frappe.throw(_("Cannot delete an already imported statement log."))
+	if log.status in ("Imported", "Partial") or any(r.stage_status == "Imported" for r in (log.staged_rows or [])):
+		frappe.throw(_("Cannot delete an imported or partially imported statement log."))
 	frappe.delete_doc("Email Statement Log", log_name, ignore_permissions=True)
 	return {"ok": True}
 
@@ -2665,9 +2675,10 @@ def toggle_staged_row_skip(log_name, row_name):
 	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
 		frappe.throw(_("Staged row not found."))
-	if target_row.stage_status == "Imported":
-		frappe.throw(_("Imported rows cannot be skipped."))
+	if target_row.stage_status in ("Imported", "Duplicate"):
+		frappe.throw(_("Imported or Duplicate rows cannot be skipped."))
 	target_row.stage_status = "Pending" if target_row.stage_status == "Skipped" else "Skipped"
+	_sync_statement_log_counters(log)
 	log.save(ignore_permissions=True)
 	return {"ok": True, "stage_status": target_row.stage_status}
 
@@ -2953,8 +2964,8 @@ def _serialize_statement_log(log_doc) -> dict:
 		row_sum = frappe.db.sql(
 			"""SELECT COALESCE(SUM(debit - credit), 0)
 			   FROM `tabGL Entry`
-			   WHERE account = %s AND is_cancelled = 0""",
-			(acct_name,),
+			   WHERE account = %s AND company = %s AND is_cancelled = 0""",
+			(acct_name, log_doc.company),
 		)[0][0]
 		target_account_balances[acct_name] = round(float(row_sum or 0) * (-1 if root_t == "Liability" else 1), 2)
 	if log_doc.target_account and log_doc.target_account in target_account_balances:
@@ -3018,6 +3029,42 @@ def get_statement_rules():
 		"rules": rules,
 		"accounts": accounts,
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_statement_account_mappings(rule_name, account_mappings, log_name=None, reparse=0):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	rule_name = (rule_name or "").strip()
+	if not rule_name or not frappe.db.exists("Statement Email Rule", rule_name):
+		frappe.throw(_("Statement Email Rule '{0}' not found.").format(rule_name))
+
+	doc = frappe.get_doc("Statement Email Rule", rule_name)
+	if doc.company != company:
+		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+
+	if isinstance(account_mappings, (dict, list)):
+		doc.account_mappings = json.dumps(account_mappings)
+	else:
+		doc.account_mappings = (account_mappings or "").strip()
+	doc.save(ignore_permissions=True)
+
+	reparsed = False
+	clean_log = (log_name or "").strip()
+	if cint(reparse) and clean_log:
+		if not frappe.db.exists("Email Statement Log", clean_log):
+			frappe.throw(_("Statement Log '{0}' not found.").format(clean_log))
+		log_company = frappe.db.get_value("Email Statement Log", clean_log, "company")
+		if log_company != company:
+			frappe.throw(_("Statement Log does not belong to your company."), frappe.PermissionError)
+		from family_erp.tasks.email_statements import parse_statement_log
+
+		parse_statement_log(clean_log)
+		reparsed = True
+
+	return {"ok": True, "rule_name": rule_name, "reparsed": bool(reparsed)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -3659,8 +3706,10 @@ def update_staged_row_fields(
 	row_status = (target_row.stage_status or "Pending").strip()
 	if row_status in ("Duplicate", "Imported"):
 		frappe.throw(_("Duplicate or Imported staged rows cannot be edited."))
+	status_changed = False
 	if row_status == "Skipped":
 		target_row.stage_status = "Pending"
+		status_changed = True
 		if (target_row.notes or "").strip() == "Marked as already imported":
 			target_row.notes = ""
 
@@ -3728,8 +3777,14 @@ def update_staged_row_fields(
 		else:
 			target_row.family_company = ""
 
+	if status_changed:
+		_sync_statement_log_counters(log_doc)
 	log_doc.flags.ignore_permissions = True
 	log_doc.save()
+	if splits:
+		splits_str = json.dumps(splits) if isinstance(splits, (list, dict)) else str(splits)
+		set_staged_row_splits(log_name, row_name, splits_str)
+		log_doc.reload()
 	return {"ok": True, "log": _serialize_statement_log(log_doc)}
 
 

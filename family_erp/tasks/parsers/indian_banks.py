@@ -112,7 +112,7 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
                                 extracted[-1]["reference_no"] = ref_p.group(1).strip()
 
                 upper_body = body.upper()
-                has_plus_prefix = bool(re.match(r"^\+\s+", body)) or bool(re.search(r"\s+\+\s+[0-9,]", body))
+                has_plus_prefix = bool(re.match(r"^\+\s+", body))
                 is_credit = (
                     m.group("sign") == "+"
                     or has_plus_prefix
@@ -315,7 +315,7 @@ def _extract_au_cc_rows(pages_text, rule, mappings, meta=None):
     current_suffix = None
 
     for page_txt in (pages_text or []):
-        if not page_txt or "Your Transactions" not in page_txt:
+        if not page_txt:
             continue
         detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
         if detected:
@@ -323,6 +323,8 @@ def _extract_au_cc_rows(pages_text, rule, mappings, meta=None):
                 detected_suffixes.append(detected)
             if mappings:
                 current_suffix = detected
+        if "Your Transactions" not in page_txt:
+            continue
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
         if override and override.get("skip"):
             continue
@@ -577,6 +579,8 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
             if detected not in detected_suffixes:
                 detected_suffixes.append(detected)
             if mappings:
+                if detected != current_suffix:
+                    prev_bal = None
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
         if override and override.get("skip"):

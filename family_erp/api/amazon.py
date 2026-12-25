@@ -209,7 +209,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	total_added = sum(len(v) for v in streams.values())
 	if not total_added:
 		frappe.db.commit()
-		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped}
+		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped, "skipped_details": skipped_details}
 
 	# Clear only previous unimported Amazon Tampermonkey logs for the exact target account(s) being replaced
 	replace_accounts = [

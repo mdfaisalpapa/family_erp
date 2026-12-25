@@ -159,7 +159,7 @@ def get_data(filters, clearing_account):
 			gle.remarks,
 			je.user_remark
 		FROM `tabGL Entry` gle
-		LEFT JOIN `tabJournal Entry` je ON gle.voucher_no = je.name
+		LEFT JOIN `tabJournal Entry` je ON gle.voucher_no = je.name AND gle.voucher_type = 'Journal Entry'
 		WHERE {where_clause}
 		ORDER BY gle.posting_date ASC, gle.creation ASC
 		""",

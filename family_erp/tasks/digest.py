@@ -4,7 +4,7 @@
 """Scheduled weekly digest email summarizing Net Worth, upcoming dues, and pending statements."""
 
 import frappe
-from frappe.utils import flt, fmt_money
+from frappe.utils import escape_html, flt, fmt_money
 
 
 def send_weekly_digest():
@@ -116,10 +116,10 @@ def build_monthly_snapshot_html(company=None):
 		spikes = (get_tneb_anomalies(company=company).get("anomalies") or [])[:5]
 
 		cats_li = "".join(
-			f"<li>{c.account_name}: <strong>₹{flt(c.amt):,.2f}</strong></li>" for c in top_cats
+			f"<li>{escape_html(c.account_name or '')}: <strong>₹{flt(c.amt):,.2f}</strong></li>" for c in top_cats
 		) or "<li>No expenses recorded yet this month</li>"
 		spike_li = "".join(
-			f"<li>{s.get('property')}: {s.get('latest_units')}u vs avg {s.get('avg_units')}u (+{s.get('pct_above')}%)</li>"
+			f"<li>{escape_html(s.get('property') or '')}: {s.get('units')}u vs avg {s.get('avg_units')}u (+{s.get('spike_pct')}%)</li>"
 			for s in spikes
 		) or "<li>None</li>"
 
@@ -127,7 +127,7 @@ def build_monthly_snapshot_html(company=None):
 		subject = f"{company} — Monthly Household Snapshot ({month_lbl})"
 		html = f"""
 		<div style="font-family:system-ui,-apple-system,sans-serif;color:#1e293b;max-width:620px;line-height:1.45;">
-			<h2 style="margin:0 0 8px;color:#1e3a8a;">{company} — {month_lbl} Snapshot</h2>
+			<h2 style="margin:0 0 8px;color:#1e3a8a;">{escape_html(company)} — {escape_html(month_lbl)} Snapshot</h2>
 			<table style="width:100%;border-collapse:collapse;margin:10px 0;">
 				<tr>
 					<td style="padding:8px;border:1px solid #e2e8f0;background:#f8fafc;"><strong>Net Worth</strong><br><span style="font-size:16px;">₹{nw_cur:,.2f}</span><br><small style="color:{'#059669' if nw_delta >= 0 else '#dc2626'};">{'+' if nw_delta >= 0 else ''}₹{nw_delta:,.2f} vs prev mo</small></td>

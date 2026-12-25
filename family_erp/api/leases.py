@@ -427,9 +427,18 @@ def get_tneb_share_for_lease(lease_name):
 		fields=["name", "portion_label", "eb_service_no", "eb_split_mode", "eb_share_pct"],
 		ignore_permissions=True,
 	)
+	default_service_no = (
+		frappe.db.get_value(
+			"Property EB Service",
+			{"parent": lease.property, "is_active": 1},
+			"service_no",
+			order_by="idx asc",
+		)
+		or ""
+	).strip()
 	sharing_peers = [
 		p for p in peers
-		if (p.eb_service_no or "").strip() == service_no or (not (p.eb_service_no or "").strip() and len(peers) > 1 and p.name == lease.name)
+		if ((p.eb_service_no or "").strip() or default_service_no) == service_no
 	]
 	if lease.name not in {p.name for p in sharing_peers}:
 		sharing_peers.append(lease)
@@ -561,8 +570,12 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 	prev_user = frappe.session.user
 	try:
 		frappe.set_user("Administrator")
-		si_status = frappe.db.get_value("Sales Invoice", bill.sales_invoice, ["status", "outstanding_amount"], as_dict=True)
-		if not si_status or flt(si_status.outstanding_amount) <= 0:
+		si_status = frappe.db.get_value(
+			"Sales Invoice", bill.sales_invoice, ["docstatus", "status", "outstanding_amount"], as_dict=True
+		)
+		if not si_status or cint(si_status.docstatus) != 1:
+			frappe.throw(_("Linked Sales Invoice '{0}' is not submitted.").format(bill.sales_invoice))
+		if flt(si_status.outstanding_amount) <= 0:
 			return {"ok": True, "already_paid": True, "sales_invoice": bill.sales_invoice}
 
 		post_dt = (posting_date or str(today())).strip()

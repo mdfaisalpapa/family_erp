@@ -460,10 +460,11 @@ def _rules_disjoint(r1, r2):
 			if v2 and v2.issubset(n1):
 				return True
 
-	a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
-	a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]
-	if a1 and a2 and not (set(a1) & set(a2)):
-		return True
+	if r1_all and r2_all:
+		a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
+		a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]
+		if a1 and a2 and not (set(a1) & set(a2)):
+			return True
 	na1 = {flt(v, 2) for v in _neg_values(r1, "amount_is") if v}
 	na2 = {flt(v, 2) for v in _neg_values(r2, "amount_is") if v}
 	if cint(r2.get("match_all", 1)) and a1 and (set(a1) & na2):
@@ -487,10 +488,11 @@ def _rules_disjoint(r1, r2):
 		if neg_d2 and ov_d1 and all(any(nd in pd for nd in neg_d2) for pd in ov_d1):
 			return True
 
-	n1 = [v for v in _pos_values(r1, "notes_contains") if v]
-	n2 = [v for v in _pos_values(r2, "notes_contains") if v]
-	if n1 and n2 and not _tokens_overlap(n1, n2):
-		return True
+	if r1_all and r2_all:
+		n1 = [v for v in _pos_values(r1, "notes_contains") if v]
+		n2 = [v for v in _pos_values(r2, "notes_contains") if v]
+		if n1 and n2 and not _tokens_overlap(n1, n2):
+			return True
 
 	return False
 

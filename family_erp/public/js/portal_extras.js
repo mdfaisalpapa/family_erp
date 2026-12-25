@@ -6,6 +6,8 @@
   const inr = _core.inr || ((n) => (typeof fmtInr === 'function' ? fmtInr(n) : '₹' + Number(n || 0).toFixed(2)));
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((m, t) => (typeof showToast === 'function' ? showToast(m, t) : console.log(t, m)));
+  const localIsoDate = _core.localIsoDate || ((d) => (typeof window.localIsoDate === 'function' ? window.localIsoDate(d) : (() => { const dt = d instanceof Date ? d : new Date(); return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`; })()));
+  const localIsoMonth = _core.localIsoMonth || ((d) => (typeof window.localIsoMonth === 'function' ? window.localIsoMonth(d) : (() => { const dt = d instanceof Date ? d : new Date(); return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`; })()));
 
   // ---------- 1. Pending Inbox: Re-run Rules & Quick +Rule & JE Transfer Matches ----------
   window.rerunRulesOnPendingUI = async function () {
@@ -437,7 +439,7 @@
     const toEl = document.getElementById('tx-to-date');
     if (!fromEl || !toEl) return;
     const now = new Date();
-    const fmt = (d) => d.toISOString().slice(0, 10);
+    const fmt = (d) => localIsoDate(d);
     if (preset === 'this-month') {
       fromEl.value = fmt(new Date(now.getFullYear(), now.getMonth(), 1));
       toEl.value = fmt(new Date(now.getFullYear(), now.getMonth() + 1, 0));
@@ -459,7 +461,7 @@
     const picker = document.getElementById('dash-month-picker');
     const lbl = document.getElementById('hero-period-label');
     if (!lbl) return;
-    const val = (picker && picker.value) || new Date().toISOString().slice(0, 7);
+    const val = (picker && picker.value) || localIsoMonth();
     if (picker && !picker.value) picker.value = val;
     const [y, m] = val.split('-').map(Number);
     if (!y || !m) { lbl.textContent = val; return; }
@@ -469,7 +471,7 @@
   window.shiftDashMonth = function (delta) {
     const picker = document.getElementById('dash-month-picker');
     if (!picker) return;
-    const cur = picker.value || new Date().toISOString().slice(0, 7);
+    const cur = picker.value || localIsoMonth();
     const [y, m] = cur.split('-').map(Number);
     const d = new Date(y, (m - 1) + delta, 1);
     picker.value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -566,7 +568,7 @@
     document.getElementById('lease-modal-title').textContent = 'Renew / Clone Lease';
     document.getElementById('lease-name').value = '';
     document.getElementById('lease-status').value = 'Active';
-    document.getElementById('lease-start-date').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('lease-start-date').value = localIsoDate();
     document.getElementById('lease-end-date').value = '';
   };
 
@@ -765,8 +767,8 @@
       el.innerHTML = items.slice(0, 12).map((it) => {
         const chipBg = it.overdue ? 'background:#fef2f2;color:#dc2626;' : (it.kind === 'TNEB' ? 'background:#fef3c7;color:#92400e;' : (it.kind === 'Rent Due' ? 'background:#dcfce7;color:#166534;' : 'background:#eff6ff;color:#1d4ed8;'));
         const clickAction = it.kind === 'Rent Due'
-          ? `showTab('properties');setTimeout(()=>{if(typeof openTenantBillModal==='function')openTenantBillModal('${esc(it.ref)}')},200);`
-          : (it.kind === 'TNEB' ? `jumpToTnebService('','${esc(String(it.title || '').split(' · ')[0])}')` : `showTab('${esc(it.tab)}')`);
+          ? `showTab('properties');setTimeout(()=>{if(typeof openTenantBillModal==='function')openTenantBillModal('${escJs(it.ref)}')},200);`
+          : (it.kind === 'TNEB' ? `jumpToTnebService('','${escJs(String(it.title || '').split(' · ')[0])}')` : `showTab('${escJs(it.tab)}')`);
         return `<div onclick="${clickAction}" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.38rem 0;border-bottom:1px solid var(--border-color);font-size:0.79rem;">
           <div style="min-width:0;">
             <span class="pie-period-badge" style="${chipBg}font-size:0.66rem;padding:0.06rem 0.4rem;">${esc(it.kind)}</span>
@@ -856,7 +858,6 @@
         alert_pct: 80,
         rollover_enabled: 0,
         is_active: 1,
-        company: (typeof PORTAL_COMPANY !== 'undefined' ? PORTAL_COMPANY : ''),
       });
       toast(`Budget created for ${name}: ${inr(limitAmt)}/mo`, 'success');
       if (typeof loadBudgets === 'function') loadBudgets();
@@ -901,7 +902,7 @@
       `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.71rem;" onclick="applySavingsQuickAdjust('${escJs(goalId)}', ${sign * amt})">${prefix}₹${amt.toLocaleString('en-IN')}</button>`
     ).join('') +
       `<input type="number" min="1" step="1" id="sg-custom-${esc(goalId)}" class="form-control" placeholder="Custom ₹" style="width:88px;padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;">` +
-      `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.71rem;" onclick="const v=Number(document.getElementById('sg-custom-${esc(goalId)}').value||0);if(v>0)applySavingsQuickAdjust('${escJs(goalId)}',${sign}*v);">Go</button>`;
+      `<button type="button" class="btn btn-primary" style="padding:0.14rem 0.48rem;font-size:0.71rem;" onclick="const v=Number(document.getElementById('sg-custom-${escJs(goalId)}').value||0);if(v>0)applySavingsQuickAdjust('${escJs(goalId)}',${sign}*v);">Go</button>`;
   };
 
   window.applySavingsQuickAdjust = async function (goalId, delta) {
@@ -1145,7 +1146,7 @@
   };
 
   window.bulkGenerateRentBillsUI = async function () {
-    const bm = new Date().toISOString().slice(0, 7);
+    const bm = localIsoMonth();
     if (!(await portalConfirm(`Generate Draft rent bills for ALL active leases for ${bm}?`))) return;
     try {
       const res = await _stmtPost('bulk_generate_monthly_rent_bills', { billing_month: bm, submit: 0 });
@@ -2475,11 +2476,31 @@
         }
       }
 
-      // Observe .open class changes on modals and bottom sheets
+      // Observe .open class changes on modals and bottom sheets (including dynamically appended ones)
       const mo = new MutationObserver(() => syncOverlayState());
-      document.querySelectorAll('.modal-backdrop, #mobile-more-sheet, #section-picker-sheet').forEach((el) => {
+      const _observedOverlays = new WeakSet();
+      const observeOverlay = (el) => {
+        if (!el || el.nodeType !== 1 || _observedOverlays.has(el)) return;
+        _observedOverlays.add(el);
         mo.observe(el, { attributes: true, attributeFilter: ['class'] });
-      });
+      };
+      document.querySelectorAll('.modal-backdrop, #mobile-more-sheet, #section-picker-sheet').forEach(observeOverlay);
+      if (document.body) {
+        const bodyMo = new MutationObserver((mutations) => {
+          mutations.forEach((m) => {
+            m.addedNodes.forEach((node) => {
+              if (!node || node.nodeType !== 1) return;
+              if (node.matches && node.matches('.modal-backdrop, #mobile-more-sheet, #section-picker-sheet')) {
+                observeOverlay(node);
+              }
+              if (node.querySelectorAll) {
+                node.querySelectorAll('.modal-backdrop').forEach(observeOverlay);
+              }
+            });
+          });
+        });
+        bodyMo.observe(document.body, { childList: true });
+      }
 
       // Subtle haptic pulse on FAB tap
       const fab = document.querySelector('.mobile-fab');

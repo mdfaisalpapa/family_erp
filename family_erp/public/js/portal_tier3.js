@@ -206,21 +206,32 @@
     const out = document.getElementById('replay-result-body');
     if (!out) return;
     out.textContent = 'Scanning statements...';
-    const r = await fetch(`/api/method/family_erp.api.portal.simulate_rule_replay_90d?pattern=${encodeURIComponent(pat)}&days=${days}`, { credentials: 'same-origin' });
-    const j = await r.json();
-    const m = j.message || {};
-    if (!m.ok) { out.textContent = m.message || 'Replay failed.'; return; }
-    out.innerHTML = `<div class="aging-strip" style="margin-bottom:0.65rem;">
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.simulate_rule_replay_90d?pattern=${encodeURIComponent(pat)}&days=${days}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      if (!r.ok || j.exc) {
+        const msg = (j && (j.exception || j._server_messages)) || `HTTP ${r.status}`;
+        out.textContent = 'Replay failed: ' + msg;
+        toast('Rule replay failed.', 'error');
+        return;
+      }
+      const m = j.message || {};
+      if (!m.ok) { out.textContent = m.message || 'Replay failed.'; return; }
+      out.innerHTML = `<div class="aging-strip" style="margin-bottom:0.65rem;">
       <div class="aging-tile"><span>Scanned Rows</span><strong>${m.scanned_rows}</strong></div>
       <div class="aging-tile"><span>Matches</span><strong style="color:var(--primary);">${m.matched_count}</strong></div>
       <div class="aging-tile"><span>Total Value</span><strong>${esc(inr(m.total_amount))}</strong></div>
       <div class="aging-tile${m.conflict_count > 0 ? ' is-warn' : ''}"><span>Rule Overlaps</span><strong>${m.conflict_count}</strong></div>
     </div>` + ((m.samples || []).length
-      ? m.samples.map((s) => `<div style="padding:0.32rem 0.45rem;border-bottom:1px solid var(--border-subtle);font-size:0.75rem;display:flex;justify-content:space-between;gap:0.4rem;">
+        ? m.samples.map((s) => `<div style="padding:0.32rem 0.45rem;border-bottom:1px solid var(--border-subtle);font-size:0.75rem;display:flex;justify-content:space-between;gap:0.4rem;">
           <div style="min-width:0;"><strong>${esc(s.date)}</strong> · ${esc(s.narration)}<div style="font-size:0.69rem;color:var(--text-muted);">${esc(s.current_account)} · ${esc(s.status)}${s.existing_rule ? ` · <em>${esc(s.existing_rule)}</em>` : ''}</div></div>
           <strong style="white-space:nowrap;">${esc(inr(s.amount))}</strong>
         </div>`).join('')
-      : '<div style="color:var(--text-muted);">No matching rows in this window.</div>');
+        : '<div style="color:var(--text-muted);">No matching rows in this window.</div>');
+    } catch (e) {
+      out.textContent = 'Replay failed: ' + (e && e.message ? e.message : 'Network error');
+      toast('Rule replay failed.', 'error');
+    }
   };
 
   // ---------- 5. Monthly Household Snapshot Preview & Send ----------
@@ -244,22 +255,40 @@
     </div>`;
     m.classList.add('open');
     if (typeof window.checkEmailDigestStatusInto === 'function') window.checkEmailDigestStatusInto('monthly-snapshot-smtp-status');
-    const r = await fetch('/api/method/family_erp.api.portal.preview_monthly_snapshot', { credentials: 'same-origin' });
-    const j = await r.json();
     const body = document.getElementById('monthly-snapshot-body');
-    if (body && j.message && j.message.ok) body.innerHTML = j.message.html;
-    else if (body) body.textContent = 'Could not load preview.';
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.preview_monthly_snapshot', { credentials: 'same-origin' });
+      const j = await r.json();
+      if (!r.ok || j.exc) {
+        if (body) body.textContent = 'Could not load preview.';
+        toast('Could not load monthly snapshot preview.', 'error');
+        return;
+      }
+      if (body && j.message && j.message.ok) body.innerHTML = j.message.html;
+      else if (body) body.textContent = (j.message && j.message.reason) || 'Could not load preview.';
+    } catch (e) {
+      if (body) body.textContent = 'Could not load preview: ' + (e && e.message ? e.message : 'Network error');
+      toast('Could not load monthly snapshot preview.', 'error');
+    }
   };
 
   window.sendMonthlySnapshotNowUI = async function () {
-    const r = await fetch('/api/method/family_erp.api.portal.send_monthly_snapshot_now', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-    });
-    const j = await r.json();
-    const m = j.message || {};
-    if (m.ok) toast(`Snapshot emailed to ${(m.recipients || []).join(', ')}`, 'success');
-    else toast(m.reason || 'Could not send email (check SMTP setup).', 'warning');
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.send_monthly_snapshot_now', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) {
+        toast('Failed to send monthly snapshot.', 'error');
+        return;
+      }
+      const m = j.message || {};
+      if (m.ok) toast(`Snapshot emailed to ${(m.recipients || []).join(', ')}`, 'success');
+      else toast(m.reason || 'Could not send email (check SMTP setup).', 'warning');
+    } catch (e) {
+      toast('Failed to send monthly snapshot: ' + (e && e.message ? e.message : 'Network error'), 'error');
+    }
   };
 })();

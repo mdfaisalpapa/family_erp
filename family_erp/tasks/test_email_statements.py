@@ -208,10 +208,12 @@ class TestEmailStatements(unittest.TestCase):
             staged_rows=[row1, row2],
         )
         mock_db = MagicMock()
+        mock_db.sql.return_value = []
         with (
             patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=log_doc),
             patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[]),
             patch("family_erp.tasks.email_statements.frappe.db", mock_db),
+            patch("family_erp.tasks.email_statements._duplicate_reason", return_value=""),
             patch("family_erp.tasks.email_statements._create_ledger_entry_for_row", return_value=("Journal Entry", "ACC-JV-0099")) as mock_create,
         ):
             res = retry_error_rows("LOG-TWIN")
