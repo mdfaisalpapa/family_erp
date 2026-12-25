@@ -54,11 +54,23 @@ class TenantMonthlyBill(Document):
 	def calculate_charges(self):
 		if self.eb_curr_reading is not None and self.eb_prev_reading is not None:
 			diff = flt(self.eb_curr_reading) - flt(self.eb_prev_reading)
-			self.eb_units = max(diff, 0.0)
+			if diff < 0:
+				frappe.throw(
+					_("Current EB reading ({0}) cannot be less than previous EB reading ({1}).").format(
+						self.eb_curr_reading, self.eb_prev_reading
+					)
+				)
+			self.eb_units = diff
 		else:
 			self.eb_units = 0.0
 
-		if flt(self.eb_units) > 0 and flt(self.eb_rate) > 0:
+		inputs_changed = (
+			self.is_new()
+			or self.has_value_changed("eb_curr_reading")
+			or self.has_value_changed("eb_prev_reading")
+			or self.has_value_changed("eb_rate")
+		)
+		if flt(self.eb_units) > 0 and flt(self.eb_rate) > 0 and (not flt(self.eb_amount) or inputs_changed):
 			self.eb_amount = round(flt(self.eb_units) * flt(self.eb_rate), 2)
 		elif not self.eb_amount:
 			self.eb_amount = 0.0

@@ -123,7 +123,9 @@ def ingest_tneb_readings(readings):
 				"kwh_reading": flt(item.get("kwh_reading") or 0),
 				"kvah_reading": flt(item.get("kvah_reading") or 0),
 				"recorded_demand": flt(item.get("recorded_demand") or 0),
-				"units_consumed": flt(item.get("units_consumed") or 0),
+				"units_consumed": flt(
+					item.get("units_consumed") if item.get("units_consumed") not in (None, "") else (item.get("units") or 0)
+				),
 				"cc_charges": flt(item.get("cc_charges") or 0),
 				"total_charges": flt(item.get("total_charges") or 0),
 				"amount_to_be_paid": amount_to_be_paid,

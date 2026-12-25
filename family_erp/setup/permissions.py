@@ -311,9 +311,11 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 
 	user.user_type = "System User" if allow_desk else "Website User"
 
-	# Set portal role
-	user.roles = []
-	user.append("roles", {"role": target_role})
+	# Set portal role while preserving non-portal roles (e.g. System Manager, Property Manager)
+	portal_roles = {FAMILY_VIEWER_ROLE, FAMILY_PORTAL_USER_ROLE}
+	user.roles = [r for r in user.roles if r.role not in portal_roles or r.role == target_role]
+	if target_role not in {r.role for r in user.roles}:
+		user.append("roles", {"role": target_role})
 	user.default_workspace = "Family ERP" if allow_desk else ""
 
 	user.flags.ignore_permissions = True
@@ -350,10 +352,15 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 		up.flags.ignore_permissions = True
 		up.save()
 
-	# Clean up any existing User Permissions for other companies
+	# Clean up any existing global User Permissions for other companies
 	other_perms = frappe.get_all(
 		"User Permission",
-		filters={"user": email, "allow": "Company", "for_value": ["!=", company]},
+		filters={
+			"user": email,
+			"allow": "Company",
+			"for_value": ["!=", company],
+			"apply_to_all_doctypes": 1,
+		},
 		pluck="name",
 	)
 	for p_name in other_perms:

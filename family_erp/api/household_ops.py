@@ -205,6 +205,11 @@ def auto_match_tneb_payments():
 		as_dict=True,
 	)
 
+	used_jvs = {
+		v.get("voucher")
+		for v in paid_map.values()
+		if isinstance(v, dict) and v.get("voucher")
+	}
 	matched = 0
 	for r in readings:
 		if r.name in paid_map:
@@ -213,16 +218,20 @@ def auto_match_tneb_payments():
 		svc = str(r.service_no or "").strip()
 		ref_dt = getdate(r.assessment_date or r.due_date) if (r.assessment_date or r.due_date) else None
 		for j in jes:
+			if j.name in used_jvs:
+				continue
 			if abs(flt(j.amount) - amt) > 1.0:
 				continue
 			if svc and svc in (j.remark or ""):
 				paid_map[r.name] = {"paid_on": str(j.posting_date), "voucher": j.name}
+				used_jvs.add(j.name)
 				matched += 1
 				break
 			if ref_dt:
 				diff_d = (getdate(j.posting_date) - ref_dt).days
 				if -5 <= diff_d <= 45:
 					paid_map[r.name] = {"paid_on": str(j.posting_date), "voucher": j.name}
+					used_jvs.add(j.name)
 					matched += 1
 					break
 
@@ -324,6 +333,13 @@ def save_vault_item(item_json):
 	if not title:
 		frappe.throw(_("Title is required."))
 	vid = str(data.get("id") or "").strip() or uuid.uuid4().hex[:10]
+	doc_url = str(data.get("doc_url") or "").strip()[:200]
+	if doc_url and not (
+		(doc_url.startswith("/") and not doc_url.startswith("//"))
+		or doc_url.lower().startswith("http://")
+		or doc_url.lower().startswith("https://")
+	):
+		frappe.throw(_("Invalid document URL. Only relative paths starting with '/' or http(s):// URLs are allowed."))
 	entry = {
 		"id": vid,
 		"title": title[:80],
@@ -332,7 +348,7 @@ def save_vault_item(item_json):
 		"nominee": str(data.get("nominee") or "")[:60],
 		"contact": str(data.get("contact") or "")[:60],
 		"expiry_date": str(data.get("expiry_date") or "")[:10],
-		"doc_url": str(data.get("doc_url") or "")[:200],
+		"doc_url": doc_url,
 		"notes": str(data.get("notes") or "")[:200],
 	}
 	items = _read_dv_json(_vault_key(company), [])
@@ -386,26 +402,35 @@ def upload_vault_file(filename, content_base64):
 def quick_learn_rule(narration, account, tx_type="Expense"):
 	"""Create a Family Automation Rule from a clean merchant token extracted from an inline correction."""
 	from family_erp.api.planning import normalize_merchant
-	company, can_write = _resolve_portal_company()
-	if not can_write:
-		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	from family_erp.api.portal_common import require_system_manager
+
+	company, _can_write = _resolve_portal_company()
+	require_system_manager()
 	token = normalize_merchant(narration)
 	if not token or token == "Unspecified" or len(token) < 3:
 		frappe.throw(_("Could not extract a reliable keyword from narration."))
 	if not account or frappe.db.get_value("Account", account, "company") != company:
 		frappe.throw(_("Select a valid account in your company."))
 	title = f"Auto: {token} → {account.split(' - ')[0]}"[:80]
-	if frappe.db.exists("Family Automation Rule", {"company": company, "title": title}):
+	if frappe.db.exists("Family Automation Rule", {"title": title}):
 		return {"ok": True, "existing": True, "keyword": token, "title": title}
+	rule_group = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value(
+		"Family Rule Group", {}, "name"
+	)
+	if not rule_group:
+		grp_doc = frappe.new_doc("Family Rule Group")
+		grp_doc.title = "Auto Learned"
+		grp_doc.is_active = 1
+		grp_doc.flags.ignore_permissions = True
+		grp_doc.insert()
+		rule_group = grp_doc.name
 	doc = frappe.get_doc({
 		"doctype": "Family Automation Rule",
-		"company": company,
 		"title": title,
+		"rule_group": rule_group,
 		"is_active": 1,
-		"moment": "Store Journal",
-		"strict": 1,
-		"triggers": [{"field": "description", "operator": "contains", "value": token}],
-		"actions": [{"action_type": "set_destination_account", "value": account}],
+		"triggers": [{"trigger_type": "description_contains", "trigger_value": token}],
+		"actions": [{"action_type": "set_destination_account", "action_value": account}],
 	})
 	doc.flags.ignore_permissions = True
 	doc.insert()
@@ -520,9 +545,9 @@ def run_health_check():
 
 	# 2. Properties missing Cost Center / Tax ID / EB meters
 	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
-	props = frappe.get_list("Property", filters=prop_filters, fields=["name", "cost_center", "property_tax_no"], limit_page_length=200)
+	props = frappe.get_list("Property", filters=prop_filters, fields=["name", "cost_center", "property_tax_assessment_no"], limit_page_length=200)
 	miss_cc = sum(1 for p in props if not p.cost_center)
-	miss_tax = sum(1 for p in props if not p.property_tax_no)
+	miss_tax = sum(1 for p in props if not p.property_tax_assessment_no)
 	checks.append({"label": "Properties missing Cost Center", "value": miss_cc, "status": "ok" if miss_cc == 0 else "warn", "hint": "Needed for per-property Tax/Maint tracking."})
 	checks.append({"label": "Properties missing Property Tax No", "value": miss_tax, "status": "ok" if miss_tax == 0 else "info", "hint": "Add inside Property Edit modal."})
 

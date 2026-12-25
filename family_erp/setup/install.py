@@ -1,6 +1,10 @@
 import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
-from family_erp.setup.permissions import setup_family_viewer_role, setup_property_manager_role
+from family_erp.setup.permissions import (
+	setup_family_portal_user_role,
+	setup_family_viewer_role,
+	setup_property_manager_role,
+)
 
 
 def after_install():
@@ -27,5 +31,6 @@ def after_install():
 	}
 	create_custom_fields(custom_fields, update=True)
 	setup_family_viewer_role()
+	setup_family_portal_user_role()
 	setup_property_manager_role()
 

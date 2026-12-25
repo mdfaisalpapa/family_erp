@@ -205,12 +205,13 @@ def compute_fifo_gains(lots):
 		elif tp == "Buy":
 			buy_queues.setdefault(sym, []).append([qty, price, dt])
 		elif tp == "Sell":
+			eff_price = price if price > 0 else (amt / qty if qty > 0 else 0.0)
 			rem = qty
 			q = buy_queues.get(sym, [])
 			while rem > 1e-6 and q:
 				b_qty, b_price, b_dt = q[0]
 				take = min(rem, b_qty)
-				gain = take * (price - b_price)
+				gain = take * (eff_price - b_price)
 				held_days = (dt - b_dt).days
 				if held_days > 365:
 					ltcg += gain
@@ -334,7 +335,7 @@ def get_alert_vs_statement_stats():
 
 # ---------- 4. 1-Click "On Behalf of Owner" Paired Family Transaction ----------
 @frappe.whitelist(methods=["POST"])
-def record_on_behalf_family_due(owner_company, amount, description, transaction_type="Expense Paid on Behalf", posting_date=None):
+def record_on_behalf_family_due(owner_company, amount, description, transaction_type="Expense Paid on Behalf", posting_date=None, funding_account=None):
 	"""Book a paired inter-company Family Transaction between the primary company and another family owner."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -356,12 +357,40 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 	if amt <= 0:
 		frappe.throw(_("Amount must be greater than zero."))
 
-	# Find default Bank/Cash funding account for primary company
-	funding_acct = frappe.db.get_value(
-		"Account",
-		{"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-		"name",
-	)
+	# Validate explicit funding_account or fall back to Company defaults / ordered Bank/Cash lookup
+	funding_acct = str(funding_account or "").strip() or None
+	if funding_acct:
+		acc_info = frappe.db.get_value(
+			"Account",
+			funding_acct,
+			["company", "is_group", "disabled", "account_type"],
+			as_dict=True,
+		)
+		if (
+			not acc_info
+			or acc_info.company != company
+			or acc_info.is_group
+			or acc_info.disabled
+			or acc_info.account_type not in ("Bank", "Cash")
+		):
+			frappe.throw(_("Select a valid active Bank/Cash funding account in {0}.").format(company))
+	else:
+		default_bank = frappe.db.get_value("Company", company, "default_bank_account")
+		default_cash = frappe.db.get_value("Company", company, "default_cash_account")
+		for cand in (default_bank, default_cash):
+			if cand and frappe.db.exists(
+				"Account",
+				{"name": cand, "company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			):
+				funding_acct = cand
+				break
+	if not funding_acct:
+		funding_acct = frappe.db.get_value(
+			"Account",
+			{"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			"name",
+			order_by="name asc",
+		)
 	if not funding_acct:
 		frappe.throw(_("No Bank/Cash funding account found for {0}.").format(company))
 

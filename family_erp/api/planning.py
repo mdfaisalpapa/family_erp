@@ -136,9 +136,15 @@ def set_je_clearance_date(voucher_no, clearance_date=None):
 
 # ---------- 2. Credit Card Statement Cycle View ----------
 @frappe.whitelist()
-def get_credit_card_cycles():
+def get_credit_card_cycles(company=None):
 	"""Return summary metrics for credit card liability accounts: balance owed, last statement, unbilled spend, 30d payments."""
-	company, _can_write = _resolve_portal_company()
+	resolved_company, _can_write = _resolve_portal_company()
+	if company and company != resolved_company:
+		if frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles():
+			resolved_company = company
+		else:
+			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
+	company = resolved_company
 	accounts = frappe.db.sql(
 		"""SELECT name, account_name, parent_account, account_type, root_type
 		   FROM `tabAccount`
@@ -320,13 +326,16 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			continue
 
 		cur = getdate(r.next_run_date or r.start_date or today_d)
-		guard_past = 0
-		while cur <= today_d and guard_past < 500:
-			guard_past += 1
-			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
-
 		done = cint(r.repetitions_done)
 		max_occ = cint(r.max_occurrences)
+		guard_past = 0
+		while cur <= today_d and guard_past < 500:
+			if max_occ > 0 and done >= max_occ:
+				break
+			guard_past += 1
+			done += 1
+			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
+
 		rule_end = getdate(r.end_date) if r.end_date else None
 		guard = 0
 		while cur <= end_d and guard < 4000:

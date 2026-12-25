@@ -14,6 +14,7 @@
 // @grant        unsafeWindow
 // @run-at       document-start
 // @connect      family.local
+// @connect      family.kiteindia.org.in
 // ==/UserScript==
 
 (function () {
@@ -914,10 +915,39 @@
                     borderRadius: "8px", padding: "10px 12px", fontSize: "12px",
                     boxShadow: "0 4px 16px rgba(0,0,0,0.2)",
                   });
-                  const rowsHtml = m.skipped_details
-                    .map((s) => `<li style="margin-bottom:4px;"><b>${s.tx_date}</b> ₹${s.amount} — ${s.narration} <span style="color:#b45309;">(${s.reason})</span></li>`)
-                    .join("");
-                  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:700;"><span>Skipped (${m.skipped_details.length})</span><button type="button" style="border:none;background:none;cursor:pointer;font-size:15px;" onclick="this.closest('#family-erp-skipped-box').remove()">×</button></div><ul style="margin:0;padding-left:16px;">${rowsHtml}</ul>`;
+                  const header = document.createElement("div");
+                  Object.assign(header.style, {
+                    display: "flex", justifyContent: "space-between", alignItems: "center",
+                    marginBottom: "6px", fontWeight: "700",
+                  });
+                  const title = document.createElement("span");
+                  title.textContent = `Skipped (${m.skipped_details.length})`;
+                  const closeBtn = document.createElement("button");
+                  closeBtn.type = "button";
+                  closeBtn.textContent = "×";
+                  Object.assign(closeBtn.style, {
+                    border: "none", background: "none", cursor: "pointer", fontSize: "15px",
+                  });
+                  closeBtn.addEventListener("click", () => box.remove());
+                  header.appendChild(title);
+                  header.appendChild(closeBtn);
+                  const ul = document.createElement("ul");
+                  Object.assign(ul.style, { margin: "0", paddingLeft: "16px" });
+                  m.skipped_details.forEach((s) => {
+                    const li = document.createElement("li");
+                    li.style.marginBottom = "4px";
+                    const b = document.createElement("b");
+                    b.textContent = String(s.tx_date || "");
+                    li.appendChild(b);
+                    li.appendChild(document.createTextNode(` ₹${s.amount ?? ""} — ${s.narration || ""} `));
+                    const reason = document.createElement("span");
+                    reason.style.color = "#b45309";
+                    reason.textContent = `(${s.reason || ""})`;
+                    li.appendChild(reason);
+                    ul.appendChild(li);
+                  });
+                  box.appendChild(header);
+                  box.appendChild(ul);
                   document.body.appendChild(box);
                 }
               } catch (e) {

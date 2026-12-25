@@ -22,7 +22,7 @@ def _build_je_tx_payload(doc):
 
 	if hydrated:
 		return {
-			"transaction_type": hydrated.get("transaction_type") or "",
+			"transaction_type": hydrated.get("tx_type") or hydrated.get("type") or "",
 			"description": hydrated.get("description") or cstr(getattr(doc, "user_remark", "") or ""),
 			"source_account": hydrated.get("source_account") or "",
 			"destination_account": hydrated.get("destination_account") or "",

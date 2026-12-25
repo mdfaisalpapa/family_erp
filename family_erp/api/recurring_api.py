@@ -319,12 +319,20 @@ def run_recurring_rule_now(name):
 	doc.last_created_docname = created_name
 	doc.repetitions_done = cint(doc.repetitions_done) + 1
 	if not doc.next_run_date or getdate(doc.next_run_date) <= getdate(run_dt):
-		doc.next_run_date = advance_run_date(
+		next_dt = advance_run_date(
 			doc.next_run_date or run_dt,
 			doc.frequency,
 			interval=doc.repeat_interval,
 			day_of_month=doc.day_of_month,
 		)
+		while getdate(next_dt) <= getdate(run_dt):
+			next_dt = advance_run_date(
+				next_dt,
+				doc.frequency,
+				interval=doc.repeat_interval,
+				day_of_month=doc.day_of_month,
+			)
+		doc.next_run_date = next_dt
 	if _should_deactivate(doc, doc.next_run_date):
 		doc.is_active = 0
 	doc.flags.ignore_permissions = True

@@ -75,7 +75,7 @@ def build_monthly_snapshot_html(company=None):
 		frappe.set_user("Administrator")
 		t = getdate(today())
 		m_start = str(t.replace(day=1))
-		nw_series = get_net_worth_and_savings_trend(3).get("series") or []
+		nw_series = get_net_worth_and_savings_trend(3, company=company).get("series") or []
 		last = nw_series[-1] if nw_series else {}
 		prev_m = nw_series[-2] if len(nw_series) >= 2 else {}
 		nw_cur = flt(last.get("net_worth", 0))
@@ -102,17 +102,18 @@ def build_monthly_snapshot_html(company=None):
 			as_dict=True,
 		)
 
-		cc_info = get_credit_card_cycles() or {}
-		due_info = get_upcoming_due(30).get("summary") or {}
+		cc_info = get_credit_card_cycles(company=company) or {}
+		due_info = get_upcoming_due(30, company=company).get("summary") or {}
 		unpaid_rent = flt(
 			frappe.db.sql(
 				"""SELECT COALESCE(SUM(si.outstanding_amount), 0)
 				   FROM `tabTenant Monthly Bill` tmb
 				   INNER JOIN `tabSales Invoice` si ON si.name = tmb.sales_invoice
-				   WHERE tmb.docstatus = 1 AND si.outstanding_amount > 0"""
+				   WHERE tmb.docstatus = 1 AND si.docstatus = 1 AND si.company = %s AND si.outstanding_amount > 0""",
+				(company,),
 			)[0][0]
 		)
-		spikes = (get_tneb_anomalies().get("anomalies") or [])[:5]
+		spikes = (get_tneb_anomalies(company=company).get("anomalies") or [])[:5]
 
 		cats_li = "".join(
 			f"<li>{c.account_name}: <strong>₹{flt(c.amt):,.2f}</strong></li>" for c in top_cats

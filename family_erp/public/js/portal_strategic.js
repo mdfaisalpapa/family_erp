@@ -146,7 +146,7 @@
     const clsOpts = ASSET_CLASSES.map((c) => `<option value="${esc(c)}"${existing && existing.asset_class === c ? ' selected' : ''}>${esc(c)}</option>`).join('');
     modal.innerHTML = `<div class="modal-dialog" style="max-width:440px;width:95%;">
       <div class="modal-header"><h3 style="margin:0;font-size:1rem;">${existing ? 'Edit Holding' : 'Add Holding'}</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;" onclick="document.getElementById('holding-modal').classList.remove('open')">&times;</button></div>
-      <form onsubmit="submitHoldingForm(event, '${esc(existing ? existing.id : '')}')">
+      <form onsubmit="submitHoldingForm(event, '${escJs(existing ? existing.id : '')}')">
         <div class="form-field"><label>Name</label><input id="hd-name" class="form-control" required value="${esc(existing ? existing.name : '')}" placeholder="e.g. Parag Parikh Flexi Cap"></div>
         <div class="form-field"><label>Asset Class</label><select id="hd-class" class="form-control">${clsOpts}</select></div>
         <div class="form-field"><label>Institution / Folio (optional)</label><input id="hd-inst" class="form-control" value="${esc(existing ? existing.institution : '')}" placeholder="e.g. Zerodha Coin, SBI"></div>
@@ -186,28 +186,38 @@
       scheme_code: (document.getElementById('hd-scheme') || {}).value || '',
       units: (document.getElementById('hd-units') || {}).value || 0,
     };
-    const r = await fetch('/api/method/family_erp.api.portal.save_manual_holding', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({ holding_json: JSON.stringify(payload) }),
-    });
-    const j = await r.json();
-    if (!r.ok || j.exc) { toast('Failed to save holding', 'error'); return; }
-    document.getElementById('holding-modal').classList.remove('open');
-    toast('Holding saved', 'success');
-    loadManualHoldings();
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.save_manual_holding', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ holding_json: JSON.stringify(payload) }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to save holding', 'error'); return; }
+      document.getElementById('holding-modal').classList.remove('open');
+      toast('Holding saved', 'success');
+      loadManualHoldings();
+    } catch (_) {
+      toast('Network error saving holding', 'error');
+    }
   };
 
   window.deleteHoldingUI = async function (hid) {
     if (!(await portalConfirm('Delete this holding?'))) return;
-    const r = await fetch('/api/method/family_erp.api.portal.delete_manual_holding', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({ holding_id: hid }),
-    });
-    if (r.ok) { toast('Holding deleted', 'success'); loadManualHoldings(); }
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.delete_manual_holding', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ holding_id: hid }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) { toast('Holding deleted', 'success'); loadManualHoldings(); }
+      else toast('Failed to delete holding', 'error');
+    } catch (_) {
+      toast('Network error deleting holding', 'error');
+    }
   };
 
   // ---------- 3. Drill-Down Breadcrumb Stack + Keyboard Navigation (Tally-style) ----------
@@ -277,10 +287,15 @@
     drilldownJumpTo(_navStack.length - 2);
   };
 
+  // Keyboard navigation index (reset on showTab)
+  let _kbRowIdx = -1;
+
   // Wrap showTab & openBankAccount lightly to populate the breadcrumb stack
   const _origShowTab = window.showTab;
   if (typeof _origShowTab === 'function') {
     window.showTab = function (tabId, btn) {
+      _kbRowIdx = -1;
+      document.querySelectorAll('.kb-row-focus').forEach((r) => r.classList.remove('kb-row-focus'));
       _origShowTab.call(this, tabId, btn);
       _pushCrumb(tabId, TAB_LABELS[tabId] || tabId);
     };
@@ -295,7 +310,6 @@
   _pushCrumb('dashboard', 'Home');
 
   // Keyboard navigation & Tally-style single-key shortcuts
-  let _kbRowIdx = -1;
   function _getVisibleRows() {
     const active = document.querySelector('.tab-content.active');
     if (!active) return [];

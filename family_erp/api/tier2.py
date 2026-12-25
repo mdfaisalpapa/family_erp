@@ -211,10 +211,8 @@ def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months
 	}
 
 
-@frappe.whitelist()
-def get_loans():
-	"""Return saved loans with live EMI amortization metrics, linked ledger balance, and linked recurring EMI info."""
-	company, can_write = _resolve_portal_company()
+def _load_enriched_loans(company):
+	"""Return enriched loans (saved + auto-detected) with live balance, recurring EMI, and implied rate."""
 	loans = _read_loans(company)
 
 	# Fetch selectable Liability accounts & Recurring Rules for linking
@@ -436,10 +434,26 @@ def get_loans():
 			total_bal += bal
 		total_emi += m["emi"]
 	return {
-		"ok": True,
-		"can_write": can_write,
 		"loans": enriched,
 		"liability_accounts": liability_accounts,
+		"recurring_rules": recurring_rules,
+		"total_bal": total_bal,
+		"total_emi": total_emi,
+		"est_24b": est_24b,
+		"total_fy_int": total_fy_int,
+	}
+
+
+@frappe.whitelist()
+def get_loans():
+	"""Return saved loans with live EMI amortization metrics, linked ledger balance, and linked recurring EMI info."""
+	company, can_write = _resolve_portal_company()
+	ctx = _load_enriched_loans(company)
+	return {
+		"ok": True,
+		"can_write": can_write,
+		"loans": ctx["loans"],
+		"liability_accounts": ctx["liability_accounts"],
 		"recurring_rules": [
 			{
 				"name": r.name,
@@ -447,12 +461,12 @@ def get_loans():
 				"amount": flt(r.amount, 2),
 				"next_run_date": str(r.next_run_date) if r.next_run_date else "",
 			}
-			for r in recurring_rules
+			for r in ctx["recurring_rules"]
 		],
-		"total_balance": round(total_bal, 2),
-		"total_monthly_emi": round(total_emi, 2),
-		"est_annual_24b_interest": round(est_24b, 2),
-		"total_fy_interest": round(total_fy_int, 2),
+		"total_balance": round(ctx["total_bal"], 2),
+		"total_monthly_emi": round(ctx["total_emi"], 2),
+		"est_annual_24b_interest": round(ctx["est_24b"], 2),
+		"total_fy_interest": round(ctx["total_fy_int"], 2),
 	}
 
 
@@ -507,13 +521,22 @@ def delete_loan(loan_id):
 def simulate_loan_prepayment(loan_id, prepay_amount):
 	"""Calculate interest saved and months cut from a one-time principal prepayment."""
 	company, _can_write = _resolve_portal_company()
-	ln = next((x for x in _read_loans(company) if x.get("id") == str(loan_id or "").strip()), None)
+	target_id = str(loan_id or "").strip()
+	enriched = _load_enriched_loans(company)["loans"]
+	ln = next(
+		(x for x in enriched if (x.get("id") and x.get("id") == target_id) or (x.get("auto_key") and x.get("auto_key") == target_id)),
+		None,
+	)
 	if not ln:
 		frappe.throw(_("Loan not found."), frappe.DoesNotExistError)
 	prepay = max(0.0, flt(prepay_amount))
-	base = _calc_emi_metrics(ln.get("principal"), ln.get("annual_rate"), ln.get("emi"), ln.get("remaining_months"))
-	new_p = max(0.0, flt(ln.get("principal")) - prepay)
-	after = _calc_emi_metrics(new_p, ln.get("annual_rate"), base["emi"], ln.get("remaining_months"))
+	principal = flt(ln.get("principal"))
+	annual_rate = flt(ln.get("annual_rate"))
+	emi_val = flt(ln.get("emi"))
+	rem_months = int(flt(ln.get("remaining_months") or ln.get("months_left") or 120))
+	base = _calc_emi_metrics(principal, annual_rate, emi_val, rem_months)
+	new_p = max(0.0, principal - prepay)
+	after = _calc_emi_metrics(new_p, annual_rate, base["emi"], rem_months)
 	return {
 		"ok": True,
 		"loan_name": ln.get("name"),

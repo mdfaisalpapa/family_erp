@@ -3244,19 +3244,19 @@
               : `<div style="font-size:0.68rem;max-width:210px;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>`)
           : '';
         const typeCell = canWrite
-          ? `<select class="form-control" style="padding:0.14rem 0.28rem;font-size:0.72rem;height:auto;min-width:82px;" onchange="savePendingRowInline('${escHtml(r.name)}','tx_type',this.value)"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>`
+          ? `<select class="form-control" style="padding:0.14rem 0.28rem;font-size:0.72rem;height:auto;min-width:82px;" onchange="savePendingRowInline('${escJsAttr(r.name)}','tx_type',this.value)"><option value="Expense"${r.tx_type === 'Expense' ? ' selected' : ''}>Expense</option><option value="Income"${r.tx_type === 'Income' ? ' selected' : ''}>Income</option><option value="Transfer"${r.tx_type === 'Transfer' ? ' selected' : ''}>Transfer</option><option value="Family"${r.tx_type === 'Family' ? ' selected' : ''}>Family</option></select>`
           : escHtml(r.tx_type);
         const narrCell = canWrite
-          ? `<input type="text" class="form-control" value="${escHtml(r.narration || '')}" style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:170px;" onchange="savePendingRowInline('${escHtml(r.name)}','narration',this.value)">`
+          ? `<input type="text" class="form-control" value="${escHtml(r.narration || '')}" style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:170px;" onchange="savePendingRowInline('${escJsAttr(r.name)}','narration',this.value)">`
           : escHtml(r.narration || '');
         const counterCell = canWrite
-          ? `<input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Pick counter account..." style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:175px;" onchange="savePendingRowInline('${escHtml(r.name)}','suggested_account',this.value)">`
+          ? `<input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Pick counter account..." style="padding:0.14rem 0.35rem;font-size:0.72rem;height:auto;min-width:175px;" onchange="savePendingRowInline('${escJsAttr(r.name)}','suggested_account',this.value)">`
           : (isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : _acctLinkHtml(r.suggested_account, r.suggested_account, true));
         const actionCell = canWrite
           ? `<div style="display:flex;gap:0.25rem;white-space:nowrap;">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="bulkImportSelectedPendingRows(['${escJsAttr(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openRuleFromPendingRow('${escJsAttr(r.name)}')">+ Rule</button><button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.69rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escJsAttr(r.name)}'])">Skip</button></div>`
           : '';
         return `<tr style="${bg}border-bottom:1px solid var(--border-color);">
-          ${canWrite ? `<td style="padding:0.32rem 0.35rem;"><input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escHtml(r.name)}', this.checked)"></td>` : ''}
+          ${canWrite ? `<td style="padding:0.32rem 0.35rem;"><input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escJsAttr(r.name)}', this.checked)"></td>` : ''}
           <td style="white-space:nowrap;padding:0.32rem 0.35rem;">${escHtml(fmtStmtDate(r.tx_date))}<div style="font-size:0.65rem;color:var(--text-muted);" title="${escHtml(r.log_name)}"><button type="button" class="acct-link-btn" style="font-size:0.65rem;" onclick="jumpToStatementLog('${escJsAttr(r.log_name)}')">${escHtml((r.log_subject || r.log_name).slice(0, 26))}</button></div></td>
           <td style="padding:0.32rem 0.35rem;">${typeCell}</td>
           <td align="right" style="white-space:nowrap;font-variant-numeric:tabular-nums;padding:0.32rem 0.35rem;font-weight:600;">${r.amount.toFixed(2)}</td>
@@ -3275,7 +3275,7 @@
         return `<div style="border:1px solid;${cardBg}border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.28rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;">
             <label style="display:inline-flex;align-items:center;gap:0.35rem;color:var(--text-muted);font-weight:600;">
-              ${canWrite ? `<input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escHtml(r.name)}', this.checked)">` : ''}
+              ${canWrite ? `<input type="checkbox" class="pending-row-chk" data-row-name="${escHtml(r.name)}"${checked} onchange="togglePendingRowSelect('${escJsAttr(r.name)}', this.checked)">` : ''}
               ${escHtml(fmtStmtDate(r.tx_date))} · ${escHtml(r.tx_type)}
             </label>
             <strong style="font-variant-numeric:tabular-nums;">${r.amount.toFixed(2)}</strong>
@@ -3283,7 +3283,7 @@
           <div style="font-weight:600;overflow-wrap:anywhere;">${escHtml(r.narration || '')}</div>
           ${r.notes ? `<div style="font-size:0.68rem;color:#92400e;overflow-wrap:anywhere;">${escHtml(r.notes)}</div>` : ''}
           <div style="font-size:0.71rem;color:var(--text-muted);overflow-wrap:anywhere;">${_acctLinkHtml(r.target_account, r.target_account, true)} &rarr; ${isUnmatched ? '<span style="color:#b45309;font-weight:600;">Unmatched</span>' : _acctLinkHtml(r.suggested_account, r.suggested_account, true)}</div>
-          ${canWrite ? `<div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;"><input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Counter account..." style="padding:0.18rem 0.35rem;font-size:0.73rem;height:auto;flex:1;min-width:130px;" onchange="savePendingRowInline('${escHtml(r.name)}','suggested_account',this.value)">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="bulkImportSelectedPendingRows(['${escJsAttr(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="openRuleFromPendingRow('${escJsAttr(r.name)}')">+ Rule</button><button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escJsAttr(r.name)}'])">Skip</button></div>` : ''}
+          ${canWrite ? `<div style="display:flex;gap:0.35rem;align-items:center;flex-wrap:wrap;"><input type="text" list="pending-acct-datalist" class="form-control" value="${escHtml(r.suggested_account || '')}" placeholder="Counter account..." style="padding:0.18rem 0.35rem;font-size:0.73rem;height:auto;flex:1;min-width:130px;" onchange="savePendingRowInline('${escJsAttr(r.name)}','suggested_account',this.value)">${!isUnmatched ? `<button type="button" class="btn btn-primary" style="padding:0.16rem 0.5rem;font-size:0.72rem;" onclick="bulkImportSelectedPendingRows(['${escJsAttr(r.name)}'])">Import</button>` : ''}<button type="button" class="btn btn-outline" style="padding:0.16rem 0.45rem;font-size:0.72rem;" onclick="openRuleFromPendingRow('${escJsAttr(r.name)}')">+ Rule</button><button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.72rem;color:#b45309;" onclick="bulkSkipSelectedPendingRows(['${escJsAttr(r.name)}'])">Skip</button></div>` : ''}
         </div>`;
       }).join('');
 
@@ -3428,7 +3428,7 @@
       if (!matches.length) {
         html = '<div style="padding:0.35rem 0.5rem;font-size:0.75rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
-        html = matches.slice(0, 60).map((it, i) => `<div class="stmt-acct-combo-item${i === 0 && q ? ' is-active' : ''}" data-val="${escHtml(it.value)}" onmousedown="pickStmtRuleAcctSearch(event, '${inputId}', '${escHtml(it.value).replace(/'/g, '&#39;')}')">${escHtml(it.label)}</div>`).join('');
+        html = matches.slice(0, 60).map((it, i) => `<div class="stmt-acct-combo-item${i === 0 && q ? ' is-active' : ''}" data-val="${escHtml(it.value)}" onmousedown="pickStmtRuleAcctSearch(event, '${escJsAttr(inputId)}', '${escJsAttr(it.value)}')">${escHtml(it.label)}</div>`).join('');
       }
       menu.innerHTML = html;
       menu.style.display = 'block';
@@ -3619,7 +3619,7 @@
       if (!matches.length) {
         html += '<div style="padding:0.35rem 0.5rem;font-size:0.72rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
-        html += matches.slice(0, 60).map((it, i) => `<div class="stmt-acct-combo-item${i === 0 && q ? ' is-active' : ''}" data-val="${escHtml(it.value)}" onmousedown="pickStmtAcctSearch(event, '${prefix}', ${logIdx}, ${rowIdx}, '${escHtml(it.value).replace(/'/g, '&#39;')}', '${hint}')">${escHtml(it.label)}</div>`).join('');
+        html += matches.slice(0, 60).map((it, i) => `<div class="stmt-acct-combo-item${i === 0 && q ? ' is-active' : ''}" data-val="${escHtml(it.value)}" onmousedown="pickStmtAcctSearch(event, '${escJsAttr(prefix)}', ${logIdx}, ${rowIdx}, '${escJsAttr(it.value)}', '${escJsAttr(hint)}')">${escHtml(it.label)}</div>`).join('');
       }
       menu.innerHTML = html;
       const rect = inp.getBoundingClientRect();
@@ -8329,7 +8329,7 @@ function _hasRuleForLog(log) {
       if (!matches.length) {
         menu.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">No matching accounts</div>';
       } else {
-        menu.innerHTML = matches.slice(0, 60).map((it, i) => '<div class="stmt-acct-combo-item' + (i === 0 && q ? ' is-active' : '') + '" data-val="' + escHtml(it.value) + '" onmousedown="pickModalAcctSearch(event, &#39;' + fieldId + '&#39;, &#39;' + escHtml(it.value).replace(/&quot;/g, '&amp;quot;') + '&#39;)">' + escHtml(it.label) + '</div>').join('');
+        menu.innerHTML = matches.slice(0, 60).map((it, i) => '<div class="stmt-acct-combo-item' + (i === 0 && q ? ' is-active' : '') + '" data-val="' + escHtml(it.value) + '" onmousedown="pickModalAcctSearch(event, &#39;' + escJsAttr(fieldId) + '&#39;, &#39;' + escJsAttr(it.value) + '&#39;)">' + escHtml(it.label) + '</div>').join('');
       }
       menu.style.display = 'block';
     }

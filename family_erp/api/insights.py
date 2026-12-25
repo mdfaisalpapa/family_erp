@@ -12,11 +12,17 @@ from family_erp.api.portal_common import resolve_portal_company as _resolve_port
 
 
 @frappe.whitelist()
-def get_upcoming_due(days_ahead=30):
+def get_upcoming_due(days_ahead=30, company=None):
 	"""Unified Upcoming Due list combining Recurring Rules, unpaid TNEB bills, and active Lease rent dues."""
 	from family_erp.setup.permissions import has_cross_company_property_access
 
-	company, _can_write = _resolve_portal_company()
+	resolved_company, _can_write = _resolve_portal_company()
+	if company and company != resolved_company:
+		if frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles():
+			resolved_company = company
+		else:
+			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
+	company = resolved_company
 	horizon = max(7, min(int(days_ahead or 30), 90))
 	start_dt = getdate(today())
 	end_dt = getdate(add_days(start_dt, horizon))
@@ -135,9 +141,15 @@ def get_upcoming_due(days_ahead=30):
 
 
 @frappe.whitelist()
-def get_net_worth_and_savings_trend(months=12):
+def get_net_worth_and_savings_trend(months=12, company=None):
 	"""Return monthly Assets, Liabilities, Net Worth, Income, Expense, and Savings Rate % from GL Entry."""
-	company, _can_write = _resolve_portal_company()
+	resolved_company, _can_write = _resolve_portal_company()
+	if company and company != resolved_company:
+		if frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles():
+			resolved_company = company
+		else:
+			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
+	company = resolved_company
 	n = max(3, min(int(months or 12), 24))
 	end_ref = getdate(today())
 	first_month = get_first_day(add_months(end_ref, -(n - 1)))

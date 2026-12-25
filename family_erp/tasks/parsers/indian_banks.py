@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import re
+import frappe
 from frappe.utils import flt
 
 _AU_CC_DAY_AMT_RE = re.compile(
@@ -63,6 +64,8 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
             continue
 
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
         eff_rule = _SectionRuleProxy(rule, override) if override else rule
 
         lines = [ln.strip() for ln in page_txt.splitlines() if ln.strip()]
@@ -109,7 +112,7 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
                                 extracted[-1]["reference_no"] = ref_p.group(1).strip()
 
                 upper_body = body.upper()
-                has_plus_prefix = bool(re.match(r"^[+-]\s+", body)) or bool(re.search(r"\s+\+\s+[0-9,]", body))
+                has_plus_prefix = bool(re.match(r"^\+\s+", body)) or bool(re.search(r"\s+\+\s+[0-9,]", body))
                 is_credit = (
                     m.group("sign") == "+"
                     or has_plus_prefix
@@ -252,6 +255,8 @@ def _extract_sbi_cc_rows(pages_text, rule, mappings, meta=None):
             if mappings:
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
 
         for raw_ln in page_txt.splitlines():
             ln = raw_ln.strip()
@@ -319,6 +324,8 @@ def _extract_au_cc_rows(pages_text, rule, mappings, meta=None):
             if mappings:
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
 
         tx_section = page_txt[page_txt.find("Your Transactions") + len("Your Transactions") :]
         lines = [ln.strip() for ln in tx_section.splitlines() if ln.strip()]
@@ -393,6 +400,8 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
             if mappings:
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
 
         in_credits_section = False
         for raw_ln in page_txt.splitlines():
@@ -488,6 +497,8 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
             if mappings:
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
 
         in_table = False
         current_item = None
@@ -568,6 +579,8 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
             if mappings:
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
 
         current_item = None
         for raw_ln in page_txt.splitlines():
@@ -607,7 +620,13 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
                 if amt <= 0:
                     pending_narr = []
                     continue
-                is_credit = (bal >= prev_bal) if (prev_bal is not None and bal is not None) else True
+                if prev_bal is not None and bal is not None:
+                    is_credit = bal >= prev_bal
+                else:
+                    frappe.logger("family_erp").warning(
+                        f"Canara Bank row on {tx_dt} (amt={amt}) missing previous balance; defaulting to debit"
+                    )
+                    is_credit = False
                 if bal is not None:
                     prev_bal = bal
                 narr_parts = pending_narr + ([m.group("body").strip()] if m.group("body") else [])

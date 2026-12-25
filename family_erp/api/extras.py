@@ -137,6 +137,9 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 	def _pick(row, candidates):
 		norm = {str(k or "").strip().lower(): v for k, v in row.items()}
 		for c in candidates:
+			if c in norm and str(norm[c] or "").strip() != "":
+				return str(norm[c]).strip()
+		for c in candidates:
 			for k, v in norm.items():
 				if c in k and str(v or "").strip() != "":
 					return str(v).strip()
@@ -213,6 +216,7 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 @frappe.whitelist()
 def get_email_digest_status():
 	"""Check whether an outgoing Email Account is configured (never exposes passwords/keys)."""
+	_resolve_portal_company()
 	accts = frappe.get_all(
 		"Email Account",
 		filters={"enable_outgoing": 1},
@@ -318,10 +322,50 @@ def seed_budgets_from_median(top_n=10):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	from family_erp.api.planning import predict_monthly_expense
+	from datetime import date
+	from frappe.utils import add_months
+	from family_erp.api.planning import _read_predict_exclusions, predict_monthly_expense
 	pred = predict_monthly_expense(6)
 	cats = [c for c in (pred.get("categories") or []) if not c.get("excluded") and flt(c.get("included_total")) > 0]
-	months = max(1, int(pred.get("months_analyzed") or 1))
+	all_months = [m["month"] for m in (pred.get("monthly_series") or []) if m.get("month")]
+	excl = _read_predict_exclusions(company)
+	excl_vouchers = excl.get("vouchers") or set()
+
+	# Build per-category monthly buckets from completed months to compute true medians
+	today_d = getdate(today())
+	cur_month_start = date(today_d.year, today_d.month, 1)
+	start_dt = add_months(cur_month_start, -6)
+	cat_monthly = {}
+	if cats:
+		acct_names = tuple(c["account"] for c in cats)
+		gl_rows = frappe.db.sql(
+			"""SELECT gle.account,
+			          DATE_FORMAT(gle.posting_date, '%%Y-%%m') AS ym,
+			          gle.voucher_no AS voucher,
+			          ROUND(gle.debit - gle.credit, 2) AS amount
+			   FROM `tabGL Entry` gle
+			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.account IN %s
+			     AND gle.posting_date >= %s AND gle.posting_date < %s""",
+			(company, acct_names, str(start_dt), str(cur_month_start)),
+			as_dict=True,
+		)
+		for r in gl_rows:
+			if r.voucher in excl_vouchers:
+				continue
+			amt = flt(r.amount)
+			if amt == 0:
+				continue
+			mb = cat_monthly.setdefault(r.account, {})
+			mb[r.ym] = mb.get(r.ym, 0.0) + amt
+
+	def _median(vals):
+		if not vals:
+			return 0.0
+		sv = sorted(vals)
+		mid = len(sv) // 2
+		return sv[mid] if len(sv) % 2 == 1 else (sv[mid - 1] + sv[mid]) / 2.0
+
 	existing = set(
 		frappe.get_all(
 			"Family Budget Limit",
@@ -337,9 +381,14 @@ def seed_budgets_from_median(top_n=10):
 		acct = c["account"]
 		if acct in existing:
 			continue
-		mo_avg = flt(c["included_total"]) / months
+		mb = cat_monthly.get(acct, {})
+		if all_months:
+			mo_vals = [max(0.0, mb.get(m, 0.0)) for m in all_months]
+		else:
+			mo_vals = [max(0.0, v) for v in mb.values()]
+		mo_med = _median(mo_vals) if mo_vals else 0.0
 		# Round up to nearest ₹500 (minimum ₹500)
-		limit_amt = max(500.0, round((mo_avg + 249.0) / 500.0) * 500.0)
+		limit_amt = max(500.0, round((mo_med + 249.0) / 500.0) * 500.0)
 		doc = frappe.get_doc({
 			"doctype": "Family Budget Limit",
 			"company": company,

@@ -145,16 +145,21 @@
     </div>`;
     m.classList.add('open');
 
-    const r = await fetch('/api/method/family_erp.api.portal.get_gyftr_config', { credentials: 'same-origin' });
-    const j = await r.json();
-    const cfg = j.message || {};
-    const body = document.getElementById('gyftr-config-body');
-    if (!body || !cfg.ok) return;
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.get_gyftr_config', { credentials: 'same-origin' });
+      const j = await r.json();
+      const cfg = j.message || {};
+      const body = document.getElementById('gyftr-config-body');
+      if (!r.ok || j.exc || !cfg.ok) {
+        if (body) body.textContent = 'Failed to load GyFTR config.';
+        return;
+      }
+      if (!body) return;
 
-    const vOpts = (cfg.asset_accounts || []).map((a) => `<option value="${esc(a.name)}"${a.name === cfg.voucher_account ? ' selected' : ''}>${esc(a.account_name || a.name)}</option>`).join('');
-    const dOpts = (cfg.income_accounts || []).map((a) => `<option value="${esc(a.name)}"${a.name === cfg.discount_account ? ' selected' : ''}>${esc(a.account_name || a.name)}</option>`).join('');
+      const vOpts = (cfg.asset_accounts || []).map((a) => `<option value="${esc(a.name)}"${a.name === cfg.voucher_account ? ' selected' : ''}>${esc(a.account_name || a.name)}</option>`).join('');
+      const dOpts = (cfg.income_accounts || []).map((a) => `<option value="${esc(a.name)}"${a.name === cfg.discount_account ? ' selected' : ''}>${esc(a.account_name || a.name)}</option>`).join('');
 
-    body.innerHTML = `
+      body.innerHTML = `
       <div style="font-size:0.75rem;margin-bottom:0.65rem;">Maps GyFTR gift card purchases from <code>gifts@gyftr.com</code> to your voucher asset &amp; instant discount/cashback income accounts.</div>
       <div class="form-field"><label>Voucher Asset Account</label><select id="gyftr-v-acct" class="form-control">${vOpts}</select></div>
       <div class="form-field"><label>Discount / Cashback Income Account</label><select id="gyftr-d-acct" class="form-control">${dOpts}</select></div>
@@ -166,19 +171,28 @@
         <button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.76rem;" onclick="testGyftrParserUI()">Preview Parse</button>
         <div id="gyftr-test-out" style="margin-top:0.5rem;font-size:0.76rem;"></div>
       </div>`;
+    } catch (_) {
+      const body = document.getElementById('gyftr-config-body');
+      if (body) body.textContent = 'Network error loading GyFTR config.';
+    }
   };
 
   window.saveGyftrConfigUI = async function () {
     const v = (document.getElementById('gyftr-v-acct') || {}).value || '';
     const d = (document.getElementById('gyftr-d-acct') || {}).value || '';
-    const r = await fetch('/api/method/family_erp.api.portal.save_gyftr_config', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({ voucher_account: v, discount_account: d }),
-    });
-    if (r.ok) toast('GyFTR mapping saved!', 'success');
-    else toast('Failed to save GyFTR mapping', 'error');
+    try {
+      const r = await fetch('/api/method/family_erp.api.portal.save_gyftr_config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ voucher_account: v, discount_account: d }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) toast('GyFTR mapping saved!', 'success');
+      else toast('Failed to save GyFTR mapping', 'error');
+    } catch (_) {
+      toast('Network error saving GyFTR mapping', 'error');
+    }
   };
 
   window.testGyftrParserUI = async function () {
@@ -186,16 +200,20 @@
     const body = (document.getElementById('gyftr-test-body') || {}).value || '';
     const out = document.getElementById('gyftr-test-out');
     if (!out) return;
-    const r = await fetch(`/api/method/family_erp.api.portal.preview_gyftr_email_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`, { credentials: 'same-origin' });
-    const j = await r.json();
-    const m = j.message || {};
-    if (!m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Parse failed.')}</span>`; return; }
-    const p = m.parsed || {};
-    out.innerHTML = `<div style="padding:0.45rem 0.6rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);color:var(--text-main);">
+    try {
+      const r = await fetch(`/api/method/family_erp.api.portal.preview_gyftr_email_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`, { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (!r.ok || j.exc || !m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Parse failed.')}</span>`; return; }
+      const p = m.parsed || {};
+      out.innerHTML = `<div style="padding:0.45rem 0.6rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);color:var(--text-main);">
       <strong>${esc(p.brand || 'Voucher')}</strong>${p.order_id ? ` · Order ${esc(p.order_id)}` : ''}<br>
       Dr <strong>${esc(m.voucher_account)}</strong>: ${esc(inr(p.face_value))}<br>
       Cr <strong>Bank/Card</strong>: ${esc(inr(p.amount_paid))}${p.discount > 0 ? `<br>Cr <strong>${esc(m.discount_account)}</strong>: ${esc(inr(p.discount))}` : ''}
     </div>`;
+    } catch (_) {
+      out.innerHTML = '<span style="color:var(--danger-text);">Network error testing parser.</span>';
+    }
   };
 
   // ---------- 6. 1-Click Budget Seeder, Noise Log Cleaner & Forecast-Only Recurring Manager ----------
@@ -209,6 +227,7 @@
         body: JSON.stringify({ top_n: 10 }),
       });
       const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to seed budgets', 'error'); return; }
       const cnt = (j.message && j.message.created_count) || 0;
       toast(`Created ${cnt} starter monthly budget(s)`, cnt > 0 ? 'success' : 'info');
       if (typeof window.loadBudgets === 'function') window.loadBudgets();
@@ -225,6 +244,7 @@
         credentials: 'same-origin',
       });
       const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to clear noise logs', 'error'); return; }
       const cnt = (j.message && j.message.deleted) || 0;
       toast(`Cleared ${cnt} Google/forwarding noise log(s)`, cnt > 0 ? 'success' : 'info');
       if (typeof window.loadStatementData === 'function') window.loadStatementData();
@@ -249,29 +269,37 @@
     </div>`;
     m.classList.add('open');
 
-    const [rr, fr] = await Promise.all([
-      fetch('/api/method/family_erp.api.portal.list_recurring_rules', { credentials: 'same-origin' }),
-      fetch('/api/method/family_erp.api.portal.get_forecast_only_rules', { credentials: 'same-origin' }),
-    ]);
-    const rj = await rr.json();
-    const fj = await fr.json();
-    const rules = (rj.message && (rj.message.rules || rj.message.items)) || [];
-    const foSet = new Set((fj.message && fj.message.rules) || []);
-    const canW = Boolean(fj.message && fj.message.can_write);
     const body = document.getElementById('forecast-only-list');
-    if (!body) return;
-    if (!rules.length) {
-      body.innerHTML = '<div style="color:var(--text-muted);">No recurring rules configured.</div>';
-      return;
-    }
-    body.innerHTML = rules.map((r) => {
-      const checked = foSet.has(r.name);
-      return `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.38rem 0.55rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);cursor:pointer;">
-        <input type="checkbox" ${checked ? 'checked' : ''} ${canW ? '' : 'disabled'} onchange="toggleForecastOnlyRuleUI('${esc(r.name)}', this.checked)">
+    try {
+      const [rr, fr] = await Promise.all([
+        fetch('/api/method/family_erp.api.portal.list_recurring_rules', { credentials: 'same-origin' }),
+        fetch('/api/method/family_erp.api.portal.get_forecast_only_rules', { credentials: 'same-origin' }),
+      ]);
+      const rj = await rr.json();
+      const fj = await fr.json();
+      if (!body) return;
+      if (!rr.ok || rj.exc || !fr.ok || fj.exc) {
+        body.innerHTML = '<div style="color:var(--danger-text);">Failed to load recurring rules.</div>';
+        return;
+      }
+      const rules = (rj.message && (rj.message.rules || rj.message.items)) || [];
+      const foSet = new Set((fj.message && fj.message.rules) || []);
+      const canW = Boolean(fj.message && fj.message.can_write);
+      if (!rules.length) {
+        body.innerHTML = '<div style="color:var(--text-muted);">No recurring rules configured.</div>';
+        return;
+      }
+      body.innerHTML = rules.map((r) => {
+        const checked = foSet.has(r.name);
+        return `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.38rem 0.55rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);cursor:pointer;">
+        <input type="checkbox" ${checked ? 'checked' : ''} ${canW ? '' : 'disabled'} onchange="toggleForecastOnlyRuleUI('${escJs(r.name)}', this.checked)">
         <span style="flex:1;min-width:0;"><strong>${esc(r.rule_name || r.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(r.tx_type)} · ${esc(r.frequency)} · ${esc(inr(r.amount))}</div></span>
         <span class="acct-group-badge">${checked ? 'Forecast Only' : 'Auto-Post'}</span>
       </label>`;
-    }).join('');
+      }).join('');
+    } catch (_) {
+      if (body) body.innerHTML = '<div style="color:var(--danger-text);">Network error loading rules.</div>';
+    }
   };
 
   window.toggleForecastOnlyRuleUI = async function (ruleName, isFo) {
@@ -282,7 +310,8 @@
         credentials: 'same-origin',
         body: JSON.stringify({ rule_name: ruleName, forecast_only: isFo ? 1 : 0 }),
       });
-      if (r.ok) {
+      const j = await r.json();
+      if (r.ok && !j.exc) {
         toast(isFo ? 'Marked Forecast-Only (no auto-post)' : 'Re-enabled Auto-Post', 'success');
         window.openForecastOnlyModal();
       } else {

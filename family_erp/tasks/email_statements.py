@@ -145,7 +145,7 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
     """
     import json
 
-    body_txt = msg.get("body") or msg.get("html") or msg.get("text") or ""
+    body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
     is_gyftr_email = (
         "gyftr" in outer_email
         or "gyftr" in subj_txt.lower()
@@ -1258,6 +1258,7 @@ def _reparse_existing_staged_rows(log_doc):
             )
             if xref:
                 row.stage_status = xref["stage_status"]
+                row.suggested_account = ""
                 if xref["suggested_account"]:
                     row.suggested_account = xref["suggested_account"]
                 row.tx_type = xref["tx_type"]
@@ -1877,7 +1878,7 @@ def _alert_duplicate_reason(account, item, exclude_log=None):
         params = [ref_no]
         tp_sql = ""
         if tx_tp:
-            tp_sql = " AND tx_type = %s"
+            tp_sql = " AND COALESCE(NULLIF(orig_tx_type, ''), tx_type) = %s"
             params.append(tx_tp)
         excl_sql = ""
         if exclude_log:
@@ -1912,7 +1913,7 @@ def _alert_duplicate_reason(account, item, exclude_log=None):
             params.append(account)
         hit = frappe.db.sql(
             f"""SELECT parent FROM `tabStatement Staged Row`
-                WHERE tx_date BETWEEN %s AND %s AND tx_type = %s
+                WHERE tx_date BETWEEN %s AND %s AND COALESCE(NULLIF(orig_tx_type, ''), tx_type) = %s
                   AND ABS(amount - %s) < 0.01
                   AND stage_status IN ('Pending', 'Imported')
                   AND COALESCE(notes, '') LIKE 'Alert:%%'{excl_sql}{acct_sql}
@@ -2320,7 +2321,7 @@ def _extract_yono_sbi_rows(pages_text, rule, mappings, meta=None):
     m_acct = _YONO_SBI_ACCT_RE.search(all_text)
     suffix = m_acct.group(1)[-4:] if m_acct else None
     if meta is not None and suffix:
-        meta["detected_accounts"] = [suffix]
+        meta["detected_suffixes"] = [suffix]
     override = mappings.get(suffix) if (mappings and suffix) else None
     if override and override.get("skip"):
         return []
@@ -2757,7 +2758,12 @@ def _create_ledger_entry_for_row(log_doc, row):
 
     to_root_type = frappe.db.get_value("Account", counter_acc, "root_type")
 
-    if tx_type == "Expense" and to_root_type == "Expense" and frappe.db.exists("DocType", "Quick Expense"):
+    if (
+        tx_type == "Expense"
+        and to_root_type == "Expense"
+        and not (util_match_import and util_match_import.get("cost_center"))
+        and frappe.db.exists("DocType", "Quick Expense")
+    ):
         qe = frappe.new_doc("Quick Expense")
         qe.posting_date = post_date
         qe.company = company

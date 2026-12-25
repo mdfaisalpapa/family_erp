@@ -217,8 +217,9 @@ def _match_trigger(trigger, payload):
 		amt_raw = payload.get("amount")
 		if amt_raw is not None and raw_val:
 			try:
-				matched = abs(flt(amt_raw) - flt(raw_val)) < 0.005
-			except Exception:
+				target = float(raw_val)
+				matched = abs(flt(amt_raw) - target) < 0.005
+			except (TypeError, ValueError):
 				matched = str(amt_raw).strip().lower() == val_l
 	elif t_type == "tag_is":
 		tags_l = {t.lower() for t in _normalize_tags(payload.get("tags"))}
@@ -249,7 +250,11 @@ def _match_credit_card_by_due(company, amount, tolerance=1.0):
 	tol = max(0.0, flt(tolerance))
 	cc_accts = frappe.get_all(
 		"Account",
-		filters={"company": company, "is_group": 0, "disabled": 0, "name": ["like", "Credit Card%"]},
+		filters={"company": company, "is_group": 0, "disabled": 0},
+		or_filters=[
+			["account_name", "like", "Credit Card%"],
+			["parent_account", "like", "%Credit Card%"],
+		],
 		pluck="name",
 	)
 	if not cc_accts:
@@ -434,15 +439,26 @@ def _tokens_overlap(vals_a, vals_b):
 
 
 def _rules_disjoint(r1, r2):
-	for t_type in ("transaction_type", "source_account_is", "destination_account_is"):
-		v1 = set(_pos_values(r1, t_type)) - {""}
-		v2 = set(_pos_values(r2, t_type)) - {""}
-		if v1 and v2 and not (v1 & v2):
-			return True
-		if cint(r2.get("match_all", 1)) and (v1 & (set(_neg_values(r2, t_type)) - {""})):
-			return True
-		if cint(r1.get("match_all", 1)) and (v2 & (set(_neg_values(r1, t_type)) - {""})):
-			return True
+	r1_all = cint(r1.get("match_all", 1))
+	r2_all = cint(r2.get("match_all", 1))
+	if r1_all and r2_all:
+		for t_type in ("transaction_type", "source_account_is", "destination_account_is"):
+			if t_type in ("source_account_is", "destination_account_is"):
+				v1 = {tok for v in _pos_values(r1, t_type) for tok in _pipe_tokens(v)}
+				v2 = {tok for v in _pos_values(r2, t_type) for tok in _pipe_tokens(v)}
+				n1 = {tok for v in _neg_values(r1, t_type) for tok in _pipe_tokens(v)}
+				n2 = {tok for v in _neg_values(r2, t_type) for tok in _pipe_tokens(v)}
+			else:
+				v1 = set(_pos_values(r1, t_type)) - {""}
+				v2 = set(_pos_values(r2, t_type)) - {""}
+				n1 = set(_neg_values(r1, t_type)) - {""}
+				n2 = set(_neg_values(r2, t_type)) - {""}
+			if v1 and v2 and not (v1 & v2):
+				return True
+			if v1 and v1.issubset(n2):
+				return True
+			if v2 and v2.issubset(n1):
+				return True
 
 	a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
 	a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]

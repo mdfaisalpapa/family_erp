@@ -127,7 +127,8 @@
       const msg = document.getElementById('q-msg');
       btn.disabled = true; msg.style.color = ''; msg.textContent = 'Saving...';
       try {
-        const today = new Date().toISOString().slice(0, 10);
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': '{{ csrf_token }}' },

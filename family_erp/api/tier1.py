@@ -216,20 +216,47 @@ def get_pending_possible_matches(limit=30):
 		d_lo = str(add_days(getdate(r.tx_date), -4))
 		d_hi = str(add_days(getdate(r.tx_date), 4))
 		amt = flt(r.amount)
-		candidates = frappe.db.sql(
-			"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
-			          je.cheque_no, ROUND(SUM(jea.debit_in_account_currency), 2) AS amount
-			   FROM `tabJournal Entry` je
-			   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-			   WHERE je.company = %s AND je.docstatus = 1
-			     AND je.posting_date BETWEEN %s AND %s
-			   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no
-			   HAVING ABS(amount - %s) <= 0.50
-			   ORDER BY ABS(DATEDIFF(je.posting_date, %s)) ASC
-			   LIMIT 1""",
-			(company, d_lo, d_hi, amt, str(r.tx_date)),
-			as_dict=True,
-		)
+		if r.target_account:
+			tx_tp = (r.tx_type or "").strip()
+			if tx_tp == "Expense":
+				side_expr = "jea.credit_in_account_currency"
+				side_cond = "jea.credit_in_account_currency > 0"
+			elif tx_tp == "Income":
+				side_expr = "jea.debit_in_account_currency"
+				side_cond = "jea.debit_in_account_currency > 0"
+			else:
+				side_expr = "GREATEST(jea.debit_in_account_currency, jea.credit_in_account_currency)"
+				side_cond = "(jea.debit_in_account_currency > 0 OR jea.credit_in_account_currency > 0)"
+			candidates = frappe.db.sql(
+				f"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
+				          je.cheque_no, ROUND(SUM({side_expr}), 2) AS amount
+				   FROM `tabJournal Entry` je
+				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+				   WHERE je.company = %s AND je.docstatus = 1
+				     AND je.posting_date BETWEEN %s AND %s
+				     AND jea.account = %s AND {side_cond}
+				   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no
+				   HAVING ABS(amount - %s) <= 0.50
+				   ORDER BY ABS(DATEDIFF(je.posting_date, %s)) ASC
+				   LIMIT 1""",
+				(company, d_lo, d_hi, r.target_account, amt, str(r.tx_date)),
+				as_dict=True,
+			)
+		else:
+			candidates = frappe.db.sql(
+				"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
+				          je.cheque_no, ROUND(SUM(jea.debit_in_account_currency), 2) AS amount
+				   FROM `tabJournal Entry` je
+				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+				   WHERE je.company = %s AND je.docstatus = 1
+				     AND je.posting_date BETWEEN %s AND %s
+				   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no
+				   HAVING ABS(amount - %s) <= 0.50
+				   ORDER BY ABS(DATEDIFF(je.posting_date, %s)) ASC
+				   LIMIT 1""",
+				(company, d_lo, d_hi, amt, str(r.tx_date)),
+				as_dict=True,
+			)
 		if candidates:
 			je = candidates[0]
 			if f"{r.name}::{je.voucher_no}" in dismissed:
@@ -268,6 +295,9 @@ def link_pending_row_to_je(row_name, je_name):
 	if je_company != company:
 		frappe.throw(_("Journal Entry belongs to another company."), frappe.PermissionError)
 
+	if sr.stage_status not in ("Pending", "Error"):
+		frappe.throw(_("Only Pending or Error rows can be linked."))
+
 	frappe.db.set_value(
 		"Statement Staged Row",
 		row_name,
@@ -278,20 +308,33 @@ def link_pending_row_to_je(row_name, je_name):
 		},
 		update_modified=True,
 	)
-	# Recompute parent counters
+	# Recompute parent counters and status
 	counts = frappe.db.sql(
 		"""SELECT
 		     SUM(CASE WHEN stage_status = 'Imported' THEN 1 ELSE 0 END) AS imp,
-		     SUM(CASE WHEN stage_status IN ('Skipped', 'Duplicate') THEN 1 ELSE 0 END) AS skp
+		     SUM(CASE WHEN stage_status IN ('Skipped', 'Duplicate') THEN 1 ELSE 0 END) AS skp,
+		     SUM(CASE WHEN stage_status = 'Pending' THEN 1 ELSE 0 END) AS pnd,
+		     SUM(CASE WHEN stage_status = 'Error' THEN 1 ELSE 0 END) AS err
 		   FROM `tabStatement Staged Row`
 		   WHERE parent = %s""",
 		(sr.parent,),
 		as_dict=True,
 	)[0]
+	imp_cnt = cint(counts.imp)
+	pnd_cnt = cint(counts.pnd)
+	err_cnt = cint(counts.err)
+	if imp_cnt and (pnd_cnt or err_cnt):
+		new_status = "Partial"
+	elif imp_cnt:
+		new_status = "Imported"
+	elif err_cnt:
+		new_status = "Failed"
+	else:
+		new_status = "Parsed"
 	frappe.db.set_value(
 		"Email Statement Log",
 		sr.parent,
-		{"rows_imported": cint(counts.imp), "rows_skipped": cint(counts.skp)},
+		{"rows_imported": imp_cnt, "rows_skipped": cint(counts.skp), "status": new_status},
 		update_modified=True,
 	)
 	return {"ok": True, "row_name": row_name, "je_name": je_name}

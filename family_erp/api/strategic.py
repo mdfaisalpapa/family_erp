@@ -110,7 +110,7 @@ def get_indian_tax_pack(fy=None):
 	municipal_tax = 0.0
 	interest_income = 0.0
 	buckets = {
-		code: {"code": code, "label": label, "cap": cap, "amount": 0.0, "items": []}
+		code: {"code": code, "label": label, "cap": cap, "amount": 0.0, "count": 0, "items": []}
 		for code, label, cap, _pats in _TAX_RULES
 	}
 	inc_by_acct = {}
@@ -139,6 +139,7 @@ def get_indian_tax_pack(fy=None):
 				municipal_tax += amt
 			elif tag in buckets:
 				buckets[tag]["amount"] += amt
+				buckets[tag]["count"] += 1
 				if len(buckets[tag]["items"]) < 30:
 					buckets[tag]["items"].append({
 						"date": str(r.posting_date),
@@ -170,7 +171,7 @@ def get_indian_tax_pack(fy=None):
 			"amount": amt,
 			"eligible": eligible,
 			"headroom": headroom,
-			"count": len(b["items"]),
+			"count": b["count"],
 			"items": b["items"],
 		})
 

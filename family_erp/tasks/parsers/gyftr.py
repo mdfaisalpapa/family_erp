@@ -94,8 +94,11 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 		amount_paid = min(all_amts) if len(all_amts) > 1 and min(all_amts) <= face_value else face_value
 
 	if face_value <= 0:
-		candidate_max = max(all_amts) if all_amts else 0.0
-		face_value = round(max(amount_paid + discount, candidate_max), 2)
+		if amount_paid > 0 and discount > 0:
+			face_value = round(amount_paid + discount, 2)
+		else:
+			candidate_max = max(all_amts) if all_amts else 0.0
+			face_value = round(max(amount_paid + discount, candidate_max), 2)
 	if amount_paid <= 0:
 		amount_paid = round(max(0.0, face_value - discount), 2)
 	if discount <= 0 and face_value > amount_paid:

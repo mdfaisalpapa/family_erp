@@ -185,6 +185,8 @@ class TestEmailStatements(unittest.TestCase):
             target_account="Bank - FH",
             tx_date="2026-12-01",
             tx_type="Expense",
+            orig_tx_type="Expense",
+            reference_no="",
             amount=500.0,
             notes="",
         )
@@ -194,6 +196,8 @@ class TestEmailStatements(unittest.TestCase):
             target_account="Bank - FH",
             tx_date="2026-12-01",
             tx_type="Expense",
+            orig_tx_type="Expense",
+            reference_no="",
             amount=500.0,
             notes="Previous error",
         )

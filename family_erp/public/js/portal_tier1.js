@@ -432,7 +432,7 @@
     m.innerHTML = `<div class="modal-dialog" style="max-width:390px;width:94%;">
       <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Card Settings</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('cc-setting-modal').classList.remove('open')">&times;</button></div>
       <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.65rem;">${esc(acctName || acct)}</div>
-      <form onsubmit="submitCcSettingForm(event, '${esc(acct)}')">
+      <form onsubmit="submitCcSettingForm(event, '${escJs(acct)}')">
         <div class="form-field"><label>Credit Limit (&#8377;)</label><input type="number" id="ccs-limit" step="1" min="0" class="form-control" value="${cur.limit || ''}"></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
           <div class="form-field"><label>Statement Day (1–31)</label><input type="number" id="ccs-stmt" min="1" max="31" class="form-control" value="${cur.stmt_day || ''}" placeholder="e.g. 15"></div>
@@ -547,7 +547,7 @@
             <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
             <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
           </div>
-          ${canW && owed > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="payCreditCardUI('${escJs(c.account)}', ${owed})">Pay Card &rarr;</button>` : ''}
+          ${canW && owed > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="event.stopPropagation(); payCreditCardUI('${escJs(c.account)}', ${owed})">Pay Card &rarr;</button>` : ''}
         </div>`;
       }).join('');
     } catch (_) {

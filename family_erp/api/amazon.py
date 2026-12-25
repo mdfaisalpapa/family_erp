@@ -170,7 +170,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 			matched_rule = evaluate_rules(
 				{
 					"description": narration,
-					"tx_type": tx_type,
+					"transaction_type": tx_type,
 					"amount": amount,
 					"source_account": row_target_account,
 				},

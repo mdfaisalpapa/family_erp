@@ -6,6 +6,10 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const localIsoDate = (d) => {
+    const dt = d || new Date();
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
 
   // ---------- 1. All-Family Consolidated View + FX Rate Converter ----------
   let _fxRates = { USD: 84.5, AED: 23.0, EUR: 91.0, GBP: 107.0, SGD: 63.0, INR: 1.0 };
@@ -90,7 +94,7 @@
     const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `all_family_consolidated_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `all_family_consolidated_${localIsoDate()}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   };
@@ -181,7 +185,7 @@
           box.innerHTML = `<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">${esc(msg.message || 'No matching schemes')}</div>`;
           return;
         }
-        box.innerHTML = items.map((it) => `<div class="stmt-acct-combo-item" style="cursor:pointer;" onmousedown="pickMfScheme('${esc(it.scheme_code)}', '${esc(String(it.scheme_name || '').replace(/'/g, '&#39;'))}')"><strong>${esc(it.scheme_code)}</strong> — ${esc(it.scheme_name)}</div>`).join('');
+        box.innerHTML = items.map((it) => `<div class="stmt-acct-combo-item" style="cursor:pointer;" onmousedown="pickMfScheme('${escJs(it.scheme_code)}', '${escJs(it.scheme_name || '')}')"><strong>${esc(it.scheme_code)}</strong> — ${esc(it.scheme_name)}</div>`).join('');
       } catch (_) {
         box.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--danger-text);">Search failed.</div>';
       }
@@ -293,7 +297,7 @@
     const types = ['Home Loan', 'Car Loan', 'Personal Loan', 'Education Loan', 'Gold Loan', 'Other'];
     m.innerHTML = `<div class="modal-dialog" style="max-width:440px;width:95%;">
       <div class="modal-header"><h3 style="margin:0;font-size:1rem;">${ex ? 'Edit Loan' : 'Add Loan'}</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('loan-modal').classList.remove('open')">&times;</button></div>
-      <form onsubmit="submitLoanForm(event, '${esc(ex ? ex.id : '')}')">
+      <form onsubmit="submitLoanForm(event, '${escJs(ex ? ex.id : '')}')">
         <div class="form-field"><label>Loan Name</label><input id="ln-name" class="form-control" required value="${esc(ex ? ex.name : '')}" placeholder="e.g. HDFC Home Loan"></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
           <div class="form-field"><label>Type</label><select id="ln-type" class="form-control">${types.map((t) => `<option value="${t}"${ex && ex.loan_type === t ? ' selected' : ''}>${t}</option>`).join('')}</select></div>

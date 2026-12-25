@@ -159,6 +159,18 @@ def run_daily_recurring_transactions(target_date=None):
 	)
 
 	for name in due_rules:
+		locked = frappe.db.sql(
+			"""SELECT name, is_active, next_run_date
+			   FROM `tabFamily Recurring Rule`
+			   WHERE name = %s FOR UPDATE""",
+			(name,),
+			as_dict=True,
+		)
+		if not locked or not cint(locked[0].is_active):
+			continue
+		if not locked[0].next_run_date or getdate(locked[0].next_run_date) > run_date:
+			continue
+
 		rule = frappe.get_doc("Family Recurring Rule", name)
 		if _should_deactivate(rule, rule.next_run_date):
 			rule.is_active = 0
@@ -181,6 +193,7 @@ def run_daily_recurring_transactions(target_date=None):
 				day_of_month=rule.day_of_month,
 			)
 			rule.next_run_date = next_date
+			rule.repetitions_done = cint(rule.repetitions_done) + 1
 			if _should_deactivate(rule, next_date):
 				rule.is_active = 0
 			rule.save(ignore_permissions=True)

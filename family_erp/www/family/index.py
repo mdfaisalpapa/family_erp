@@ -57,13 +57,6 @@ def get_context(context):
 		pluck="for_value",
 		order_by="is_default DESC, creation ASC",
 	)
-	if not user_allowed_companies:
-		user_allowed_companies = frappe.get_all(
-			"User Permission",
-			filters={"user": user, "allow": "Company"},
-			pluck="for_value",
-			order_by="is_default DESC, creation ASC",
-		)
 
 	company = None
 	is_admin_preview = False

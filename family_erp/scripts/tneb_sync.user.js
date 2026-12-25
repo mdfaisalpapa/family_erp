@@ -113,8 +113,14 @@
 
       const service_no = svcMatch[1];
 
-      // Extract bill amount (numeric value, optionally with Rs./₹)
-      const amtMatch = rowText.match(/(?:Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+      // Strip all service_no occurrences, dates, and units first so service numbers are never matched as amounts
+      const cleanedRowText = rowText
+        .replaceAll(service_no, " ")
+        .replace(/\d{1,2}[/-]\d{1,2}[/-]\d{4}/g, " ")
+        .replace(/\d+(?:\.\d+)?\s*(?:units|kwh)/gi, " ");
+      const amtMatch =
+        cleanedRowText.match(/(?:Rs\.?|₹|INR)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
+        cleanedRowText.match(/\b(\d{1,3}(?:,\d{2,3})*\.\d{2})\b/);
       const amount = amtMatch ? parseFloat(amtMatch[1].replace(/,/g, "")) : 0;
       if (!amount || amount <= 0) continue;
 
@@ -132,7 +138,7 @@
         amount,
         bill_date,
         due_date,
-        units,
+        units_consumed: parseFloat(units) || 0,
       });
     }
     return readings;

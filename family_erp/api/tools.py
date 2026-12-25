@@ -63,6 +63,24 @@ def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=N
 		tuple(params),
 		as_list=True,
 	)
+	tx_type_filter = str(tx_type or "").strip()
+	if tx_type_filter and tx_type_filter.lower() != "all" and rows:
+		from family_erp.api.portal import _hydrate_je_list
+
+		voucher_names = list(dict.fromkeys(r[1] for r in rows))
+		je_rows = frappe.db.sql(
+			"""SELECT name, posting_date, user_remark, remark, _user_tags
+			   FROM `tabJournal Entry`
+			   WHERE name IN %(names)s""",
+			{"names": tuple(voucher_names)},
+			as_dict=True,
+		)
+		allowed_vouchers = {
+			h["name"]
+			for h in _hydrate_je_list(je_rows)
+			if (h.get("tx_type") or "").lower() == tx_type_filter.lower()
+		}
+		rows = [r for r in rows if r[1] in allowed_vouchers]
 	_csv_response(
 		f"transactions_{company.replace(' ', '_')}_{today()}.csv",
 		["Date", "Voucher", "Type", "Ref/Cheque", "Account", "Debit", "Credit", "Description"],
@@ -343,12 +361,19 @@ def scan_duplicate_journal_entries(days=90):
 
 
 @frappe.whitelist()
-def get_tneb_anomalies(threshold_pct=40):
+def get_tneb_anomalies(threshold_pct=40, company=None):
 	"""Flag TNEB readings where latest units_consumed exceeds trailing average by > threshold_pct%."""
 	portal_company, _can_write = _resolve_portal_company()
 	pct_limit = max(10.0, flt(threshold_pct or 40))
 	filters = {}
-	if not has_cross_company_property_access() and portal_company:
+	if company and company != portal_company:
+		if frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles():
+			filters["owner_company"] = company
+		else:
+			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
+	elif company:
+		filters["owner_company"] = company
+	elif not has_cross_company_property_access() and portal_company:
 		filters["owner_company"] = portal_company
 
 	rows = frappe.get_list(
@@ -671,6 +696,14 @@ def move_budget_amount(from_budget, to_budget, amount):
 	dst = frappe.get_doc("Family Budget Limit", to_budget)
 	if src.company != company or dst.company != company:
 		frappe.throw(_("Budgets must belong to your company."), frappe.PermissionError)
+	if not src.is_active or not dst.is_active:
+		frappe.throw(_("Both budgets must be active to move amounts."))
+	if src.period_type != dst.period_type:
+		frappe.throw(
+			_("Cannot move budget amount between different periods ({0} vs {1}).").format(
+				src.period_type, dst.period_type
+			)
+		)
 	if flt(src.limit_amount) < amt:
 		frappe.throw(_("Source budget limit ({0}) is less than move amount ({1}).").format(src.limit_amount, amt))
 

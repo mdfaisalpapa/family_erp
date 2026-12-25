@@ -570,7 +570,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		todo_params = {"company": company, "to_date": to_date}
 		for idx, t_name in enumerate(todo_tag_names):
 			key = f"t{idx}"
-			like_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%,', %({key})s, ',%')")
+			like_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({key})s, ',%%')")
 			todo_params[key] = t_name
 		todo_je_rows = frappe.db.sql(
 			f"""
@@ -1464,6 +1464,10 @@ def update_transaction(
 			)
 			if tags is not None:
 				_apply_tags_to_je(new_je.name, _parse_csv_list(tags))
+			else:
+				existing_tags = _parse_csv_list(DocTags("Journal Entry").get_tags(old_je.name))
+				if existing_tags:
+					_apply_tags_to_je(new_je.name, existing_tags)
 			updated_tx = _hydrate_je_list([new_je])[0]
 			return {
 				"ok": True,
@@ -1971,7 +1975,8 @@ def toggle_transaction_tag(voucher_no, tag_name, action="toggle"):
 	if action == "add" or (action == "toggle" and not has_tag):
 		doc_tags.add(voucher_no, tag_name)
 	elif action == "remove" or (action == "toggle" and has_tag):
-		doc_tags.remove(voucher_no, tag_name)
+		for existing in [t for t in current if t.lower() == tag_name.lower()]:
+			doc_tags.remove(voucher_no, existing)
 
 	updated = _parse_csv_list(doc_tags.get_tags(voucher_no))
 	return {"voucher_no": voucher_no, "tags": updated}
@@ -3015,7 +3020,7 @@ def get_statement_rules():
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def save_statement_rule(
 	rule_name=None,
 	original_rule_name=None,
@@ -3164,7 +3169,7 @@ def save_statement_rule(
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def delete_statement_rule(rule_name=None):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3284,7 +3289,7 @@ def get_statement_log_email(log_name):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def parse_statement_log_portal(log_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3302,7 +3307,7 @@ def parse_statement_log_portal(log_name):
 	return {"ok": True, "log": _serialize_statement_log(doc)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_automation_rule_from_row(
 	title=None,
 	trigger_type="description_contains",
@@ -3315,9 +3320,10 @@ def create_automation_rule_from_row(
 	log_name="",
 	reparse=0,
 ):
-	company, can_write = _resolve_portal_company()
-	if not can_write:
-		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	from family_erp.api.portal_common import require_system_manager
+
+	company, _can_write = _resolve_portal_company()
+	require_system_manager()
 
 	pattern = (match_pattern or "").strip()
 	if not pattern:
@@ -3356,15 +3362,17 @@ def create_automation_rule_from_row(
 		triggers.append({"trigger_type": acct_trigger, "trigger_value": acct_filter, "invert": 0})
 
 	res = save_automation_rule(
-		name=None,
-		rule_group=grp,
-		title=(title or "").strip() or pattern[:50] or "Statement Rule",
-		sort_order=10,
-		match_all=1,
-		is_active=1,
-		stop_processing=0,
-		triggers=triggers,
-		actions=[{"action_type": act_type, "action_value": act_val}],
+		{
+			"name": None,
+			"rule_group": grp,
+			"title": (title or "").strip() or pattern[:50] or "Statement Rule",
+			"sort_order": 10,
+			"match_all": 1,
+			"is_active": 1,
+			"stop_processing": 0,
+			"triggers": triggers,
+			"actions": [{"action_type": act_type, "action_value": act_val}],
+		},
 		allow_conflicts=1,
 	)
 
@@ -3378,10 +3386,10 @@ def create_automation_rule_from_row(
 				parse_statement_log(log_name)
 				reparsed = True
 
-	return {"ok": True, "rule_name": res.get("name"), "reparsed": bool(reparsed)}
+	return {"ok": True, "rule_name": res.get("rule_name"), "reparsed": bool(reparsed)}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def import_statement_log_portal(log_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -3406,7 +3414,7 @@ def import_statement_log_portal(log_name):
 	}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def toggle_statement_log_imported_portal(log_name, mark_imported=1):
 	company, can_write = _resolve_portal_company()
 	if not can_write:

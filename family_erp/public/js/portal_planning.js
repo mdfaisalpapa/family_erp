@@ -6,6 +6,10 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const localIsoDate = (d) => {
+    const dt = d || new Date();
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  };
 
   // ---------- 1. Bank Reconciliation (BRS) ----------
   let _brsInitialized = false;
@@ -24,8 +28,10 @@
       const uniq = bankList.filter((a) => { if (!a || !a.name || seen.has(a.name)) return false; seen.add(a.name); return true; });
       sel.innerHTML = uniq.map((a) => `<option value="${esc(a.name)}">${esc(a.account_name || a.name)}</option>`).join('');
       if (typeof enhanceSelectToSearchable === 'function') enhanceSelectToSearchable(sel);
-      const todayIso = new Date().toISOString().slice(0, 10);
-      const fromDt = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+      const todayIso = localIsoDate();
+      const fromDtObj = new Date();
+      fromDtObj.setDate(fromDtObj.getDate() - 90);
+      const fromDt = localIsoDate(fromDtObj);
       const fEl = document.getElementById('brs-from-date');
       const tEl = document.getElementById('brs-to-date');
       if (fEl && !fEl.value) fEl.value = fromDt;
@@ -80,7 +86,7 @@
         <tbody>${rows.map((row) => {
           const amtColor = row.net >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
           const clrCell = canW
-            ? `<input type="date" value="${esc(row.clearance_date)}" data-jv="${esc(row.voucher_no)}" class="date-input" style="padding:0.18rem 0.35rem;font-size:0.74rem;" onchange="saveBrsClearance('${esc(row.voucher_no)}', this.value)">`
+            ? `<input type="date" value="${esc(row.clearance_date)}" data-jv="${esc(row.voucher_no)}" class="date-input" style="padding:0.18rem 0.35rem;font-size:0.74rem;" onchange="saveBrsClearance('${escJs(row.voucher_no)}', this.value)">`
             : (row.clearance_date ? esc(row.clearance_date) : '<span style="color:var(--text-muted);">Uncleared</span>');
           const actBtn = canW
             ? (row.is_cleared
@@ -125,71 +131,6 @@
       loadBrsEntries();
     } catch (_) {
       toast('Network error updating clearance date', 'error');
-    }
-  };
-
-  // ---------- 2. Credit Card Statement Cycles ----------
-  const CC_LIMIT_KEY = 'family_erp_cc_limits';
-  function _getCcLimits() { try { return JSON.parse(localStorage.getItem(CC_LIMIT_KEY) || '{}'); } catch (_) { return {}; } }
-  window.setCcLimitPrompt = async function (acct) {
-    const limits = _getCcLimits();
-    const cur = limits[acct] || '';
-    const v = await portalPrompt(`Enter credit limit (₹) for ${acct} (stored in your browser):`, cur);
-    if (v === null) return;
-    const num = Number(v);
-    if (v === '' || Number.isNaN(num) || num <= 0) delete limits[acct];
-    else limits[acct] = num;
-    try { localStorage.setItem(CC_LIMIT_KEY, JSON.stringify(limits)); } catch (_) {}
-    loadCreditCardCycles();
-  };
-
-  window.loadCreditCardCycles = async function () {
-    const grid = document.getElementById('cc-cycles-grid');
-    const badge = document.getElementById('cc-total-owed-badge');
-    if (!grid) return;
-    grid.innerHTML = '<div>Loading credit cards...</div>';
-    try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_credit_card_cycles', { credentials: 'same-origin' });
-      const j = await r.json();
-      const m = j.message || {};
-      const cards = m.cards || [];
-      if (badge) badge.textContent = `Total Owed: ${inr(m.total_owed || 0)}`;
-      if (!cards.length) {
-        grid.innerHTML = '<div style="color:var(--text-muted);">No Credit Card liability accounts found.</div>';
-        return;
-      }
-      const limits = _getCcLimits();
-      grid.innerHTML = cards.map((c) => {
-        const lim = Number(limits[c.account] || 0);
-        const owed = Math.max(0, Number(c.current_owed || 0));
-        const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
-        const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
-        return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
-            <div>
-              <strong>${esc(c.account_name)}</strong>
-              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}</div>
-            </div>
-            <button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); setCcLimitPrompt('${escJs(c.account)}')">${lim > 0 ? 'Limit' : '+ Limit'}</button>
-          </div>
-          <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
-            <strong style="font-size:1.1rem;font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
-          </div>
-          ${utilPct !== null ? `<div>
-            <div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);margin-bottom:0.2rem;"><span>Utilization: ${utilPct}%</span><span>Limit: ${esc(inr(lim))}</span></div>
-            <div class="cat-track"><div class="cat-fill ${utilCls}" style="width:${utilPct}%;"></div></div>
-          </div>` : ''}
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.74rem;padding-top:0.3rem;border-top:1px solid var(--border-color);">
-            <div><span style="color:var(--text-muted);">Unbilled Spend:</span> <strong>${esc(inr(c.unbilled_spend))}</strong></div>
-            <div><span style="color:var(--text-muted);">Paid (Cycle):</span> <strong>${esc(inr(c.payments_since))}</strong></div>
-            <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
-            <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
-          </div>
-        </div>`;
-      }).join('');
-    } catch (_) {
-      grid.innerHTML = '<div>Error loading credit card cycles.</div>';
     }
   };
 
@@ -242,7 +183,7 @@
         const checked = !(tx.excluded || tx.account_excluded);
         const rowStyle = (tx.excluded || tx.account_excluded) ? 'opacity:0.5;text-decoration:line-through;' : '';
         return `<div style="display:flex;align-items:center;gap:0.45rem;padding:0.22rem 0.3rem;border-bottom:1px solid var(--border-subtle);font-size:0.73rem;${rowStyle}">
-          <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} title="Include in Auto-Predict" onchange="togglePredictExclusionUI('voucher', '${esc(tx.voucher)}', !this.checked)">
+          <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} title="Include in Auto-Predict" onchange="togglePredictExclusionUI('voucher', '${escJs(tx.voucher)}', !this.checked)">
           <span style="white-space:nowrap;color:var(--text-muted);">${esc(tx.date.slice(5))}</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(tx.remark)}">
             <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openRefOrDesk('${escJs(tx.voucher)}')">${esc(tx.voucher)}</button>
@@ -253,7 +194,7 @@
       }).join('');
 
       const catStyle = c.excluded ? 'opacity:0.55;' : '';
-      return `<details ${isOpen ? 'open' : ''} ontoggle="if(this.open){_openPredictCats.add('${esc(c.account)}')}else{_openPredictCats.delete('${esc(c.account)}')}" style="border:1px solid var(--border-color);border-radius:7px;padding:0.32rem 0.5rem;background:var(--bg-soft);${catStyle}">
+      return `<details ${isOpen ? 'open' : ''} ontoggle="if(this.open){_openPredictCats.add('${escJs(c.account)}')}else{_openPredictCats.delete('${escJs(c.account)}')}" style="border:1px solid var(--border-color);border-radius:7px;padding:0.32rem 0.5rem;background:var(--bg-soft);${catStyle}">
         <summary style="cursor:pointer;display:flex;align-items:center;gap:0.45rem;list-style:none;font-size:0.77rem;">
           <input type="checkbox" ${c.excluded ? '' : 'checked'} ${canW ? '' : 'disabled'} title="Include entire category in Auto-Predict" onclick="event.stopPropagation();togglePredictExclusionUI('account', '${escJs(c.account)}', !this.checked)">
           <span style="flex:1;min-width:0;font-weight:600;${c.excluded ? 'text-decoration:line-through;' : ''}">${esc(c.account_name)} <span style="font-weight:400;color:var(--text-muted);font-size:0.7rem;">(${c.count} tx)</span></span>
@@ -280,7 +221,7 @@
               const disabled = !canW || autoSkipped;
               const reason = rr.skip_reason ? ` &middot; <em>${esc(rr.skip_reason)}</em>` : '';
               return `<label style="display:flex;align-items:center;gap:0.45rem;font-size:0.74rem;cursor:${disabled ? 'default' : 'pointer'};${rr.excluded ? 'opacity:0.5;text-decoration:line-through;' : ''}">
-              <input type="checkbox" ${rr.excluded ? '' : 'checked'} ${disabled ? 'disabled' : ''} onchange="togglePredictExclusionUI('rule', '${esc(rr.name)}', !this.checked)">
+              <input type="checkbox" ${rr.excluded ? '' : 'checked'} ${disabled ? 'disabled' : ''} onchange="togglePredictExclusionUI('rule', '${escJs(rr.name)}', !this.checked)">
               <span style="flex:1;min-width:0;">${esc(rr.rule_name)} <span style="color:var(--text-muted);font-size:0.69rem;">(${esc(rr.frequency)} ${esc(inr(rr.amount))}${reason})</span></span>
               <strong style="font-variant-numeric:tabular-nums;">${esc(inr(rr.monthly_equiv))}/mo</strong>
             </label>`;

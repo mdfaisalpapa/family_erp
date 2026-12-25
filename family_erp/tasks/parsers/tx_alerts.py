@@ -7,6 +7,7 @@ Extracts: tx_date, tx_type ('Expense'|'Income'), amount, reference_no (UTR/RRN/R
 account_suffix (last 4 digits), merchant, and narration.
 """
 
+import datetime
 import re
 
 from frappe.utils import flt
@@ -81,20 +82,29 @@ def _strip_html(text):
 def _parse_alert_date(text, fallback=""):
 	m_iso = _DATE_ISO_RE.search(text or "")
 	if m_iso:
-		return f"{m_iso.group(1)}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+		try:
+			return datetime.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).isoformat()
+		except ValueError:
+			return str(fallback or "")[:10]
 	m_txt = _DATE_TEXT_RE.search(text or "")
 	if m_txt:
 		yr = int(m_txt.group(3))
 		if yr < 100:
 			yr += 2000
 		mon = _MONTHS[m_txt.group(2)[:3].lower()]
-		return f"{yr}-{mon:02d}-{int(m_txt.group(1)):02d}"
+		try:
+			return datetime.date(yr, mon, int(m_txt.group(1))).isoformat()
+		except ValueError:
+			return str(fallback or "")[:10]
 	m_dmy = _DATE_DMY_RE.search(text or "")
 	if m_dmy:
 		yr = int(m_dmy.group(3))
 		if yr < 100:
 			yr += 2000
-		return f"{yr}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
+		try:
+			return datetime.date(yr, int(m_dmy.group(2)), int(m_dmy.group(1))).isoformat()
+		except ValueError:
+			return str(fallback or "")[:10]
 	return str(fallback or "")[:10]
 
 
@@ -156,12 +166,29 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 	if not _ALERT_HINT_RE.search(combined):
 		return None
 
-	# Determine direction
-	is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I))
-	is_debit = bool(re.search(r"\b(debited|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
-	if not is_credit and not is_debit:
-		return None
-	tx_type = "Income" if (is_credit and not is_debit) else "Expense"
+	# Determine direction — prefer strong transaction-verb phrases over generic footer/body words
+	strong_cr = re.search(
+		r"\b(credited\s+(?:to|into|back|in)|has\s+been\s+credited|was\s+credited|is\s+credited|refund\s+of|refunded\s+(?:to|into|back)|cashback\s+(?:credited|of)|received\s+(?:from|in|into)|deposited\s+(?:in|to|into))\b",
+		combined,
+		re.I,
+	)
+	strong_dr = re.search(
+		r"\b(debited\s+(?:from|with|by)|has\s+been\s+debited|was\s+debited|is\s+debited|spent\s+(?:on|at)|withdrawn\s+from|sent\s+(?:rs|inr|₹)|charged\s+(?:on|to|for)|paid\s+to)\b",
+		combined,
+		re.I,
+	)
+	if strong_cr and not strong_dr:
+		tx_type = "Income"
+	elif strong_dr and not strong_cr:
+		tx_type = "Expense"
+	elif strong_cr and strong_dr:
+		tx_type = "Income" if strong_cr.start() < strong_dr.start() else "Expense"
+	else:
+		is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I))
+		is_debit = bool(re.search(r"\b(debited|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
+		if not is_credit and not is_debit:
+			return None
+		tx_type = "Income" if (is_credit and not is_debit) else "Expense"
 
 	# Extract amount (skip "Avl Bal / Available limit" figures)
 	scrubbed = re.sub(
