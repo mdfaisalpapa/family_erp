@@ -14,7 +14,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Action Type",
-   "options": "set_source_account\nset_destination_account\nconvert_transfer\nadd_tag\nremove_all_tags\nset_description\nset_amount\nskip_transaction",
+   "options": "set_source_account\nset_destination_account\nconvert_transfer\nmatch_credit_card_due\nadd_tag\nremove_all_tags\nset_description\nset_amount\nskip_transaction",
    "reqd": 1
   },
   {

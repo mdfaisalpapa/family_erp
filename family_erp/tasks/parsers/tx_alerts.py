@@ -31,7 +31,7 @@ _SUFFIX_RE = re.compile(
 	re.I,
 )
 _MERCHANT_RE = re.compile(
-	r"(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you|\.|,|$))",
+	r"(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&*\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you|\.|,|$))",
 	re.I,
 )
 _DATE_DMY_RE = re.compile(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b")
@@ -196,7 +196,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		m = pat.search(clean_body or subj)
 		if m:
 			cand = re.sub(r"\s+", " ", m.group(1)).strip(" -_.,:")[:80]
-			if cand.lower() not in ("your", "the", "inr", "rs", "upi", "more details"):
+			if cand.lower() not in ("your", "the", "inr", "rs", "upi", "more details", "check your", "view recent", "modify or"):
 				merchant = cand
 				break
 

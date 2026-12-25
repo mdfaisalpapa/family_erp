@@ -239,6 +239,45 @@ def _rule_matches(rule, payload):
 	return any(_match_trigger(t, payload) for t in triggers)
 
 
+def _match_credit_card_by_due(company, amount, tolerance=1.0):
+	"""Return the unique Credit Card account whose owed balance (Cr - Dr) matches amount within tolerance."""
+	if not company:
+		return ""
+	amt = flt(amount)
+	if amt <= 0:
+		return ""
+	tol = max(0.0, flt(tolerance))
+	cc_accts = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 0, "disabled": 0, "name": ["like", "Credit Card%"]},
+		pluck="name",
+	)
+	if not cc_accts:
+		return ""
+	rows = frappe.db.sql(
+		"""SELECT account, ROUND(COALESCE(SUM(credit - debit), 0), 2) AS owed
+		   FROM `tabGL Entry`
+		   WHERE company = %s AND is_cancelled = 0 AND account IN %s
+		   GROUP BY account""",
+		(company, tuple(cc_accts)),
+		as_dict=True,
+	)
+	matches = []
+	for r in rows:
+		owed = flt(r.owed)
+		if owed <= 0:
+			continue
+		diff = abs(owed - amt)
+		if diff <= tol:
+			matches.append((diff, r.account))
+	if not matches:
+		return ""
+	matches.sort(key=lambda x: x[0])
+	if len(matches) >= 2 and abs(matches[0][0] - matches[1][0]) < 0.005:
+		return ""
+	return matches[0][1]
+
+
 def _apply_rule_actions(rule, payload):
 	skipped = False
 	applied = []
@@ -263,6 +302,20 @@ def _apply_rule_actions(rule, payload):
 					payload["source_account"] = a_val
 				else:
 					payload["destination_account"] = a_val
+		elif a_type == "match_credit_card_due":
+			tol = 1.0
+			if a_val != "":
+				try:
+					tol = max(0.0, flt(a_val))
+				except Exception:
+					tol = 1.0
+			matched_cc = _match_credit_card_by_due(payload.get("company"), payload.get("amount"), tol)
+			if matched_cc:
+				payload["transaction_type"] = "Transfer"
+				payload["destination_account"] = matched_cc
+				a_val = matched_cc
+			else:
+				continue
 		elif a_type == "add_tag":
 			if a_val:
 				cur_tags = _normalize_tags(payload.get("tags"))
@@ -334,6 +387,7 @@ _CONFLICT_ACTION_TYPES = {
 	"set_destination_account",
 	"set_source_account",
 	"convert_transfer",
+	"match_credit_card_due",
 	"set_description",
 	"set_amount",
 }

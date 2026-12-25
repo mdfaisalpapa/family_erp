@@ -662,11 +662,20 @@ def predict_monthly_expense(months=6):
 	weights = list(range(1, len(filt_totals) + 1))
 	weighted_recent = round(sum(v * w for v, w in zip(filt_totals, weights)) / sum(weights), 2) if filt_totals else 0.0
 
-	# Subtract monthly equivalent of included active recurring expense rules to prevent double-counting
+	# Subtract monthly equivalent of included active liquid recurring expense rules to prevent double-counting.
+	# Rules whose target expense account is already excluded, or that don't hit a liquid Bank/Cash account
+	# (and therefore aren't emitted by build_liquid_cashflow_events), must NOT be subtracted.
+	liquid_accounts = set(
+		frappe.get_all(
+			"Account",
+			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			pluck="name",
+		)
+	)
 	rec_rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "tx_type": "Expense"},
-		fields=["name", "rule_name", "amount", "frequency", "repeat_interval"],
+		fields=["name", "rule_name", "amount", "frequency", "repeat_interval", "from_account", "to_account"],
 		ignore_permissions=True,
 	)
 	rec_monthly = 0.0
@@ -687,7 +696,17 @@ def predict_monthly_expense(months=6):
 			mo_eq = amt / (12.0 * iv)
 		else:
 			mo_eq = amt / iv
-		is_r_excl = rr.name in excl_rules
+		user_excl = rr.name in excl_rules
+		acct_excl = bool(rr.to_account and rr.to_account in excl_accts)
+		from_liq = rr.from_account in liquid_accounts
+		to_liq = bool(rr.to_account and rr.to_account in liquid_accounts)
+		non_liquid = not (from_liq or to_liq)
+		skip_reason = ""
+		if acct_excl:
+			skip_reason = "category excluded"
+		elif non_liquid:
+			skip_reason = "non-liquid"
+		is_r_excl = user_excl or acct_excl or non_liquid
 		if not is_r_excl:
 			rec_monthly += mo_eq
 		rec_rules_list.append({
@@ -697,6 +716,10 @@ def predict_monthly_expense(months=6):
 			"amount": round(amt, 2),
 			"monthly_equiv": round(mo_eq, 2),
 			"excluded": is_r_excl,
+			"user_excluded": user_excl,
+			"account_excluded": acct_excl,
+			"non_liquid": non_liquid,
+			"skip_reason": skip_reason,
 		})
 	rec_monthly = round(rec_monthly, 2)
 	rec_rules_list.sort(key=lambda x: -x["monthly_equiv"])
