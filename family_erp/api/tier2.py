@@ -211,9 +211,38 @@ def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months
 	}
 
 
+def _read_loan_stmt_meta(company):
+	raw = frappe.db.get_default(f"family_loan_stmt_meta::{company}") or "{}"
+	try:
+		data = json.loads(raw)
+		return data if isinstance(data, dict) else {}
+	except Exception:
+		return {}
+
+
+def _attach_stmt_meta(item, meta, live_bal):
+	if not meta or not isinstance(meta, dict):
+		return item
+	stmt_out = flt(meta.get("outstanding_amount"), 2)
+	item["stmt_as_on_date"] = meta.get("as_on_date") or ""
+	item["stmt_account_no"] = meta.get("account_no") or ""
+	item["stmt_outstanding"] = stmt_out
+	item["stmt_gl_diff"] = round(stmt_out - flt(live_bal, 2), 2) if (stmt_out > 0 and live_bal is not None) else 0.0
+	item["stmt_sanctioned_amount"] = flt(meta.get("sanctioned_amount"), 2)
+	item["stmt_bank_emi"] = flt(meta.get("bank_emi"), 2)
+	item["stmt_loan_term_months"] = int(meta.get("loan_term_months") or 0)
+	item["stmt_remaining_tenure"] = int(meta.get("remaining_tenure_months") or 0)
+	item["stmt_open_date"] = meta.get("open_date") or ""
+	item["stmt_ifsc"] = meta.get("ifsc") or ""
+	item["stmt_branch_email"] = meta.get("branch_email") or ""
+	item["stmt_rate_changes"] = meta.get("rate_changes") or []
+	return item
+
+
 def _load_enriched_loans(company):
 	"""Return enriched loans (saved + auto-detected) with live balance, recurring EMI, and implied rate."""
 	loans = _read_loans(company)
+	stmt_meta_map = _read_loan_stmt_meta(company)
 
 	# Fetch selectable Liability accounts & Recurring Rules for linking
 	liability_accounts = frappe.db.sql(
@@ -338,8 +367,14 @@ def _load_enriched_loans(company):
 		effective_principal = live_bal if (has_live and live_bal > 0) else flt(ln.get("principal"))
 		rec_info = rec_map.get(rec_id) or (rec_by_account.get(liab_acct) if liab_acct else None)
 		int_info = int_info_map.get(liab_acct, {}) if liab_acct else {}
-		rate_val = flt(ln.get("annual_rate")) or flt(int_info.get("implied_rate"))
-		rate_from_stmt = not flt(ln.get("annual_rate")) and flt(int_info.get("implied_rate")) > 0
+		stmt_meta = stmt_meta_map.get(liab_acct) if liab_acct else None
+		stmt_roi = flt((stmt_meta or {}).get("annual_rate"))
+		rate_val = flt(ln.get("annual_rate")) or stmt_roi or flt(int_info.get("implied_rate"))
+		rate_source = (
+			"manual" if flt(ln.get("annual_rate")) > 0
+			else ("stmt_official" if stmt_roi > 0 else ("stmt_implied" if flt(int_info.get("implied_rate")) > 0 else ""))
+		)
+		rate_from_stmt = rate_source in ("stmt_official", "stmt_implied")
 		emi_input = flt(ln.get("emi")) or (flt(rec_info.amount) if rec_info and flt(rec_info.amount) > 0 else 0)
 		m = _calc_emi_metrics(effective_principal, rate_val, emi_input, ln.get("remaining_months"))
 		item = {
@@ -348,6 +383,7 @@ def _load_enriched_loans(company):
 			"principal": effective_principal,
 			"annual_rate": rate_val,
 			"rate_from_stmt": rate_from_stmt,
+			"rate_source": rate_source,
 			"last_interest_amount": flt(int_info.get("last_amount", 0.0), 2),
 			"last_interest_date": int_info.get("last_date", ""),
 			"fy_interest_paid": flt(int_info.get("fy_paid", 0.0), 2),
@@ -359,6 +395,7 @@ def _load_enriched_loans(company):
 			"recurring_amount": flt(rec_info.amount, 2) if rec_info else 0.0,
 			"next_emi_date": str(rec_info.next_run_date) if (rec_info and rec_info.next_run_date) else "",
 		}
+		_attach_stmt_meta(item, stmt_meta, live_bal)
 		enriched.append(item)
 		total_bal += effective_principal
 		total_emi += m["emi"]
@@ -385,12 +422,17 @@ def _load_enriched_loans(company):
 		else:
 			ltype = "Other"
 		emi_val = flt(rec_info.amount, 2) if rec_info else 0.0
+		stmt_meta = stmt_meta_map.get(a.name)
+		stmt_roi = flt((stmt_meta or {}).get("annual_rate"))
 		implied_rate = flt(int_info.get("implied_rate", 0.0))
+		effective_rate = stmt_roi if stmt_roi > 0 else implied_rate
+		rate_source = "stmt_official" if stmt_roi > 0 else ("stmt_implied" if implied_rate > 0 else "")
+		rem_guess = int((stmt_meta or {}).get("remaining_tenure_months") or 0) or 120
 		effective_prin = bal if bal > 0 else 0.0
-		if effective_prin > 0 and emi_val > 0 and implied_rate > 0:
-			m = _calc_emi_metrics(effective_prin, implied_rate, emi_val, 120)
+		if effective_prin > 0 and emi_val > 0 and effective_rate > 0:
+			m = _calc_emi_metrics(effective_prin, effective_rate, emi_val, rem_guess)
 		elif effective_prin > 0 and emi_val > 0:
-			m = _calc_emi_metrics(effective_prin, 8.5, emi_val, 120)
+			m = _calc_emi_metrics(effective_prin, 8.5, emi_val, rem_guess)
 		else:
 			m = {
 				"emi": emi_val,
@@ -403,15 +445,16 @@ def _load_enriched_loans(company):
 		total_fy_int += fy_int
 		if ltype == "Home Loan" and m["next_interest"] > 0:
 			est_24b += m["next_interest"] * min(12, m["months_left"] or 12)
-		enriched.append({
+		auto_item = {
 			"id": "",
 			"auto_key": a.name,
 			"name": a.account_name,
 			"loan_type": ltype,
 			"lender": "",
 			"principal": bal,
-			"annual_rate": implied_rate,
-			"rate_from_stmt": implied_rate > 0,
+			"annual_rate": effective_rate,
+			"rate_from_stmt": effective_rate > 0,
+			"rate_source": rate_source,
 			"last_interest_amount": flt(int_info.get("last_amount", 0.0), 2),
 			"last_interest_date": int_info.get("last_date", ""),
 			"fy_interest_paid": fy_int,
@@ -429,7 +472,9 @@ def _load_enriched_loans(company):
 			"recurring_rule_name": rec_info.rule_name if rec_info else "",
 			"recurring_amount": flt(rec_info.amount, 2) if rec_info else 0.0,
 			"next_emi_date": str(rec_info.next_run_date) if (rec_info and rec_info.next_run_date) else "",
-		})
+		}
+		_attach_stmt_meta(auto_item, stmt_meta, bal)
+		enriched.append(auto_item)
 		if bal > 0:
 			total_bal += bal
 		total_emi += m["emi"]

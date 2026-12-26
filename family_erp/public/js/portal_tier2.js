@@ -237,13 +237,28 @@
         const hasAcct = Boolean(l.liability_account);
         const liveBadge = l.has_live_balance ? '<span class="status-pill-ok" style="font-size:0.65rem;padding:0.08rem 0.35rem;border-radius:999px;font-weight:700;">Live</span>' : '';
         const autoBadge = l.is_auto ? '<span class="badge-prop-type" style="font-size:0.64rem;padding:0.08rem 0.35rem;border-radius:999px;">Auto</span>' : '';
-        const rateTxt = l.annual_rate > 0 ? `${l.annual_rate}% p.a.${l.rate_from_stmt ? ' (stmt)' : ''}` : 'Rate not set';
+        const rateSuffix = l.rate_source === 'stmt_official' ? ' (SBI stmt)' : (l.rate_from_stmt ? ' (stmt)' : '');
+        const rateTxt = l.annual_rate > 0 ? `${l.annual_rate}% p.a.${rateSuffix}` : 'Rate not set';
         const moTxt = l.months_left > 0 ? ` · ${l.months_left} mo left` : '';
         const emiSub = l.next_emi_date ? ` · Next EMI: ${esc(l.next_emi_date)}` : '';
         const intLine = (l.last_interest_amount > 0 || l.fy_interest_paid > 0)
           ? `<div style="display:flex;justify-content:space-between;font-size:0.72rem;color:var(--text-muted);">
               <span>${l.last_interest_amount > 0 ? `Last Int: <strong style="color:var(--warning-text);">${esc(inr(l.last_interest_amount))}</strong> (${esc(l.last_interest_date)})` : ''}</span>
               <span>${l.fy_interest_paid > 0 ? `FY Int: <strong>${esc(inr(l.fy_interest_paid))}</strong>` : ''}</span>
+            </div>`
+          : '';
+        const rcLatest = Array.isArray(l.stmt_rate_changes) && l.stmt_rate_changes.length ? l.stmt_rate_changes[0] : null;
+        const stmtLine = l.stmt_as_on_date
+          ? `<div style="font-size:0.7rem;color:var(--text-muted);background:var(--bg-hover);border-radius:6px;padding:0.35rem 0.5rem;display:grid;gap:0.15rem;">
+              <div style="display:flex;justify-content:space-between;gap:0.4rem;flex-wrap:wrap;">
+                <span>Bank Bal (${esc(l.stmt_as_on_date)}): <strong>${esc(inr(l.stmt_outstanding))}</strong></span>
+                <span style="color:${Math.abs(Number(l.stmt_gl_diff || 0)) > 1 ? 'var(--warning-text)' : 'var(--success-text)'};">Diff: ${esc(inr(l.stmt_gl_diff))}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;gap:0.4rem;flex-wrap:wrap;">
+                <span>Bank EMI: <strong>${esc(inr(l.stmt_bank_emi))}</strong> · Sanctioned: ${esc(inr(l.stmt_sanctioned_amount))}</span>
+                <span>Tenure: ${esc(l.stmt_remaining_tenure)}/${esc(l.stmt_loan_term_months)} mo</span>
+              </div>
+              ${rcLatest ? `<div>Latest rate change: ${esc(rcLatest.from_rate)}% → <strong>${esc(rcLatest.to_rate)}%</strong> (${esc(rcLatest.date)})</div>` : ''}
             </div>`
           : '';
         const cardClick = hasAcct ? `role="button" tabindex="0" onclick="openBankAccount('${escJs(l.liability_account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(l.liability_account)}');}"` : '';
@@ -261,6 +276,7 @@
             <span style="color:var(--text-muted);">${l.total_interest_left > 0 ? `Total Int Left: ${esc(inr(l.total_interest_left))}` : (l.recurring_rule_name ? esc(l.recurring_rule_name) : '')}</span>
           </div>
           ${intLine}
+          ${stmtLine}
           ${tot > 0 ? `<div>
             <div style="display:flex;justify-content:space-between;font-size:0.69rem;color:var(--text-muted);margin-bottom:0.15rem;">
               <span>Next Principal: ${esc(inr(l.next_principal))} (${pPct}%)</span>
