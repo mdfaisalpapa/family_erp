@@ -1570,11 +1570,13 @@ def update_transaction(
 
 		new_ft = frappe.new_doc("Family Transaction")
 		new_ft.posting_date = new_date
-		new_ft.transaction_type = family_tx_type or old_ft_tx_type or "Expense Paid on Behalf"
+		effective_ft_type = family_tx_type or old_ft_tx_type or "Expense Paid on Behalf"
+		new_ft.transaction_type = effective_ft_type
 		new_ft.primary_company = company
 		new_ft.funding_account = new_src
 		new_ft.family_company = family_company
-		new_ft.counterparty_account = new_dst_fam or old_ft_counterparty or None
+		preserve_cp = old_ft_counterparty if (old_ft_tx_type and effective_ft_type == old_ft_tx_type) else None
+		new_ft.counterparty_account = new_dst_fam or preserve_cp or None
 		new_ft.amount = new_amt
 		new_ft.description = new_desc
 		new_ft.flags.ignore_permissions = True
@@ -2638,7 +2640,7 @@ def delete_statement_log(log_name):
 	if not can_write:
 		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
 	log = frappe.get_doc("Email Statement Log", log_name)
-	if log.company and log.company != company:
+	if log.company != company:
 		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
 	if log.status in ("Imported", "Partial") or any(r.stage_status == "Imported" for r in (log.staged_rows or [])):
 		frappe.throw(_("Cannot delete an imported or partially imported statement log."))
@@ -2652,7 +2654,7 @@ def set_staged_row_splits(log_name, row_name, splits_json=""):
 	if not can_write:
 		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
 	log = frappe.get_doc("Email Statement Log", log_name)
-	if log.company and log.company != company:
+	if log.company != company:
 		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
 	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
@@ -2670,7 +2672,7 @@ def toggle_staged_row_skip(log_name, row_name):
 	if not can_write:
 		frappe.throw(_("You do not have write permission."), frappe.PermissionError)
 	log = frappe.get_doc("Email Statement Log", log_name)
-	if log.company and log.company != company:
+	if log.company != company:
 		frappe.throw(_("Statement log belongs to another company."), frappe.PermissionError)
 	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
@@ -3045,10 +3047,22 @@ def save_statement_account_mappings(rule_name, account_mappings, log_name=None, 
 	if doc.company != company:
 		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
 
-	if isinstance(account_mappings, (dict, list)):
-		doc.account_mappings = json.dumps(account_mappings)
-	else:
-		doc.account_mappings = (account_mappings or "").strip()
+	if not isinstance(account_mappings, str):
+		frappe.throw(_("account_mappings must be a newline-delimited string ('suffix = target | counter | filter')."))
+	cleaned_mappings = account_mappings.strip()
+	for raw_line in cleaned_mappings.splitlines():
+		line = raw_line.strip()
+		if not line or line.startswith("#") or "=" not in line:
+			continue
+		_suffix, rhs = line.split("=", 1)
+		parts = [p.strip() for p in rhs.split("|")]
+		for acct in parts[:2]:
+			if not acct or acct.upper() == "SKIP":
+				continue
+			acct_company = frappe.db.get_value("Account", acct, "company")
+			if acct_company != company:
+				frappe.throw(_("Account '{0}' does not belong to company '{1}'.").format(acct, company), frappe.PermissionError)
+	doc.account_mappings = cleaned_mappings
 	doc.save(ignore_permissions=True)
 
 	reparsed = False

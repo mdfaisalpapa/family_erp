@@ -740,19 +740,18 @@ def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_l
     amt = round(abs(flt(amount or 0)), 2)
     same_account = (not orig.get("target_account")) or (orig.get("target_account") == target_account)
 
-    if same_account and orig["source"] == "staged" and orig["stage_status"] in ("Pending", "Skipped") and orig["is_full_match"] and mark_pending_contra:
+    if same_account and orig["source"] == "staged" and orig["stage_status"] == "Pending" and orig["is_full_match"] and mark_pending_contra:
         note = f"Contra / cancelled order (Ref: {clean_ref})"
-        if orig["stage_status"] == "Pending":
-            other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
-            for other_row in other_log.staged_rows or []:
-                if other_row.name == orig["staged_row_name"] and other_row.stage_status == "Pending":
-                    other_row.stage_status = "Skipped"
-                    other_row.notes = _merge_row_note(other_row.notes, note)
-                    other_log.rows_skipped = sum(
-                        1 for r in other_log.staged_rows if r.stage_status in ("Duplicate", "Skipped")
-                    )
-                    other_log.save(ignore_permissions=True)
-                    break
+        other_log = frappe.get_doc("Email Statement Log", orig["log_name"])
+        for other_row in other_log.staged_rows or []:
+            if other_row.name == orig["staged_row_name"] and other_row.stage_status == "Pending":
+                other_row.stage_status = "Skipped"
+                other_row.notes = _merge_row_note(other_row.notes, note)
+                other_log.rows_skipped = sum(
+                    1 for r in other_log.staged_rows if r.stage_status in ("Duplicate", "Skipped")
+                )
+                other_log.save(ignore_permissions=True)
+                break
         return {
             "matched": True,
             "stage_status": "Skipped",
@@ -762,6 +761,18 @@ def _resolve_cross_log_refund(ref_no, target_account, company, amount, exclude_l
             "family_tx_type": orig["family_tx_type"],
             "note": note,
         }
+    if orig["source"] == "staged" and orig["stage_status"] == "Skipped":
+        if same_account and orig["is_full_match"] and mark_pending_contra:
+            return {
+                "matched": True,
+                "stage_status": "Skipped",
+                "tx_type": "Income",
+                "suggested_account": orig["suggested_account"],
+                "family_company": orig["family_company"],
+                "family_tx_type": orig["family_tx_type"],
+                "note": f"Contra / cancelled order (Ref: {clean_ref})",
+            }
+        return None
 
     is_cashback = bool(re.search(r"cashback|reward", (narration or ""), re.I))
     is_partial = amt < orig["orig_amount"] - 0.01
@@ -1600,22 +1611,29 @@ def _strip_html(html_text):
 
 def retry_error_rows(log_name):
     log_doc = frappe.get_doc("Email Statement Log", log_name)
+    seen_occ = {}
     for row in (log_doc.staged_rows or []):
+        row_acct = getattr(row, "target_account", None) or log_doc.target_account
+        row_type = getattr(row, "orig_tx_type", None) or row.tx_type
+        occ_key = (row_acct, str(row.tx_date or ""), str(row_type or ""), round(abs(flt(row.amount)), 2))
+        if row.stage_status not in ("Skipped", "Duplicate"):
+            seen_occ[occ_key] = seen_occ.get(occ_key, 0) + 1
         if row.stage_status == "Error":
             row.stage_status = "Pending"
             kept = _preserve_note_prefixes(row.notes)
             row.notes = " | ".join(kept)
             item_dict = {
                 "tx_date": row.tx_date,
-                "tx_type": getattr(row, "orig_tx_type", None) or row.tx_type,
+                "tx_type": row_type,
                 "amount": flt(row.amount),
                 "narration": getattr(row, "narration", "") or "",
                 "reference_no": row.reference_no or "",
             }
             dup = _duplicate_reason(
-                getattr(row, "target_account", None) or log_doc.target_account,
+                row_acct,
                 item_dict,
                 row.row_hash,
+                occurrence=seen_occ.get(occ_key, 1),
                 exclude_log=log_name,
             )
             if dup:

@@ -156,20 +156,19 @@ def adjust_savings_goal(name, delta):
 	clean_name = (name or "").strip()
 	if not clean_name or not frappe.db.exists("Family Savings Goal", clean_name):
 		frappe.throw(_("Savings Goal not found."), frappe.DoesNotExistError)
-	doc = frappe.get_doc("Family Savings Goal", clean_name)
-	if doc.company != company:
-		frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
-
 	row = frappe.db.sql(
-		"SELECT current_amount FROM `tabFamily Savings Goal` WHERE name = %s FOR UPDATE",
+		"SELECT company, current_amount FROM `tabFamily Savings Goal` WHERE name = %s FOR UPDATE",
 		(clean_name,),
 		as_dict=True,
 	)
-	current_amt = flt(row[0].current_amount) if row else flt(doc.current_amount or 0)
-	new_amt = round(max(0.0, current_amt + flt(delta or 0)), 2)
-	doc.current_amount = new_amt
-	doc.save()
-	return {"ok": True, "name": doc.name, "current_amount": new_amt}
+	if not row:
+		frappe.throw(_("Savings Goal not found."), frappe.DoesNotExistError)
+	if row[0].company != company:
+		frappe.throw(_("Savings Goal belongs to another company."), frappe.PermissionError)
+
+	new_amt = round(max(0.0, flt(row[0].current_amount) + flt(delta or 0)), 2)
+	frappe.db.set_value("Family Savings Goal", clean_name, "current_amount", new_amt)
+	return {"ok": True, "name": clean_name, "current_amount": new_amt}
 
 
 @frappe.whitelist(methods=["POST"])

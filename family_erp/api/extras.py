@@ -302,6 +302,7 @@ def save_gyftr_config(voucher_account, discount_account):
 @frappe.whitelist()
 def preview_gyftr_email_parse(subject="", body=""):
 	"""Preview parsing a GyFTR voucher order confirmation email using parse_gyftr_email()."""
+	_resolve_portal_company()
 	from family_erp.tasks.parsers.gyftr import parse_gyftr_email
 	parsed = parse_gyftr_email(subject=subject, body=body, tx_date=str(today()))
 	if not parsed:

@@ -554,6 +554,7 @@ def simulate_loan_prepayment(loan_id, prepay_amount):
 @frappe.whitelist()
 def search_mf_schemes(query):
 	"""Search Indian mutual fund scheme codes via public api.mfapi.in (with offline fallback)."""
+	_resolve_portal_company()
 	q = str(query or "").strip()
 	if len(q) < 3:
 		return {"ok": True, "results": []}
@@ -617,6 +618,7 @@ _DEFAULT_FX = {"USD": 84.5, "AED": 23.0, "EUR": 91.0, "GBP": 107.0, "SGD": 63.0,
 @frappe.whitelist()
 def get_fx_rates(refresh=0):
 	"""Return INR exchange rates (cached in DefaultValue, optional live fetch via open.er-api.com)."""
+	_company, can_write = _resolve_portal_company()
 	key = "family_erp_fx_rates_inr"
 	raw = frappe.db.get_default(key)
 	rates = dict(_DEFAULT_FX)
@@ -630,6 +632,8 @@ def get_fx_rates(refresh=0):
 
 	live_error = ""
 	if int(flt(refresh)):
+		if not can_write:
+			frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 		try:
 			with urllib.request.urlopen("https://open.er-api.com/v6/latest/INR", timeout=6) as resp:
 				payload = json.loads(resp.read().decode("utf-8"))

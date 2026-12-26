@@ -287,7 +287,11 @@ def save_investment_lot(lot_json):
 		"notes": str(d.get("notes") or "")[:120],
 	}
 	lots = _rd(_lots_key(company), [])
-	lots.append(entry)
+	idx = next((i for i, x in enumerate(lots) if x.get("id") == entry["id"]), None)
+	if idx is not None:
+		lots[idx] = entry
+	else:
+		lots.append(entry)
 	_wr(_lots_key(company), lots)
 	return {"ok": True, "lot": entry}
 
@@ -305,13 +309,21 @@ def delete_investment_lot(lot_id):
 # ---------- 3. Alert Parser Tester & Alert-vs-Statement Dedup Stats ----------
 @frappe.whitelist()
 def preview_tx_alert_parse(subject="", body="", from_address=""):
+	company, _can_write = _resolve_portal_company()
 	from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
 	parsed = parse_tx_alert_email(subject=subject, body=body, from_address=from_address, received_on=str(today()))
 	if not parsed:
 		return {"ok": False, "message": "Email did not look like a debit/credit/UPI transaction alert."}
 	ref_exists_in_logs = False
 	if parsed.get("reference_no"):
-		ref_exists_in_logs = bool(frappe.db.exists("Statement Staged Row", {"reference_no": parsed["reference_no"]}))
+		ref_exists_in_logs = bool(
+			frappe.db.sql(
+				"""SELECT 1 FROM `tabStatement Staged Row` sr
+				   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+				   WHERE l.company = %s AND sr.reference_no = %s LIMIT 1""",
+				(company, parsed["reference_no"]),
+			)
+		)
 	return {"ok": True, "parsed": parsed, "ref_exists_in_logs": ref_exists_in_logs}
 
 

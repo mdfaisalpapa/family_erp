@@ -492,12 +492,13 @@ def link_all_safe_pending_matches(max_days_diff=2):
 	_company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	diff_limit = 2 if max_days_diff in (None, "") else max(0, cint(max_days_diff))
 	res = get_pending_possible_matches(limit=100)
 	linked = 0
 	for m in res.get("matches") or []:
 		try:
 			dd = abs((getdate(m["tx_date"]) - getdate(m["je_date"])).days)
-			if dd <= cint(max_days_diff or 2):
+			if dd <= diff_limit:
 				link_pending_row_to_je(m["row_name"], m["je_name"])
 				linked += 1
 		except Exception:
