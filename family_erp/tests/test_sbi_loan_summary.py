@@ -64,6 +64,17 @@ class TestSbiLoanSummary(unittest.TestCase):
         self.assertEqual(res["rate_changes"][0], {"date": "2026-12-15", "from_rate": 7.5, "to_rate": 8.0})
         self.assertEqual(res["rate_changes"][1], {"date": "2026-10-15", "from_rate": 7.25, "to_rate": 7.5})
 
+    def test_rejects_path_traversal_and_invalid_dates(self):
+        from unittest.mock import patch
+        from family_erp.tasks.sbi_loan_summary import _dmy_to_iso, _resolve_local_path
+
+        self.assertEqual(_dmy_to_iso("31/02/2026"), "")
+        self.assertEqual(_dmy_to_iso("26-12-2026"), "2026-12-26")
+
+        with patch("frappe.get_site_path", side_effect=lambda *parts: "/srv/site" + ("/" + "/".join(parts) if parts else "")):
+            self.assertEqual(_resolve_local_path("/etc/passwd"), "")
+            self.assertEqual(_resolve_local_path("../../etc/passwd"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

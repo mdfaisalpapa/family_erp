@@ -76,6 +76,13 @@ class TestWealthAndAlerts(unittest.TestCase):
 		self.assertEqual(res["stcg"], 400.0)
 		self.assertEqual(res["dividends"], 500.0)
 
+		# Same-day Sell listed before Buy should still pair with Buy
+		same_day = compute_fifo_gains([
+			{"symbol": "TCS", "lot_type": "Sell", "date": "2026-06-01", "units": 5, "price": 4000},
+			{"symbol": "TCS", "lot_type": "Buy", "date": "2026-06-01", "units": 5, "price": 3800},
+		])
+		self.assertEqual(same_day["stcg"], 1000.0)
+
 
 if __name__ == "__main__":
 	unittest.main()

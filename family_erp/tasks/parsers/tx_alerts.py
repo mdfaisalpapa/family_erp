@@ -82,14 +82,12 @@ def _strip_html(text):
 
 
 def _parse_alert_date(text, fallback=""):
-	m_iso = _DATE_ISO_RE.search(text or "")
-	if m_iso:
+	for m_iso in _DATE_ISO_RE.finditer(text or ""):
 		try:
 			return datetime.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).isoformat()
 		except ValueError:
-			return str(fallback or "")[:10]
-	m_txt = _DATE_TEXT_RE.search(text or "")
-	if m_txt:
+			continue
+	for m_txt in _DATE_TEXT_RE.finditer(text or ""):
 		yr = int(m_txt.group(3))
 		if yr < 100:
 			yr += 2000
@@ -97,16 +95,15 @@ def _parse_alert_date(text, fallback=""):
 		try:
 			return datetime.date(yr, mon, int(m_txt.group(1))).isoformat()
 		except ValueError:
-			return str(fallback or "")[:10]
-	m_dmy = _DATE_DMY_RE.search(text or "")
-	if m_dmy:
+			continue
+	for m_dmy in _DATE_DMY_RE.finditer(text or ""):
 		yr = int(m_dmy.group(3))
 		if yr < 100:
 			yr += 2000
 		try:
 			return datetime.date(yr, int(m_dmy.group(2)), int(m_dmy.group(1))).isoformat()
 		except ValueError:
-			return str(fallback or "")[:10]
+			continue
 	return str(fallback or "")[:10]
 
 

@@ -102,6 +102,7 @@
   <div class="card">
     <h1>Quick Expense</h1>
     <div class="sub">{{ company }} &middot; 3-second mobile logger</div>
+    {% if can_write %}
     <form id="qf" onsubmit="saveQuick(event)">
       <label for="q-amt">Amount (&#8377;)</label>
       <input id="q-amt" type="number" step="0.01" min="0.01" inputmode="decimal" enterkeyhint="next" placeholder="0.00" required autofocus>
@@ -117,6 +118,9 @@
       <input id="q-desc" type="text" enterkeyhint="done" placeholder="e.g. Chai, Auto, Veggies">
       <button type="submit" id="q-btn">Save Expense</button>
     </form>
+    {% else %}
+    <div class="msg" style="color:var(--text-muted);padding:1rem 0;">Read-only access: you do not have permission to add expenses.</div>
+    {% endif %}
     <div class="msg" id="q-msg" role="status" aria-live="polite"></div>
     <a href="/family" class="back">&larr; Open Full Portal</a>
   </div>

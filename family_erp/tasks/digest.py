@@ -7,6 +7,28 @@ import frappe
 from frappe.utils import escape_html, flt, fmt_money
 
 
+def _digest_recipients(company):
+	recipients = frappe.get_all(
+		"Has Role",
+		filters={"role": "Family Portal User", "parenttype": "User"},
+		pluck="parent",
+	)
+	valid = []
+	for u in set(recipients or []):
+		if not u or "@" not in u or not frappe.db.get_value("User", u, "enabled"):
+			continue
+		roles = set(frappe.get_roles(u))
+		if "System Manager" in roles:
+			valid.append(u)
+			continue
+		if frappe.db.exists(
+			"User Permission",
+			{"user": u, "allow": "Company", "for_value": company, "apply_to_all_doctypes": 1},
+		):
+			valid.append(u)
+	return sorted(valid)
+
+
 def send_weekly_digest():
 	"""Send a concise weekly financial digest to enabled System Managers / Family Portal Users."""
 	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
@@ -22,8 +44,8 @@ def send_weekly_digest():
 	prev_user = frappe.session.user
 	try:
 		frappe.set_user("Administrator")
-		nw = get_net_worth_and_savings_trend(2).get("series") or []
-		due = get_upcoming_due(14).get("summary") or {}
+		nw = get_net_worth_and_savings_trend(2, company=company).get("series") or []
+		due = get_upcoming_due(14, company=company).get("summary") or {}
 		pending = frappe.db.sql(
 			"""SELECT COUNT(*) FROM `tabStatement Staged Row` r
 			   INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
@@ -32,7 +54,7 @@ def send_weekly_digest():
 		)[0][0]
 		last = nw[-1] if nw else {}
 		body = (
-			f"<h3>{company} — Weekly Digest</h3>"
+			f"<h3>{escape_html(company)} — Weekly Digest</h3>"
 			f"<ul>"
 			f"<li><strong>Net Worth:</strong> ₹{flt(last.get('net_worth', 0)):,.2f}</li>"
 			f"<li><strong>This Month:</strong> Income ₹{flt(last.get('income', 0)):,.2f} · Expense ₹{flt(last.get('expense', 0)):,.2f} ({last.get('savings_rate', 0)}% savings rate)</li>"
@@ -40,15 +62,7 @@ def send_weekly_digest():
 			f"<li><strong>Pending Statement Rows:</strong> {pending}</li>"
 			f"</ul>"
 		)
-		recipients = frappe.get_all(
-			"Has Role",
-			filters={"role": "Family Portal User", "parenttype": "User"},
-			pluck="parent",
-		)
-		valid = [
-			u for u in set(recipients or [])
-			if u and "@" in u and frappe.db.get_value("User", u, "enabled")
-		]
+		valid = _digest_recipients(company)
 		if not valid:
 			return {"ok": False, "reason": "No enabled recipients."}
 		frappe.sendmail(recipients=valid, subject=f"{company} Weekly Finance Digest", message=body)
@@ -148,19 +162,13 @@ def build_monthly_snapshot_html(company=None):
 
 
 def send_monthly_snapshot(company=None):
-	"""Send the Monthly Household Snapshot email to enabled Family Portal Users."""
+	"""Send the Monthly Household Snapshot email to enabled Family Portal Users authorized for company."""
 	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
 		return {"ok": False, "reason": "No default outgoing Email Account configured."}
+	if not company:
+		company = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
 	snap = build_monthly_snapshot_html(company)
-	recipients = frappe.get_all(
-		"Has Role",
-		filters={"role": "Family Portal User", "parenttype": "User"},
-		pluck="parent",
-	)
-	valid = [
-		u for u in set(recipients or [])
-		if u and "@" in u and frappe.db.get_value("User", u, "enabled")
-	]
+	valid = _digest_recipients(company) if company else []
 	if not valid:
 		return {"ok": False, "reason": "No enabled recipients."}
 	frappe.sendmail(recipients=valid, subject=snap["subject"], message=snap["html"])

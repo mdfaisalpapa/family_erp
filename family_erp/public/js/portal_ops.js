@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
   const localIsoDate = (d) => {
     const dt = d || new Date();
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -19,7 +26,7 @@
     if (!wrap) return;
     wrap.innerHTML = 'Loading compliance items...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_compliance_items', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_compliance_items'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       _compCache = m.items || [];
@@ -90,7 +97,7 @@
       amount: document.getElementById('cm-amt').value || 0, frequency: document.getElementById('cm-freq').value,
     };
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_compliance_item', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_compliance_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ item_json: JSON.stringify(payload) }),
       });
@@ -104,7 +111,7 @@
 
   window.advanceComplianceUI = async function (cid) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.advance_compliance_item', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.advance_compliance_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ item_id: cid }),
       });
@@ -119,7 +126,7 @@
   window.deleteComplianceUI = async function (cid) {
     if (!(await portalConfirm('Delete this renewal item?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.delete_compliance_item', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_compliance_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ item_id: cid }),
       });
@@ -135,7 +142,7 @@
   let _tnebPaidMap = {};
   window.loadTnebPaidMap = async function () {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_tneb_paid_status', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_tneb_paid_status'), { credentials: 'same-origin' });
       const j = await r.json();
       _tnebPaidMap = (j.message && j.message.paid_map) || {};
     } catch (_) {}
@@ -151,7 +158,7 @@
   };
   window.toggleTnebPaidUI = async function (readingName, paid) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.toggle_tneb_paid', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_tneb_paid'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ reading_name: readingName, paid: paid ? 1 : 0 }),
       });
@@ -171,7 +178,7 @@
   window.autoMatchTnebPaymentsUI = async function () {
     toast('Matching TNEB bills against Journal Entries...', 'info');
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.auto_match_tneb_payments', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.auto_match_tneb_payments'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
       });
@@ -201,7 +208,7 @@
     m.classList.add('open');
     const body = document.getElementById('tenant-stmt-body');
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_tenant_statement?lease_name=${encodeURIComponent(leaseName)}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_tenant_statement?lease_name=${encodeURIComponent(leaseName)}`), { credentials: 'same-origin' });
       const j = await r.json();
       const d = j.message || {};
       if (!body || !r.ok || j.exc || !d.ok) { if (body) body.textContent = 'Could not load statement.'; return; }
@@ -252,7 +259,7 @@
     const el = document.getElementById('eh-income-body');
     if (!el) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_income_stability_report?vacant_months=3', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_income_stability_report?vacant_months=3'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { el.innerHTML = 'Could not load income stability report.'; return; }
@@ -268,7 +275,7 @@
     if (!el) return;
     const swr = Number((document.getElementById('fire-swr') || {}).value || 4);
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_fire_projection?swr_pct=${swr}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_fire_projection?swr_pct=${swr}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { el.innerHTML = 'Could not load FIRE projection.'; return; }
@@ -291,7 +298,7 @@
     const el = document.getElementById('eh-vault-body');
     if (!el) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_vault_items', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_vault_items'), { credentials: 'same-origin' });
       const j = await r.json();
       if (!r.ok || j.exc) { el.innerHTML = 'Could not load vault records.'; return; }
       const m = j.message || {};
@@ -304,7 +311,7 @@
       el.innerHTML = `<div class="stmt-rows-table-wrap"><table class="statement-table">
       <thead><tr><th>Document / Account</th><th>Category</th><th>Ref Hint</th><th>Nominee</th><th>Contact</th><th>Expiry</th>${canW ? '<th class="num">Action</th>' : ''}</tr></thead>
       <tbody>${_vaultCache.map((v) => `<tr>
-        <td><strong>${esc(v.title)}</strong>${v.doc_url ? ` <a href="${esc(v.doc_url)}" target="_blank" rel="noopener" style="font-size:0.7rem;color:var(--primary);">Open</a>` : ''}</td>
+        <td><strong>${esc(v.title)}</strong>${v.doc_url && (!_core.safeUrl || _core.safeUrl(v.doc_url)) ? ` <a href="${esc(_core.safeUrl ? _core.safeUrl(v.doc_url) : v.doc_url)}" target="_blank" rel="noopener" style="font-size:0.7rem;color:var(--primary);">Open</a>` : ''}</td>
         <td><span class="acct-group-badge">${esc(v.category)}</span></td>
         <td>${esc(v.ref_hint || '-')}</td>
         <td>${esc(v.nominee || '-')}</td>
@@ -364,7 +371,7 @@
       doc_url: document.getElementById('vt-url').value,
     };
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_vault_item', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_vault_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ item_json: JSON.stringify(payload) }),
       });
@@ -379,7 +386,7 @@
   window.deleteVaultUI = async function (vid) {
     if (!(await portalConfirm('Delete this vault record?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.delete_vault_item', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_vault_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ item_id: vid }),
       });
@@ -396,7 +403,7 @@
     if (!el) return;
     el.innerHTML = 'Running integrity scan...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.run_health_check', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.run_health_check'), { credentials: 'same-origin' });
       const j = await r.json();
       if (!r.ok || j.exc) { el.innerHTML = 'Failed to run integrity scan.'; return; }
       const checks = (j.message && j.message.checks) || [];
@@ -420,7 +427,7 @@
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const r = await fetch('/api/method/family_erp.api.portal.upload_vault_file', {
+        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.upload_vault_file'), {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
           credentials: 'same-origin', body: JSON.stringify({ filename: f.name, content_base64: reader.result }),
         });
@@ -460,7 +467,7 @@
 
   window.quickLearnRuleUI = async function (narration, account, txType) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.quick_learn_rule', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.quick_learn_rule'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ narration, account, tx_type: txType || 'Expense' }),
       });
@@ -498,7 +505,7 @@
     if (String(val || '').trim().length < 2) { out.textContent = 'Type at least 2 characters...'; return; }
     _dsTimer = setTimeout(async () => {
       try {
-        const r = await fetch(`/api/method/family_erp.api.portal.global_deep_search?query=${encodeURIComponent(val)}`, { credentials: 'same-origin' });
+        const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.global_deep_search?query=${encodeURIComponent(val)}`), { credentials: 'same-origin' });
         const j = await r.json();
         if (!r.ok || j.exc) { out.textContent = 'Search failed.'; return; }
         const d = j.message || {};

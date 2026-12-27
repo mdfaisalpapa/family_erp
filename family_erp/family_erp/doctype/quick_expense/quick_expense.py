@@ -9,21 +9,25 @@ class QuickExpense(Document):
 		if flt(self.amount) <= 0:
 			frappe.throw(_("Amount must be greater than zero."))
 
-		paid_from_company = frappe.db.get_value("Account", self.paid_from, "company")
-		if paid_from_company != self.company:
+		paid_meta = frappe.db.get_value("Account", self.paid_from, ["company", "is_group"], as_dict=True)
+		if not paid_meta or paid_meta.company != self.company:
 			frappe.throw(
 				_("Paid From account '{0}' does not belong to company '{1}'.").format(
 					self.paid_from, self.company
 				)
 			)
+		if paid_meta.is_group:
+			frappe.throw(_("Paid From account '{0}' cannot be a group account.").format(self.paid_from))
 
-		expense_company = frappe.db.get_value("Account", self.expense_account, "company")
-		if expense_company != self.company:
+		exp_meta = frappe.db.get_value("Account", self.expense_account, ["company", "is_group"], as_dict=True)
+		if not exp_meta or exp_meta.company != self.company:
 			frappe.throw(
 				_("Expense account '{0}' does not belong to company '{1}'.").format(
 					self.expense_account, self.company
 				)
 			)
+		if exp_meta.is_group:
+			frappe.throw(_("Expense account '{0}' cannot be a group account.").format(self.expense_account))
 
 	def on_submit(self):
 		je = frappe.new_doc("Journal Entry")

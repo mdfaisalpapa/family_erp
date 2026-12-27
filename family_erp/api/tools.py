@@ -16,12 +16,18 @@ from family_erp.api.portal_common import resolve_portal_company as _resolve_port
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
+def _safe_csv_cell(val):
+	if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+		return "'" + val
+	return val
+
+
 def _csv_response(filename, headers, rows):
 	buf = io.StringIO()
 	writer = csv.writer(buf)
-	writer.writerow(headers)
+	writer.writerow([_safe_csv_cell(h) for h in headers])
 	for r in rows:
-		writer.writerow(r)
+		writer.writerow([_safe_csv_cell(c) for c in r])
 	frappe.local.response.filename = filename
 	frappe.local.response.filecontent = buf.getvalue().encode("utf-8-sig")
 	frappe.local.response.type = "download"
@@ -422,6 +428,8 @@ def get_tneb_anomalies(threshold_pct=40, company=None):
 @frappe.whitelist(methods=["POST"])
 def upload_statement_file(filename, content_b64, statement_rule):
 	"""Upload a bank statement PDF/CSV/Excel directly into an Email Statement Log and parse it immediately."""
+	import binascii
+	import os
 	from family_erp.tasks.email_statements import _save_private_attachment, parse_statement_log
 
 	company, can_write = _resolve_portal_company()
@@ -433,12 +441,20 @@ def upload_statement_file(filename, content_b64, statement_rule):
 	if rule_doc.company != company:
 		frappe.throw(_("Statement Rule belongs to another company."), frappe.PermissionError)
 
-	clean_name = (filename or "statement.pdf").strip()
+	clean_name = os.path.basename((filename or "statement.pdf").strip()) or "statement.pdf"
+	ext = os.path.splitext(clean_name)[1].lower()
+	if ext not in (".pdf", ".csv", ".xls", ".xlsx"):
+		frappe.throw(_("Unsupported statement file type: {0}. Allowed: .pdf, .csv, .xls, .xlsx").format(ext or "(none)"))
 	if "," in (content_b64 or "") and content_b64.startswith("data:"):
 		content_b64 = content_b64.split(",", 1)[1]
-	raw_bytes = base64.b64decode(content_b64 or "")
+	try:
+		raw_bytes = base64.b64decode(content_b64 or "", validate=True)
+	except (binascii.Error, ValueError):
+		frappe.throw(_("Invalid base64 file content."))
 	if not raw_bytes:
 		frappe.throw(_("Uploaded file is empty."))
+	if len(raw_bytes) > 10 * 1024 * 1024:
+		frappe.throw(_("Statement file exceeds 10 MB limit."))
 
 	fdoc = _save_private_attachment(clean_name, raw_bytes)
 	log_doc = frappe.get_doc(

@@ -1258,7 +1258,7 @@ def _reparse_existing_staged_rows(log_doc):
         # Start fresh so removed/tightened rules do not leave stale suggested_account values behind
         suggested = ""
         row.family_company = ""
-        row.family_tx_type = "Expense Paid on Behalf"
+        row.family_tx_type = "Settlement Received" if orig_tx_type == "Income" else "Expense Paid on Behalf"
         desc = (row.narration or "").strip()
         if ref_no:
             desc = f"{desc} [Ref: {ref_no}]" if desc else f"Ref: {ref_no}"
@@ -1484,7 +1484,7 @@ def parse_statement_log(log_name):
                 tx_type = "Family"
                 fam_company = fam_map.family_company
                 if not fam_tx_type:
-                    fam_tx_type = "Settlement Received" if orig_dir == "Income" else ("Refund on Behalf" if float(item.get("amount") or 0) < 0 else "Expense Paid on Behalf")
+                    fam_tx_type = "Settlement Received" if (orig_dir == "Income" or orig_tx_type == "Income") else ("Refund on Behalf" if float(item.get("amount") or 0) < 0 else "Expense Paid on Behalf")
             if not is_credit_side and norm_narr and suggested:
                 prior_debits.append({
                     "idx": idx,
@@ -1509,7 +1509,7 @@ def parse_statement_log(log_name):
                 "target_account": row_target,
                 "suggested_account": suggested,
                 "family_company": fam_company,
-                "family_tx_type": fam_tx_type or "Expense Paid on Behalf",
+                "family_tx_type": fam_tx_type or ("Settlement Received" if orig_tx_type == "Income" else "Expense Paid on Behalf"),
                 "stage_status": stage_status,
                 "row_hash": rh,
                 "notes": notes
@@ -1603,10 +1603,10 @@ def import_staged_rows(log_name):
 def _strip_html(html_text):
     if not html_text:
         return ""
+    import html as _html
     text = re.sub(r"<(br|p|div|tr|li)[^>]*>", "\n", html_text, flags=re.IGNORECASE)
     text = re.sub(r"</?[a-zA-Z][a-zA-Z0-9:-]*(?:\s+[^>]*)?/?>", " ", text)
-    text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
-    return text
+    return _html.unescape(text).replace("\xa0", " ")
 
 
 def retry_error_rows(log_name):
@@ -1629,11 +1629,13 @@ def retry_error_rows(log_name):
                 "narration": getattr(row, "narration", "") or "",
                 "reference_no": row.reference_no or "",
             }
+            occ = seen_occ.get(occ_key, 1)
+            row.row_hash = _compute_row_hash(row_acct, item_dict, occurrence=occ)
             dup = _duplicate_reason(
                 row_acct,
                 item_dict,
                 row.row_hash,
-                occurrence=seen_occ.get(occ_key, 1),
+                occurrence=occ,
                 exclude_log=log_name,
             )
             if dup:
@@ -1730,6 +1732,8 @@ def _sender_matches_pattern(sender, fp):
 def _match_rule(rules, msg):
     outer_sender = _extract_bare_email(msg.get("from_address"))
     forwarded_senders = _extract_forwarded_senders(msg.get("body") or "")
+    if not forwarded_senders and msg.get("html_content"):
+        forwarded_senders = _extract_forwarded_senders(msg.get("html_content") or "")
     senders = [s for s in [outer_sender] + forwarded_senders if s]
     raw_subject = (msg.get("subject") or "").strip()
     norm_subject = _normalize_subject(raw_subject)
@@ -2167,7 +2171,11 @@ def _parse_account_mappings(rule):
         if not line or line.startswith("#") or "=" not in line:
             continue
         suffix, rhs = line.split("=", 1)
-        suffix = re.sub(r"[^0-9A-Za-z]", "", suffix).upper()
+        m_masked = re.search(r"[X*]{4,}(\d{4,6})\b", suffix, flags=re.IGNORECASE)
+        if m_masked:
+            suffix = m_masked.group(1).upper()
+        else:
+            suffix = re.sub(r"[^0-9A-Za-z]", "", suffix).upper()
         parts = [p.strip() for p in rhs.split("|")]
         target = parts[0] if len(parts) > 0 else ""
         counter = parts[1] if len(parts) > 1 else ""
@@ -2188,7 +2196,7 @@ def _detect_page_account_suffix(page_text, known_suffixes=None):
         return None
     upper = page_text.upper()
     search_text = page_text[upper.find("TRANSACTION DETAILS"):] if "TRANSACTION DETAILS" in upper else page_text
-    matches = [m.upper() for m in re.findall(r"X{4,}(\d{4,6})", search_text)]
+    matches = [m.upper() for m in re.findall(r"[X*]{4,}(\d{4,6})", search_text)]
     if known_suffixes:
         for m in matches:
             if m in known_suffixes:
@@ -2236,6 +2244,8 @@ def _extract_excel_rows(raw_bytes, fname, rule):
 def _is_hdfc_cc_statement(pages_text, pkey="auto"):
     if (pkey or "").lower() == "hdfc_cc_pdf":
         return True
+    if (pkey or "auto").lower() != "auto":
+        return False
     joined = "\n".join(pages_text or []).upper()
     if "HDFC BANK CREDIT CARDS" in joined or "CREDIT CARD STATEMENT" in joined:
         return True
@@ -2274,6 +2284,61 @@ def _is_au_cc_statement(pages_text, pkey="auto"):
         or "AU CREDIT CARD" in joined
         or "LIT CREDIT CARD" in joined
         or "AU SMALL FINANCE" in joined
+    )
+
+
+def _is_dbs_cc_statement(pages_text, pkey="auto"):
+    if pkey == "dbs_cc":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    has_dbs = (
+        "DBS SPARK" in joined
+        or "DBS BANK INDIA" in joined
+        or "27AAGCD5838A2ZS" in joined
+    )
+    return has_dbs and (
+        "DOMESTIC TRANSACTIONS" in joined
+        and "AMOUNT IN INR" in joined
+    )
+
+
+def _is_sc_cc_statement(pages_text, pkey="auto"):
+    if pkey == "sc_cc":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    has_sc = (
+        "STANDARD CHARTERED" in joined
+        or "27AABCS4681D2ZD" in joined
+        or "WWW.SC.COM/IN" in joined
+        or "WWW.SC.BANK.IN" in joined
+    )
+    return has_sc and (
+        "CREDIT CARD STATEMENT" in joined
+        and "DATE DESCRIPTION" in joined
+        and "AMOUNT (INR)" in joined
+    )
+
+
+def _is_axis_cc_statement(pages_text, pkey="auto"):
+    if pkey == "axis_cc":
+        return True
+    if pkey != "auto":
+        return False
+    joined = "\n".join((pages_text or [])[:2]).upper()
+    has_axis = (
+        "AXIS BANK" in joined
+        or "AXIS.BANK.IN" in joined
+        or "27AAACU2414K3ZD" in joined
+    )
+    return has_axis and (
+        "ACCOUNT SUMMARY" in joined
+        and "TRANSACTION DETAILS" in joined
+        and "MERCHANT CATEGORY" in joined
+        and "AMOUNT (RS.)" in joined
     )
 
 
@@ -2333,6 +2398,8 @@ _YONO_SBI_PREFIX_RE = re.compile(
 def _is_yono_sbi_statement(pages_text, pkey="auto"):
     if pkey == "yono_sbi":
         return True
+    if pkey != "auto":
+        return False
     first = (pages_text[0] if pages_text else "") or ""
     up = first.upper()
     if "STATE BANK OF INDIA" not in up or "STATEMENT OF ACCOUNT" not in up:
@@ -2471,18 +2538,24 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
     extracted = []
     with pdfplumber.open(pdf_stream) as pdf:
         pages_text = [page.extract_text() or "" for page in pdf.pages]
-        if _is_sbi_cc_statement(pages_text, pkey=pkey):
-            return _extract_sbi_cc_rows(pages_text, rule, mappings, meta=meta)
-        if _is_au_cc_statement(pages_text, pkey=pkey):
-            return _extract_au_cc_rows(pages_text, rule, mappings, meta=meta)
-        if _is_kotak_cc_statement(pages_text, pkey=pkey):
-            return _extract_kotak_cc_rows(pages_text, rule, mappings, meta=meta)
-        if _is_hdfc_cc_statement(pages_text, pkey=pkey):
-            return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_hdfc_bank_statement(pages_text, pkey=pkey):
             return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
         if _is_canara_bank_statement(pages_text, pkey=pkey):
             return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
+        if _is_sbi_cc_statement(pages_text, pkey=pkey):
+            return _extract_sbi_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_au_cc_statement(pages_text, pkey=pkey):
+            return _extract_au_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_axis_cc_statement(pages_text, pkey=pkey):
+            return _extract_axis_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_sc_cc_statement(pages_text, pkey=pkey):
+            return _extract_sc_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_dbs_cc_statement(pages_text, pkey=pkey):
+            return _extract_dbs_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_kotak_cc_statement(pages_text, pkey=pkey):
+            return _extract_kotak_cc_rows(pages_text, rule, mappings, meta=meta)
+        if _is_hdfc_cc_statement(pages_text, pkey=pkey):
+            return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_yono_sbi_statement(pages_text, pkey=pkey):
             return _extract_yono_sbi_rows(pages_text, rule, mappings, meta=meta)
         for page, txt in zip(pdf.pages, pages_text):
@@ -2663,7 +2736,7 @@ def _create_ledger_entry_for_row(log_doc, row):
 
     mut = {}
     util_match_import = None
-    if orig_tx_type == "Expense" or tx_type == "Expense":
+    if tx_type == "Expense":
         util_match_import = _resolve_property_utility_row(
             row.narration, row.tx_date, amt, "Expense", company, ref_no
         )
@@ -2714,6 +2787,8 @@ def _create_ledger_entry_for_row(log_doc, row):
             fam_company = fam_map.family_company
         if not fam_tx_type:
             fam_tx_type = "Settlement Received" if tx_type == "Income" else ("Refund on Behalf" if float(getattr(row, "amount", 0) or 0) < 0 else "Expense Paid on Behalf")
+        elif (getattr(row, "orig_tx_type", None) or "").strip() == "Income" and fam_tx_type == "Expense Paid on Behalf":
+            fam_tx_type = "Settlement Received"
         tx_type = "Family"
 
     if tx_type == "Family" and fam_company:
@@ -2914,6 +2989,12 @@ def _fetch_unread_statement_messages(email_account=None):
 from family_erp.tasks.parsers.indian_banks import (  # noqa: F401
     _AU_CC_DAY_AMT_RE,
     _AU_CC_MON_YR_DC_RE,
+    _AXIS_CC_CARD_NO_RE,
+    _AXIS_CC_TX_LINE_RE,
+    _SC_CC_BILLDESK_LINE_RE,
+    _SC_CC_CARD_NO_RE,
+    _SC_CC_TX_LINE_RE,
+    _DBS_CC_TX_LINE_RE,
     _CANARA_BANK_TX_LINE_RE,
     _HDFC_BANK_TX_LINE_RE,
     _HDFC_TX_LINE_RE,
@@ -2922,6 +3003,9 @@ from family_erp.tasks.parsers.indian_banks import (  # noqa: F401
     _extract_hdfc_cc_rows,
     _extract_sbi_cc_rows,
     _extract_au_cc_rows,
+    _extract_axis_cc_rows,
+    _extract_sc_cc_rows,
+    _extract_dbs_cc_rows,
     _extract_kotak_cc_rows,
     _extract_hdfc_bank_rows,
     _extract_canara_bank_rows,

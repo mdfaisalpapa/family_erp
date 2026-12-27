@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
   const localIsoDate = (d) => {
     const dt = d || new Date();
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -19,7 +26,7 @@
     if (!wrap) return;
     wrap.innerHTML = 'Loading reward points...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_reward_cards', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_reward_cards'), { credentials: 'same-origin' });
       const j = await r.json();
       if (!r.ok || j.exc) { wrap.innerHTML = 'Could not load reward points.'; return; }
       const m = j.message || {};
@@ -90,7 +97,7 @@
       value_per_point: document.getElementById('rw-vpp').value || 0.25, expiry_date: document.getElementById('rw-exp').value || '',
     };
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_reward_card', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_reward_card'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ card_json: JSON.stringify(payload) }),
       });
@@ -104,10 +111,10 @@
 
   window.logRewardPointsPrompt = async function (cid, entryType) {
     const val = await portalPrompt(`Enter points to ${entryType}:`, '500');
-    if (!val || Number(val) <= 0) return;
+    if (!val || !(Number(val) > 0)) return;
     const note = (await portalPrompt('Note (optional):', entryType === 'earn' ? 'Statement earn' : 'Voucher redeem')) || '';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.log_reward_points', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.log_reward_points'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ card_id: cid, delta: Number(val), entry_type: entryType, note }),
       });
@@ -122,7 +129,7 @@
   window.deleteRewardCardUI = async function (cid) {
     if (!(await portalConfirm('Delete this reward card tracker?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.delete_reward_card', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_reward_card'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ card_id: cid }),
       });
@@ -140,7 +147,7 @@
     if (!wrap) return;
     wrap.innerHTML = 'Computing XIRR &amp; FIFO capital gains...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_portfolio_analytics', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_portfolio_analytics'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { wrap.innerHTML = 'Could not load portfolio analytics.'; return; }
@@ -203,7 +210,7 @@
       price: document.getElementById('lt-price').value || 0, amount: document.getElementById('lt-amt').value || 0,
     };
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_investment_lot', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_investment_lot'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ lot_json: JSON.stringify(payload) }),
       });
@@ -216,8 +223,9 @@
   };
 
   window.deleteInvestmentLotUI = async function (lid) {
+    if (!(await portalConfirm('Delete this investment lot?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.delete_investment_lot', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_investment_lot'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin', body: JSON.stringify({ lot_id: lid }),
       });
@@ -248,7 +256,7 @@
     </div>`;
     m.classList.add('open');
     try {
-      const sr = await fetch('/api/method/family_erp.api.portal.get_alert_vs_statement_stats', { credentials: 'same-origin' });
+      const sr = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_alert_vs_statement_stats'), { credentials: 'same-origin' });
       const sj = await sr.json();
       const sm = sj.message || {};
       const stEl = document.getElementById('alert-dedup-stats');
@@ -264,7 +272,7 @@
     const out = document.getElementById('al-test-out');
     if (!out) return;
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.preview_tx_alert_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.preview_tx_alert_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Not recognized as alert.')}</span>`; return; }
@@ -306,7 +314,7 @@
   window.submitOnBehalfDueForm = async function (ev) {
     ev.preventDefault();
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.record_on_behalf_family_due', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.record_on_behalf_family_due'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
         body: JSON.stringify({

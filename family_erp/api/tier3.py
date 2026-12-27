@@ -155,13 +155,20 @@ def _extract_receipt_fields(text):
 			amount = round(max(all_dec), 2)
 
 	iso_date = None
+	import datetime as _dt
 	m_iso = re.search(r"\b(20\d{2})[-/](0[1-9]|1[0-2])[-/](0[1-9]|[12]\d|3[01])\b", text or "")
 	if m_iso:
-		iso_date = f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
-	else:
+		try:
+			iso_date = _dt.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).isoformat()
+		except ValueError:
+			iso_date = None
+	if not iso_date:
 		m_dmy = re.search(r"\b(0?[1-9]|[12]\d|3[01])[-/](0?[1-9]|1[0-2])[-/](20\d{2})\b", text or "")
 		if m_dmy:
-			iso_date = f"{m_dmy.group(3)}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
+			try:
+				iso_date = _dt.date(int(m_dmy.group(3)), int(m_dmy.group(2)), int(m_dmy.group(1))).isoformat()
+			except ValueError:
+				iso_date = None
 
 	vendor = ""
 	for ln in lines[:8]:
@@ -270,10 +277,12 @@ def simulate_rule_replay_90d(pattern, days=90, case_sensitive=0):
 	)
 
 	matched = []
+	matched_count = 0
 	total_amt = 0.0
 	conflict_count = 0
 	for r in sr_rows:
 		if _matches(r.narration):
+			matched_count += 1
 			amt = flt(r.amount)
 			total_amt += amt
 			has_existing_rule = bool(r.notes and "Rule:" in str(r.notes))
@@ -295,7 +304,7 @@ def simulate_rule_replay_90d(pattern, days=90, case_sensitive=0):
 		"pattern": pat,
 		"days": horizon,
 		"scanned_rows": len(sr_rows),
-		"matched_count": len(matched) if len(sr_rows) <= 25 else sum(1 for r in sr_rows if _matches(r.narration)),
+		"matched_count": matched_count,
 		"total_amount": round(total_amt, 2),
 		"conflict_count": conflict_count,
 		"samples": matched,
@@ -315,8 +324,8 @@ def preview_monthly_snapshot():
 @frappe.whitelist(methods=["POST"])
 def send_monthly_snapshot_now():
 	"""Email the monthly household snapshot immediately to enabled Family Portal Users."""
+	from family_erp.api.portal_common import require_system_manager
 	from family_erp.tasks.digest import send_monthly_snapshot
-	company, can_write = _resolve_portal_company()
-	if not can_write:
-		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	company = require_system_manager("Only System Managers can send the monthly snapshot email.")
 	return send_monthly_snapshot(company=company)

@@ -2832,11 +2832,11 @@ def upload_transaction_attachment(voucher_no=None):
 	if not uploaded:
 		frappe.throw(_("No file uploaded."))
 
-	filename = (uploaded.filename or "receipt").strip()
 	import os
+	filename = os.path.basename((uploaded.filename or "receipt").strip()) or "receipt"
 	ext = os.path.splitext(filename)[1].lower()
-	if ext and ext not in ALLOWED_ATTACHMENT_EXTS:
-		frappe.throw(_("Unsupported file type: {0}").format(ext))
+	if not ext or ext not in ALLOWED_ATTACHMENT_EXTS:
+		frappe.throw(_("Unsupported file type: {0}").format(ext or "(none)"))
 
 	content = uploaded.stream.read()
 	if not content:
@@ -3152,7 +3152,18 @@ def save_statement_rule(
 	doc.default_counter_account = default_counter_account or None
 	doc.section_filter = section_filter if section_filter in ("Auto", "Interest & Charges Only", "All Rows") else "Auto"
 	if account_mappings is not None:
-		doc.account_mappings = (account_mappings or "").strip()
+		cleaned_mappings = (account_mappings or "").strip()
+		for raw_line in cleaned_mappings.splitlines():
+			line = raw_line.strip()
+			if not line or line.startswith("#") or "=" not in line:
+				continue
+			_suffix, rhs = line.split("=", 1)
+			parts = [p.strip() for p in rhs.split("|")]
+			for acct in parts[:2]:
+				if not acct or acct.upper() == "SKIP":
+					continue
+				_validate_account_in_company(acct, company, "Mapped Account")
+		doc.account_mappings = cleaned_mappings
 	doc.save(ignore_permissions=True)
 
 	matched_logs = []

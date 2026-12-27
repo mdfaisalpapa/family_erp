@@ -520,21 +520,15 @@
       if (openModals.length) {
         openModals[openModals.length - 1].classList.remove('open');
       } else {
-        closeCommandPalette();
+        const em = document.getElementById('stmt-email-modal');
+        const lm = document.getElementById('stmt-link-accounts-modal');
+        if (em && em.style.display === 'flex') em.style.display = 'none';
+        else if (lm && lm.style.display === 'flex') lm.style.display = 'none';
+        else closeCommandPalette();
       }
       return;
     }
     if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === '/') {
-      e.preventDefault();
-      showTab('transactions');
-      setTimeout(() => { document.getElementById('tx-search')?.focus(); }, 60);
-    } else if (e.key.toLowerCase() === 'n') {
-      if (typeof openTxModal === 'function' && (document.querySelector('#tab-dashboard.active') || document.querySelector('#tab-transactions.active'))) {
-        e.preventDefault();
-        openTxModal();
-      }
-    }
   });
 
   window.openTxModalForAccount = async function (acctName) {
@@ -620,6 +614,10 @@
       document.getElementById('pe-prop-name-input').value = '';
       document.getElementById('pe-prop-name-input').required = true;
     }
+    const mbEl = document.getElementById('pe-managed-by');
+    if (mbEl) mbEl.value = '';
+    const tpEl = document.getElementById('pe-tneb-payer');
+    if (tpEl) tpEl.value = '';
     document.getElementById('pe-type').value = 'Independent House';
     document.getElementById('pe-prop-tax').value = '';
     document.getElementById('pe-water-tax').value = '';
@@ -1472,7 +1470,7 @@
       if (typeof _syncTxTypePillsUI === 'function') _syncTxTypePillsUI();
       if (typeof loadTransactions === 'function') loadTransactions(false);
     } else {
-      const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${v.tx_type || ''}"]`);
+      const pill = document.querySelector(`#tx-type-pills .pill-btn[data-type="${(window.CSS && CSS.escape) ? CSS.escape(v.tx_type || '') : String(v.tx_type || '').replace(/["\\]/g, '')}"]`);
       if (typeof setTxTypeFilter === 'function') setTxTypeFilter(v.tx_type || '', pill);
       else if (typeof loadTransactions === 'function') loadTransactions(false);
     }
@@ -2176,7 +2174,7 @@
         if (ev.type === 'created') {
           return `<div class="history-event"><div><strong>Created</strong> by ${esc(ev.by || 'system')}</div><div style="font-size:0.71rem;color:var(--text-muted);">${esc(dt)}</div></div>`;
         }
-        const diffHtml = (ev.changes || []).map((c) => `<div style="font-size:0.74rem;margin-top:0.15rem;"><span style="color:var(--text-muted);">${esc(c.field)}:</span> ${c.old ? `<span style="text-decoration:line-through;opacity:0.7;">${esc(c.old)}</span> &rarr; ` : ''}<strong>${esc(c.new || '(empty)')}</strong></div>`).join('');
+        const diffHtml = (ev.changes || []).map((c) => `<div style="font-size:0.74rem;margin-top:0.15rem;"><span style="color:var(--text-muted);">${esc(c.field)}:</span> ${(c.old !== '' && c.old != null) ? `<span style="text-decoration:line-through;opacity:0.7;">${esc(c.old)}</span> &rarr; ` : ''}<strong>${esc(c.new || '(empty)')}</strong></div>`).join('');
         return `<div class="history-event"><div><strong>Updated</strong> by ${esc(ev.by || 'user')} <span style="font-size:0.71rem;color:var(--text-muted);">&middot; ${esc(dt)}</span></div>${diffHtml}</div>`;
       }).join('');
     } catch (_) {
@@ -2276,7 +2274,7 @@
     now.setHours(0, 0, 0, 0);
     const buckets = { cur: 0, d30: 0, d60: 0, d60p: 0 };
     unpaid.forEach((b) => {
-      const dt = b.posting_date ? new Date(b.posting_date) : now;
+      const dt = b.posting_date ? new Date(String(b.posting_date).slice(0, 10) + 'T00:00:00') : now;
       const days = Math.max(0, Math.floor((now - dt) / 86400000));
       const amt = Number(b.outstanding_amount || 0);
       if (days <= 7) buckets.cur += amt;

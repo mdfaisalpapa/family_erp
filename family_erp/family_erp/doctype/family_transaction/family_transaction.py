@@ -61,21 +61,25 @@ class FamilyTransaction(Document):
 		if not self.counterparty_account:
 			frappe.throw(_("Family Expense / Bank Account (Counterparty Account) is required."))
 
-		funding_company = frappe.db.get_value("Account", self.funding_account, "company")
-		if funding_company != self.primary_company:
+		funding_meta = frappe.db.get_value("Account", self.funding_account, ["company", "is_group"], as_dict=True)
+		if not funding_meta or funding_meta.company != self.primary_company:
 			frappe.throw(
 				_(
 					"Funding Account '{0}' does not belong to Primary Company '{1}' (belongs to '{2}')."
-				).format(self.funding_account, self.primary_company, funding_company)
+				).format(self.funding_account, self.primary_company, funding_meta.company if funding_meta else None)
 			)
+		if funding_meta.is_group:
+			frappe.throw(_("Funding Account '{0}' cannot be a group account.").format(self.funding_account))
 
-		counterparty_company = frappe.db.get_value("Account", self.counterparty_account, "company")
-		if counterparty_company != self.family_company:
+		cp_meta = frappe.db.get_value("Account", self.counterparty_account, ["company", "is_group"], as_dict=True)
+		if not cp_meta or cp_meta.company != self.family_company:
 			frappe.throw(
 				_(
 					"Counterparty Account '{0}' does not belong to Family Company '{1}' (belongs to '{2}')."
-				).format(self.counterparty_account, self.family_company, counterparty_company)
+				).format(self.counterparty_account, self.family_company, cp_meta.company if cp_meta else None)
 			)
+		if cp_meta.is_group:
+			frappe.throw(_("Counterparty Account '{0}' cannot be a group account.").format(self.counterparty_account))
 
 	def on_submit(self):
 		mapping = self.fetch_mapping()

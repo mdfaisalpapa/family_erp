@@ -389,7 +389,8 @@ def seed_budgets_from_median(top_n=10):
 			mo_vals = [max(0.0, v) for v in mb.values()]
 		mo_med = _median(mo_vals) if mo_vals else 0.0
 		# Round up to nearest ₹500 (minimum ₹500)
-		limit_amt = max(500.0, round((mo_med + 249.0) / 500.0) * 500.0)
+		import math
+		limit_amt = max(500.0, float(math.ceil(mo_med / 500.0) * 500))
 		doc = frappe.get_doc({
 			"doctype": "Family Budget Limit",
 			"company": company,

@@ -10,10 +10,17 @@ class PlannedTransaction(Document):
 
     @frappe.whitelist()
     def create_journal_entry(self, payment_account: str, posting_date: str | None = None):
+        self.check_permission("write")
         if self.linked_journal_entry:
             frappe.throw(f"Already linked to Journal Entry {self.linked_journal_entry}.")
         if not payment_account:
             frappe.throw("Payment Account is required.")
+        pay_meta = frappe.db.get_value("Account", payment_account, ["company", "is_group"], as_dict=True)
+        if not pay_meta or pay_meta.company != self.company or pay_meta.is_group:
+            frappe.throw("Payment Account must be a non-group account belonging to this company.")
+        tgt_meta = frappe.db.get_value("Account", self.target_account, ["company", "is_group"], as_dict=True)
+        if not tgt_meta or tgt_meta.company != self.company or tgt_meta.is_group:
+            frappe.throw("Target Account must be a non-group account belonging to this company.")
 
         post_dt = posting_date or today()
         amt = flt(self.amount)

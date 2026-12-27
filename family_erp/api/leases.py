@@ -568,8 +568,10 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 	is_managed = bool(manager_co and owner_co and manager_co != owner_co)
 
 	prev_user = frappe.session.user
+	sp_name = "mark_tenant_bill_paid_sp"
 	try:
 		frappe.set_user("Administrator")
+		frappe.db.savepoint(sp_name)
 		si_status = frappe.db.get_value(
 			"Sales Invoice", bill.sales_invoice, ["docstatus", "status", "outstanding_amount"], as_dict=True
 		)
@@ -634,6 +636,9 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 			out["managed_by_company"] = manager_co
 			out["manager_journal_entry"] = manager_je_name
 		return out
+	except Exception:
+		frappe.db.rollback(save_point=sp_name)
+		raise
 	finally:
 		frappe.set_user(prev_user)
 

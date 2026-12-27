@@ -165,7 +165,7 @@ def get_tneb_readings(limit=500, month=None, company=None):
 		if len(month) == 7 and "-" in month:
 			start_date = f"{month}-01"
 			end_date = frappe.utils.get_last_day(start_date)
-			filters["due_date"] = ["between", [start_date, str(end_date)]]
+			filters["assessment_date"] = ["between", [start_date, str(end_date)]]
 
 	rows = frappe.get_list(
 		"TNEB Meter Reading",
@@ -187,6 +187,6 @@ def get_tneb_readings(limit=500, month=None, company=None):
 			"receipt_no",
 		],
 		order_by="assessment_date desc, service_no asc",
-		limit_page_length=int(limit or 500),
+		limit_page_length=min(max(frappe.utils.cint(limit or 500), 1), 2000),
 	)
 	return {"ok": True, "company": portal_company, "readings": rows}

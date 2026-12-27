@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
 
   // ---------- 1. Section-wise Indian Tax Readiness Pack + CA Export ZIP ----------
   window.loadTaxPack = async function (fy) {
@@ -16,7 +23,7 @@
     wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.82rem;">Computing FY tax schedule...</div>';
     try {
       const qs = chosenFy ? `?fy=${encodeURIComponent(chosenFy)}` : '';
-      const r = await fetch(`/api/method/family_erp.api.portal.get_indian_tax_pack${qs}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_indian_tax_pack${qs}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { wrap.innerHTML = 'Could not load tax pack.'; return; }
@@ -82,7 +89,7 @@
     if (!listEl) return;
     listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.82rem;">Loading holdings...</div>';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_manual_holdings', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_manual_holdings'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { listEl.innerHTML = 'Could not load holdings.'; return; }
@@ -187,7 +194,7 @@
       units: (document.getElementById('hd-units') || {}).value || 0,
     };
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_manual_holding', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_manual_holding'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -206,7 +213,7 @@
   window.deleteHoldingUI = async function (hid) {
     if (!(await portalConfirm('Delete this holding?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.delete_manual_holding', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_manual_holding'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',

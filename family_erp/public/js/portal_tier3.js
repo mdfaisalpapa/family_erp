@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
 
   // ---------- 1. Year-over-Year (YoY) Variance Comparison ----------
   window.loadYoyVariance = async function (fy) {
@@ -16,7 +23,7 @@
     wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.82rem;">Computing YoY variance...</div>';
     try {
       const qs = chosenFy ? `?fy=${encodeURIComponent(chosenFy)}` : '';
-      const r = await fetch(`/api/method/family_erp.api.portal.get_yoy_variance${qs}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_yoy_variance${qs}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { wrap.innerHTML = 'Could not load YoY comparison.'; return; }
@@ -92,7 +99,7 @@
     const reader = new FileReader();
     reader.onload = async () => {
       try {
-        const r = await fetch('/api/method/family_erp.api.portal.scan_receipt_for_autofill', {
+        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.scan_receipt_for_autofill'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
           credentials: 'same-origin',
@@ -207,7 +214,7 @@
     if (!out) return;
     out.textContent = 'Scanning statements...';
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.simulate_rule_replay_90d?pattern=${encodeURIComponent(pat)}&days=${days}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.simulate_rule_replay_90d?pattern=${encodeURIComponent(pat)}&days=${days}`), { credentials: 'same-origin' });
       const j = await r.json();
       if (!r.ok || j.exc) {
         const msg = (j && (j.exception || j._server_messages)) || `HTTP ${r.status}`;
@@ -257,7 +264,7 @@
     if (typeof window.checkEmailDigestStatusInto === 'function') window.checkEmailDigestStatusInto('monthly-snapshot-smtp-status');
     const body = document.getElementById('monthly-snapshot-body');
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.preview_monthly_snapshot', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.preview_monthly_snapshot'), { credentials: 'same-origin' });
       const j = await r.json();
       if (!r.ok || j.exc) {
         if (body) body.textContent = 'Could not load preview.';
@@ -274,7 +281,7 @@
 
   window.sendMonthlySnapshotNowUI = async function () {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.send_monthly_snapshot_now', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.send_monthly_snapshot_now'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',

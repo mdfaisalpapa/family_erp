@@ -351,3 +351,170 @@ class TestEmailStatements(unittest.TestCase):
         self.assertEqual(row1.notes, "")
         self.assertEqual(row2.stage_status, "Error")
         self.assertEqual(log_doc.status, "Partial")
+
+    def test_axis_cc_detection_and_parsing(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_axis_cc_rows, _is_axis_cc_statement
+
+        page_text = "\n".join([
+            "Airtel Axis Bank Rupay Credit Card",
+            "MOHAMMED FAISAL",
+            "Account Summary",
+            "DATE TRANSACTION DETAILS MERCHANT CATEGORY AMOUNT (Rs.)",
+            "Card No: 653036******6866 Name MOHAMMED FAISAL",
+            "29/10/2026 BBPS PAYMENT RECEIVED - HD016301BAMAAAEOJBC7 649.00 Cr",
+            "29/10/2026 UPI/P K TRADERS/Q176000360@YBL/FAISALPAPA-13@OK DEPT STORES 200.00 Dr",
+            "07/11/2026 CASHBACK CREDIT OCT26-BASE 1%:7 7.00 Cr",
+            "Card No: 451457******0169 Name MOHAMMED FAISAL",
+            "01/07/2026 PAYMENT TRANSFERRED TO 6866 23.65 Dr",
+            "**** End of Statement ****",
+            "axis.bank.in/support",
+        ])
+        self.assertTrue(_is_axis_cc_statement([page_text]))
+
+        rule = SimpleNamespace(date_format="DD/MM/YYYY", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        mappings = {
+            "6866": {"target_account": "Credit Card - Axis Airtel - FH", "default_counter_account": "", "skip": False},
+            "0169": {"target_account": "Credit Card - Axis MyZone - FH", "default_counter_account": "", "skip": False},
+        }
+        meta = {}
+        rows = _extract_axis_cc_rows([page_text], rule, mappings, meta=meta)
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(meta["detected_suffixes"], ["6866", "0169"])
+
+        self.assertEqual(rows[0]["tx_date"], "2026-10-29")
+        self.assertEqual(rows[0]["tx_type"], "Income")
+        self.assertEqual(rows[0]["amount"], 649.0)
+        self.assertEqual(rows[0]["reference_no"], "HD016301BAMAAAEOJBC7")
+        self.assertEqual(rows[0]["target_account"], "Credit Card - Axis Airtel - FH")
+
+        self.assertEqual(rows[1]["tx_date"], "2026-10-29")
+        self.assertEqual(rows[1]["tx_type"], "Expense")
+        self.assertEqual(rows[1]["amount"], 200.0)
+        self.assertEqual(rows[1]["target_account"], "Credit Card - Axis Airtel - FH")
+
+        self.assertEqual(rows[2]["tx_type"], "Income")
+        self.assertEqual(rows[2]["amount"], 7.0)
+
+        self.assertEqual(rows[3]["tx_date"], "2026-07-01")
+        self.assertEqual(rows[3]["tx_type"], "Expense")
+        self.assertEqual(rows[3]["amount"], 23.65)
+        self.assertEqual(rows[3]["target_account"], "Credit Card - Axis MyZone - FH")
+
+    def test_sc_cc_detection_and_parsing(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_sc_cc_rows, _is_sc_cc_statement
+
+        page1 = "\n".join([
+            "Credit Card Statement",
+            "MOHAMMED FAISAL Credit Card Account Number : 1010000005933671",
+            "Super Value Titanium Mastercard 554623XXXXXX4116",
+            "Date Description Transaction Reference Rewards Type Amount (INR)",
+            "040326 CUR3XEK1DRKZW9 - Bill Desk 0 001 1010.00 CR",
+            "Payment",
+            "Super Value Titanium Mastercard 554623XXXXXX7224",
+            "Date Description Transaction Reference Rewards Type Amount (INR)",
+            "070326 THE ELITE PETROL SERV, 75503726067039182045809 51 001 1010.00",
+            "CHENNAI",
+            "REWARDS POINTS SUMMARY",
+        ])
+        page2 = "Credit Cards GSTN: 27AABCS4681D2ZD"
+        self.assertTrue(_is_sc_cc_statement([page1, page2]))
+
+        rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        meta = {}
+        rows = _extract_sc_cc_rows([page1, page2], rule, {}, meta=meta)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["tx_date"], "2026-03-04")
+        self.assertEqual(rows[0]["tx_type"], "Income")
+        self.assertEqual(rows[0]["amount"], 1010.0)
+        self.assertEqual(rows[0]["reference_no"], "CUR3XEK1DRKZW9")
+        self.assertIn("Bill Desk Payment", rows[0]["narration"])
+
+        self.assertEqual(rows[1]["tx_date"], "2026-03-07")
+        self.assertEqual(rows[1]["tx_type"], "Expense")
+        self.assertEqual(rows[1]["amount"], 1010.0)
+        self.assertEqual(rows[1]["reference_no"], "75503726067039182045809")
+        self.assertIn("CHENNAI", rows[1]["narration"])
+
+    def test_dbs_cc_detection_and_parsing(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_dbs_cc_rows, _is_dbs_cc_statement
+
+        page1 = "\n".join([
+            "CREDIT CARD STATEMENT",
+            "Hello! We hope your DBS Spark Credit Card has been making way for more joy",
+            "Card No: 451487******3443",
+            "DOMESTIC TRANSACTIONS",
+            "Date Transaction ID Transaction Description Amount in INR Cash Points",
+            "18-02-2026 74012566049606001577525 RAZ*VIVERATI INTERACTI, HTTPS://POSHV, IN 1.00 Dr",
+            "06-03-2026 HD016064BAKAAAD7D0CG Digital Payment - HD016064BAKAAAD7D0CG 116.82 Cr",
+            "Download Now",
+        ])
+        self.assertTrue(_is_dbs_cc_statement([page1]))
+        rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        rows = _extract_dbs_cc_rows([page1], rule, {})
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]["tx_date"], "2026-02-18")
+        self.assertEqual(rows[0]["tx_type"], "Expense")
+        self.assertEqual(rows[0]["amount"], 1.0)
+        self.assertEqual(rows[0]["reference_no"], "74012566049606001577525")
+        self.assertEqual(rows[1]["tx_date"], "2026-03-06")
+        self.assertEqual(rows[1]["tx_type"], "Income")
+        self.assertEqual(rows[1]["amount"], 116.82)
+        self.assertEqual(rows[1]["reference_no"], "HD016064BAKAAAD7D0CG")
+
+    def test_axis_cc_alphanumeric_ref_no_crash(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_axis_cc_rows
+
+        page_text = "\n".join([
+            "AXIS BANK",
+            "ACCOUNT SUMMARY",
+            "Card No: 451457******6866 Name MOHAMMED FAISAL",
+            "TRANSACTION DETAILS",
+            "DATE TRANSACTION DETAILS MERCHANT CATEGORY AMOUNT (Rs.)",
+            "12/11/2026 AMAZON PAY TXN74012566049606001 SHOPPING 499.00 Dr",
+            "**** End of Statement ****",
+        ])
+        rule = SimpleNamespace(date_format="DD/MM/YYYY", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        rows = _extract_axis_cc_rows([page_text], rule, {})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["reference_no"], "TXN74012566049606001")
+
+    def test_hdfc_cc_with_account_mapping_override(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_hdfc_cc_rows
+
+        page_text = "\n".join([
+            "HDFC BANK CREDIT CARDS",
+            "Card No: 437546XXXXXX1234",
+            "05/12/2026| 10:30 SWIGGY BANGALORE C 450.00 l",
+        ])
+        rule = SimpleNamespace(date_format="DD/MM/YYYY", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        mappings = {"1234": {"target_account": "Credit Card - HDFC - FH", "default_counter_account": "", "skip": False}}
+        rows = _extract_hdfc_cc_rows([page_text], rule, mappings)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["target_account"], "Credit Card - HDFC - FH")
+
+    def test_dbs_cc_international_transactions(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _extract_dbs_cc_rows
+
+        page1 = "\n".join([
+            "DBS SPARK",
+            "Card No: 451487******3443",
+            "INTERNATIONAL TRANSACTIONS",
+            "Date Transaction ID Transaction Description Amount in INR Cash Points",
+            "20-02-2026 74012566049606001577999 OPENAI, SAN FRANCISCO, US 1750.00 Dr",
+            "Download Now",
+        ])
+        rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
+        rows = _extract_dbs_cc_rows([page1], rule, {})
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["amount"], 1750.0)
+        self.assertEqual(rows[0]["tx_date"], "2026-02-20")
+
+    def test_tx_alert_date_skips_invalid_match(self):
+        from family_erp.tasks.parsers.tx_alerts import _parse_alert_date
+        self.assertEqual(_parse_alert_date("Order 99/99/2026 debited on 19/12/2026", fallback="2026-01-01"), "2026-12-19")

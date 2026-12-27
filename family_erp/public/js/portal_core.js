@@ -47,11 +47,45 @@
     }
   }
 
+  function apiUrl(methodOrPath, params) {
+    var path = String(methodOrPath || '');
+    if (path.indexOf('/') !== 0) {
+      path = '/api/method/family_erp.api.portal.' + path;
+    }
+    var isPreview = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(root.IS_ADMIN_PREVIEW);
+    var comp = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (root.PORTAL_COMPANY || '');
+    var qIdx = path.indexOf('?');
+    var base = qIdx >= 0 ? path.slice(0, qIdx) : path;
+    var sp = new URLSearchParams(qIdx >= 0 ? path.slice(qIdx + 1) : '');
+    if (params && typeof params === 'object') {
+      Object.keys(params).forEach(function (k) {
+        if (params[k] !== undefined && params[k] !== null && params[k] !== '') {
+          sp.set(k, params[k]);
+        }
+      });
+    }
+    if (isPreview && comp && !sp.has('company')) {
+      sp.set('company', comp);
+    }
+    var qs = sp.toString();
+    return qs ? (base + '?' + qs) : base;
+  }
+
+  function safeUrl(u) {
+    var s = String(u == null ? '' : u).trim();
+    if (!s) return '';
+    if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) return s;
+    if (/^https?:\/\//i.test(s)) return s;
+    return '';
+  }
+
   root.FamilyPortalCore = {
     esc: esc,
     escJs: escJs,
     inr: inr,
     getCsrf: getCsrf,
-    toast: toast
+    toast: toast,
+    apiUrl: apiUrl,
+    safeUrl: safeUrl
   };
 })(typeof window !== 'undefined' ? window : globalThis);

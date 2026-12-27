@@ -216,11 +216,13 @@ def get_indian_tax_pack(fy=None):
 
 
 def _rows_to_csv_bytes(headers, rows):
+	from family_erp.api.tools import _safe_csv_cell
+
 	buf = io.StringIO()
 	writer = csv.writer(buf)
-	writer.writerow(headers)
+	writer.writerow([_safe_csv_cell(h) for h in headers])
 	for r in rows:
-		writer.writerow(r)
+		writer.writerow([_safe_csv_cell(c) for c in r])
 	return buf.getvalue().encode("utf-8-sig")
 
 

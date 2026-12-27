@@ -34,11 +34,16 @@ def _clean_float(raw: str | None) -> float:
 def _dmy_to_iso(raw: str | None) -> str:
     if not raw:
         return ""
+    import datetime
+
     m = re.match(r"^\s*(\d{2})[-/](\d{2})[-/](\d{4})\s*$", str(raw))
     if not m:
         return ""
-    d, mo, y = m.groups()
-    return f"{y}-{mo}-{d}"
+    d, mo, y = (int(x) for x in m.groups())
+    try:
+        return datetime.date(y, mo, d).isoformat()
+    except ValueError:
+        return ""
 
 
 def is_sbi_loan_statement_text(text: str) -> bool:
@@ -206,11 +211,13 @@ def _resolve_local_path(file_path_or_url: str) -> str:
 
     if not file_path_or_url:
         return ""
-    if os.path.isabs(file_path_or_url) and os.path.exists(file_path_or_url):
-        return file_path_or_url
-    rel = file_path_or_url.lstrip("/")
-    cand = frappe.get_site_path(rel)
-    if os.path.exists(cand):
+    site_root = os.path.realpath(frappe.get_site_path())
+    if os.path.isabs(file_path_or_url):
+        cand = os.path.realpath(file_path_or_url)
+    else:
+        rel = file_path_or_url.lstrip("/")
+        cand = os.path.realpath(frappe.get_site_path(rel))
+    if (cand == site_root or cand.startswith(site_root + os.sep)) and os.path.isfile(cand):
         return cand
     return ""
 

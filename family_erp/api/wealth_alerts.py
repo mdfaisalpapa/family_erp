@@ -188,7 +188,10 @@ def compute_xirr(cashflows):
 
 def compute_fifo_gains(lots):
 	"""Compute FIFO realized STCG (<=365d) vs LTCG (>365d) and total dividends from lots."""
-	ordered = sorted(lots, key=lambda x: str(x.get("date") or ""))
+	ordered = sorted(
+		lots,
+		key=lambda x: (str(x.get("date") or ""), 0 if str(x.get("lot_type") or "Buy").title() == "Buy" else 1),
+	)
 	buy_queues = {}
 	stcg = 0.0
 	ltcg = 0.0

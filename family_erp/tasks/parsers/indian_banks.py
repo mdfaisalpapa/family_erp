@@ -12,6 +12,30 @@ _AU_CC_MON_YR_DC_RE = re.compile(
     r"^(?P<mon>[A-Za-z]{3})\s+(?P<yr>\d{2})\s+(?P<dc>Dr|Cr)(?:\s+.*)?$",
     flags=re.IGNORECASE,
 )
+_AXIS_CC_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Dr|Cr)$",
+    flags=re.IGNORECASE,
+)
+_AXIS_CC_CARD_NO_RE = re.compile(
+    r"Card\s+No:\s*[0-9*X]*[*X]{4,}(\d{4,6})\b",
+    flags=re.IGNORECASE,
+)
+_SC_CC_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{6})\s+(?P<body>.+?)\s+(?P<ref>[0-9]{15,})\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3})\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
+    flags=re.IGNORECASE,
+)
+_SC_CC_BILLDESK_LINE_RE = re.compile(
+    r"^(?P<date>\d{6})\s+(?P<ref>[0-9A-Z]+)\s*-\s*(?P<body>.+?)\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3})\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
+    flags=re.IGNORECASE,
+)
+_SC_CC_CARD_NO_RE = re.compile(
+    r"(\d{6}[X*]{4,}(\d{4}))\b",
+    flags=re.IGNORECASE,
+)
+_DBS_CC_TX_LINE_RE = re.compile(
+    r"^(?P<date>\d{2}-\d{2}-\d{4})\s+(?P<ref>[0-9A-Z]+)\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Cr|Dr)(?:\s+.*)?$",
+    flags=re.IGNORECASE,
+)
 _CANARA_BANK_TX_LINE_RE = re.compile(
     r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+(?:(?P<body>.*?)\s+)?(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
 )
@@ -32,6 +56,7 @@ _SBI_CC_TX_LINE_RE = re.compile(
 
 def _helpers():
 	from family_erp.tasks.email_statements import (
+		_SectionRuleProxy,
 		_clean_hdfc_body,
 		_detect_page_account_suffix,
 		_effective_section_filter,
@@ -39,11 +64,11 @@ def _helpers():
 		_parse_amount_val,
 		_parse_date_val,
 	)
-	return _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val
+	return _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _SectionRuleProxy
 
 
 def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _SectionRuleProxy = _helpers()
     debit_type = (getattr(rule, "debit_tx_type", None) or "Expense").strip()
     credit_type = (getattr(rule, "credit_tx_type", None) or "Income").strip()
     date_fmt = getattr(rule, "date_format", None) or "auto"
@@ -235,7 +260,7 @@ def _extract_hdfc_infinia_reward_row(pages_text, rule):
 
 
 def _extract_sbi_cc_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     from datetime import datetime
 
     date_fmt = getattr(rule, "date_format", "auto") or "auto"
@@ -303,8 +328,9 @@ def _extract_sbi_cc_rows(pages_text, rule, mappings, meta=None):
     return extracted
 
 
+
 def _extract_au_cc_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     from datetime import datetime
 
     date_fmt = getattr(rule, "date_format", "auto") or "auto"
@@ -379,8 +405,9 @@ def _extract_au_cc_rows(pages_text, rule, mappings, meta=None):
     return extracted
 
 
+
 def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     from datetime import datetime
 
     date_fmt = getattr(rule, "date_format", "auto") or "auto"
@@ -460,8 +487,9 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
     return extracted
 
 
+
 def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     date_fmt = getattr(rule, "date_format", "auto") or "auto"
     debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
     credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
@@ -559,7 +587,7 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
 
 
 def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
-    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val = _helpers()
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     from datetime import datetime
 
     debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
@@ -658,6 +686,315 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
             current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
             extracted.append(current_item)
 
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
+def _extract_axis_cc_rows(pages_text, rule, mappings, meta=None):
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
+    from datetime import datetime
+
+    date_fmt = getattr(rule, "date_format", "auto") or "auto"
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+    in_table = False
+
+    stop_prefixes = (
+        "**** END OF STATEMENT",
+        "END OF STATEMENT",
+        "CASHBACK DETAILS",
+        "IMPORTANT MESSAGE",
+        "CONTACT US",
+        "SCHEDULE OF CHARGES",
+        "FINANCE CHARGE CALCULATION",
+        "PAGE :",
+    )
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings and current_suffix is None:
+                current_suffix = detected
+
+        for raw_ln in page_txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            up = ln.upper()
+            if "TRANSACTION DETAILS" in up and "AMOUNT" in up:
+                in_table = True
+                continue
+            if any(up.startswith(p) for p in stop_prefixes):
+                in_table = False
+                continue
+
+            m_card = _AXIS_CC_CARD_NO_RE.search(ln)
+            if m_card:
+                suf = m_card.group(1).upper()
+                if suf not in detected_suffixes:
+                    detected_suffixes.append(suf)
+                if mappings:
+                    current_suffix = suf
+                continue
+
+            if not in_table:
+                continue
+
+            override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+            if override and override.get("skip"):
+                continue
+
+            m = _AXIS_CC_TX_LINE_RE.match(ln)
+            if not m:
+                continue
+            raw_dt = m.group("date").strip()
+            try:
+                tx_dt = _parse_date_val(raw_dt, "DD/MM/YYYY" if date_fmt == "auto" else date_fmt)
+            except Exception:
+                try:
+                    tx_dt = datetime.strptime(raw_dt, "%d/%m/%Y").date().isoformat()
+                except Exception:
+                    continue
+            amt = _parse_amount_val(m.group("amt"))
+            if amt is None or amt <= 0:
+                continue
+            body = re.sub(r"\s+", " ", m.group("body")).strip()
+            is_credit = m.group("dc").lower() == "cr"
+            tx_type = credit_type if is_credit else debit_type
+            ref_no = ""
+            m_bbps = re.search(r"BBPS\s+PAYMENT\s+RECEIVED\s*-\s*([0-9A-Z]+)", body, flags=re.IGNORECASE)
+            if m_bbps:
+                ref_no = m_bbps.group(1)
+            else:
+                m_cradj = re.search(r"UPICC/CRADJ/([0-9A-Z]+)/", body, flags=re.IGNORECASE)
+                if m_cradj:
+                    ref_no = m_cradj.group(1)
+                else:
+                    m_ref = re.search(r"\b(?=[0-9A-Z]*\d)[0-9A-Z]{16,}\b", body)
+                    if m_ref:
+                        ref_no = m_ref.group(0)
+            item = {
+                "tx_date": tx_dt,
+                "value_date": tx_dt,
+                "tx_type": tx_type,
+                "amount": amt,
+                "narration": body[:240],
+                "reference_no": ref_no,
+                "balance_after": None,
+            }
+            if override:
+                item["target_account"] = override["target_account"]
+                if override.get("default_counter_account"):
+                    item["suggested_account"] = override["default_counter_account"]
+            extracted.append(item)
+
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
+def _extract_sc_cc_rows(pages_text, rule, mappings, meta=None):
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
+    from datetime import datetime
+
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+    in_table = False
+
+    stop_prefixes = (
+        "REWARDS POINTS SUMMARY",
+        "^TOTAL PAYMENT DUE",
+        "DISCLAIMER",
+        "MOST IMPORTANT TERMS",
+    )
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        lines = [ln.strip() for ln in page_txt.splitlines() if ln.strip()]
+        idx = 0
+        while idx < len(lines):
+            ln = lines[idx]
+            up = ln.upper()
+            if any(up.startswith(p) for p in stop_prefixes):
+                in_table = False
+                break
+            if "DATE DESCRIPTION" in up and "AMOUNT (INR)" in up:
+                in_table = True
+                idx += 1
+                continue
+            m_card = _SC_CC_CARD_NO_RE.search(ln)
+            if m_card and ("MASTERCARD" in up or "VISA" in up or "SUPER VALUE" in up or "ULTIMATE" in up or "PLATINUM" in up or "SMART" in up or "REWARDS" in up):
+                suf = m_card.group(2).upper()
+                if suf not in detected_suffixes:
+                    detected_suffixes.append(suf)
+                if mappings:
+                    current_suffix = suf
+                idx += 1
+                continue
+            if not in_table:
+                idx += 1
+                continue
+
+            override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+            if override and override.get("skip"):
+                idx += 1
+                continue
+
+            m = _SC_CC_TX_LINE_RE.match(ln)
+            is_billdesk = False
+            if not m:
+                m = _SC_CC_BILLDESK_LINE_RE.match(ln)
+                is_billdesk = bool(m)
+            if m:
+                raw_dt = m.group("date").strip()
+                try:
+                    tx_dt = datetime.strptime(raw_dt, "%d%m%y").date().isoformat()
+                except Exception:
+                    idx += 1
+                    continue
+                amt = _parse_amount_val(m.group("amt"))
+                if amt is None or amt <= 0:
+                    idx += 1
+                    continue
+                ref_no = (m.group("ref") or "").strip()
+                body = re.sub(r"\s+", " ", (m.group("body") or "")).strip()
+                if is_billdesk and ref_no:
+                    body = f"{ref_no} - {body}"
+                # Attach single-line wrapped continuation (e.g. "CHENNAI", "Payment")
+                if idx + 1 < len(lines):
+                    nxt = lines[idx + 1]
+                    nxt_up = nxt.upper()
+                    if (
+                        not _SC_CC_TX_LINE_RE.match(nxt)
+                        and not _SC_CC_BILLDESK_LINE_RE.match(nxt)
+                        and not _SC_CC_CARD_NO_RE.search(nxt)
+                        and not any(nxt_up.startswith(p) for p in stop_prefixes)
+                        and "REWARDS INTERNATIONAL" not in nxt_up
+                        and "DATE DESCRIPTION" not in nxt_up
+                        and "EARNED AMOUNT" not in nxt_up
+                    ):
+                        body = f"{body} {nxt}".strip()
+                        idx += 1
+                is_credit = bool(m.group("cr")) or "BILL DESK PAYMENT" in body.upper()
+                tx_type = credit_type if is_credit else debit_type
+                item = {
+                    "tx_date": tx_dt,
+                    "value_date": tx_dt,
+                    "tx_type": tx_type,
+                    "amount": amt,
+                    "narration": body[:240],
+                    "reference_no": ref_no,
+                    "balance_after": None,
+                }
+                if override:
+                    item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        item["suggested_account"] = override["default_counter_account"]
+                extracted.append(item)
+            idx += 1
+
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
+    if isinstance(meta, dict):
+        meta["detected_suffixes"] = detected_suffixes
+    return extracted
+
+
+def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
+    _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
+    from datetime import datetime
+
+    debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
+    credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
+    extracted = []
+    detected_suffixes = []
+    current_suffix = None
+    in_table = False
+
+    stop_prefixes = (
+        "DOWNLOAD NOW",
+        "NEVER SHARE YOUR CARD",
+        "IN CASE OF A NO COST",
+        "OUR 24*7 CUSTOMER CARE",
+    )
+
+    for page_txt in (pages_text or []):
+        if not page_txt or not page_txt.strip():
+            continue
+        detected = _detect_page_account_suffix(page_txt, mappings.keys() if mappings else None)
+        if detected:
+            if detected not in detected_suffixes:
+                detected_suffixes.append(detected)
+            if mappings:
+                current_suffix = detected
+        override = mappings.get(current_suffix) if (mappings and current_suffix) else None
+        if override and override.get("skip"):
+            continue
+
+        for raw_ln in page_txt.splitlines():
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            up = ln.upper()
+            if (
+                "DOMESTIC TRANSACTIONS" in up
+                or "INTERNATIONAL TRANSACTIONS" in up
+                or ("DATE TRANSACTION ID" in up and "AMOUNT IN INR" in up)
+            ):
+                in_table = True
+                continue
+            if not in_table:
+                continue
+            if any(up.startswith(p) for p in stop_prefixes):
+                in_table = False
+                break
+            m = _DBS_CC_TX_LINE_RE.match(ln)
+            if not m:
+                continue
+            raw_dt = m.group("date").strip()
+            try:
+                tx_dt = datetime.strptime(raw_dt, "%d-%m-%Y").date().isoformat()
+            except Exception:
+                continue
+            amt = _parse_amount_val(m.group("amt"))
+            if amt is None or amt <= 0:
+                continue
+            body = re.sub(r"\s+", " ", m.group("body")).strip()
+            ref_no = (m.group("ref") or "").strip()
+            is_credit = m.group("dc").lower() == "cr"
+            item = {
+                "tx_date": tx_dt,
+                "value_date": tx_dt,
+                "tx_type": credit_type if is_credit else debit_type,
+                "amount": amt,
+                "narration": body[:240],
+                "reference_no": ref_no,
+                "balance_after": None,
+            }
+            if override:
+                item["target_account"] = override["target_account"]
+                if override.get("default_counter_account"):
+                    item["suggested_account"] = override["default_counter_account"]
+            extracted.append(item)
+
+    if _effective_section_filter(rule) == "Interest & Charges Only":
+        extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
     if isinstance(meta, dict):
         meta["detected_suffixes"] = detected_suffixes
     return extracted

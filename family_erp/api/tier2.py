@@ -634,10 +634,10 @@ def refresh_mf_navs():
 	for h in items:
 		code = str(h.get("scheme_code") or "").strip()
 		units = flt(h.get("units"))
-		if not code or units <= 0:
+		if not code or not code.isdigit() or units <= 0:
 			continue
 		try:
-			with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code)}/latest", timeout=6) as resp:
+			with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code, safe='')}/latest", timeout=6) as resp:
 				payload = json.loads(resp.read().decode("utf-8"))
 			nav_rows = payload.get("data") or []
 			if nav_rows:

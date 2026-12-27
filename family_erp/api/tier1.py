@@ -291,9 +291,11 @@ def link_pending_row_to_je(row_name, je_name):
 	log_company = frappe.db.get_value("Email Statement Log", sr.parent, "company")
 	if log_company != company:
 		frappe.throw(_("Staged row belongs to another company."), frappe.PermissionError)
-	je_company = frappe.db.get_value("Journal Entry", je_name, "company")
-	if je_company != company:
+	je_meta = frappe.db.get_value("Journal Entry", je_name, ["company", "docstatus"], as_dict=True)
+	if not je_meta or je_meta.company != company:
 		frappe.throw(_("Journal Entry belongs to another company."), frappe.PermissionError)
+	if cint(je_meta.docstatus) != 1:
+		frappe.throw(_("Only submitted Journal Entries can be linked."))
 
 	if sr.stage_status not in ("Pending", "Error"):
 		frappe.throw(_("Only Pending or Error rows can be linked."))
@@ -303,7 +305,7 @@ def link_pending_row_to_je(row_name, je_name):
 		row_name,
 		{
 			"stage_status": "Imported",
-			"imported_reference": je_name,
+			"imported_reference": f"Journal Entry: {je_name}",
 			"notes": f"Matched to existing JE {je_name}",
 		},
 		update_modified=True,

@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
   const localIsoDate = (d) => {
     const dt = d || new Date();
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -21,7 +28,7 @@
     if (!wrap) return;
     wrap.innerHTML = 'Loading family overview...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_consolidated_family_overview', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_consolidated_family_overview'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { wrap.innerHTML = 'Could not load consolidated view.'; return; }
@@ -102,7 +109,7 @@
   window.loadFxRates = async function (refresh) {
     const out = document.getElementById('fx-rates-strip');
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_fx_rates?refresh=${refresh ? 1 : 0}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_fx_rates?refresh=${refresh ? 1 : 0}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (m.rates) _fxRates = m.rates;
@@ -128,7 +135,7 @@
     const val = Number((document.getElementById('fx-override-input') || {}).value || 0);
     if (val <= 0) { toast('Enter a valid exchange rate > 0', 'warning'); return; }
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_fx_rate', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_fx_rate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -177,7 +184,7 @@
       box.style.display = 'block';
       box.innerHTML = '<div style="padding:0.35rem 0.5rem;font-size:0.74rem;color:var(--text-muted);">Searching AMFI...</div>';
       try {
-        const r = await fetch(`/api/method/family_erp.api.portal.search_mf_schemes?query=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+        const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.search_mf_schemes?query=${encodeURIComponent(q)}`), { credentials: 'same-origin' });
         const j = await r.json();
         const msg = j.message || {};
         const items = msg.results || [];
@@ -352,30 +359,41 @@
       liability_account: (document.getElementById('ln-acct') || {}).value || '',
       recurring_rule: (document.getElementById('ln-rec') || {}).value || '',
     };
-    const r = await fetch('/api/method/family_erp.api.portal.save_loan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({ loan_json: JSON.stringify(payload) }),
-    });
-    if (r.ok) {
-      document.getElementById('loan-modal').classList.remove('open');
-      toast('Loan saved', 'success');
-      loadLoansTab();
-    } else {
-      toast('Failed to save loan', 'error');
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_loan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ loan_json: JSON.stringify(payload) }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) {
+        document.getElementById('loan-modal').classList.remove('open');
+        toast('Loan saved', 'success');
+        loadLoansTab();
+      } else {
+        toast('Failed to save loan', 'error');
+      }
+    } catch (_) {
+      toast('Network error saving loan', 'error');
     }
   };
 
   window.deleteLoanUI = async function (lid) {
     if (!(await portalConfirm('Delete this loan?'))) return;
-    const r = await fetch('/api/method/family_erp.api.portal.delete_loan', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({ loan_id: lid }),
-    });
-    if (r.ok) { toast('Loan deleted', 'success'); loadLoansTab(); }
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.delete_loan'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ loan_id: lid }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) { toast('Loan deleted', 'success'); loadLoansTab(); }
+      else toast('Failed to delete loan', 'error');
+    } catch (_) {
+      toast('Network error deleting loan', 'error');
+    }
   };
 
   window.openLoanPrepayModal = function (lid) {
@@ -405,23 +423,27 @@
   window.runPrepaySim = async function (lid) {
     const amt = Number((document.getElementById('prepay-amt-input') || {}).value || 0);
     const out = document.getElementById('prepay-sim-result');
-    if (!out || amt <= 0) return;
-    const r = await fetch(`/api/method/family_erp.api.portal.simulate_loan_prepayment?loan_id=${encodeURIComponent(lid)}&prepay_amount=${amt}`, { credentials: 'same-origin' });
-    const j = await r.json();
-    const s = j.message || {};
-    if (!s.ok) { out.textContent = 'Could not simulate prepayment.'; return; }
-    out.innerHTML = `<div class="aging-strip" style="margin-bottom:0;">
-      <div class="aging-tile"><span>Interest Saved</span><strong style="color:var(--success-text);">${esc(inr(s.interest_saved))}</strong></div>
-      <div class="aging-tile"><span>Months Cut</span><strong style="color:var(--primary);">${s.months_saved} mo</strong></div>
-      <div class="aging-tile"><span>New Tenure</span><strong>${s.new_months} mo (was ${s.base_months})</strong></div>
-    </div>`;
+    if (!out || !(amt > 0)) return;
+    try {
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.simulate_loan_prepayment?loan_id=${encodeURIComponent(lid)}&prepay_amount=${amt}`), { credentials: 'same-origin' });
+      const j = await r.json();
+      const s = j.message || {};
+      if (!r.ok || j.exc || !s.ok) { out.textContent = 'Could not simulate prepayment.'; return; }
+      out.innerHTML = `<div class="aging-strip" style="margin-bottom:0;">
+        <div class="aging-tile"><span>Interest Saved</span><strong style="color:var(--success-text);">${esc(inr(s.interest_saved))}</strong></div>
+        <div class="aging-tile"><span>Months Cut</span><strong style="color:var(--primary);">${s.months_saved} mo</strong></div>
+        <div class="aging-tile"><span>New Tenure</span><strong>${s.new_months} mo (was ${s.base_months})</strong></div>
+      </div>`;
+    } catch (_) {
+      out.textContent = 'Network error simulating prepayment.';
+    }
   };
 
   // ---------- 3. Live Mutual Fund NAV Refresh ----------
   window.refreshMfNavsUI = async function () {
     toast('Fetching live NAVs from AMFI...', 'info');
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.refresh_mf_navs', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.refresh_mf_navs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',

@@ -134,12 +134,12 @@ class TestNewFeatures(unittest.TestCase):
 		orig_resp = getattr(frappe.local, "response", None)
 		frappe.local.response = SimpleNamespace()
 		try:
-			_csv_response("test.csv", ["Date", "Amount"], [["2026-12-20", 123.45]])
+			_csv_response("test.csv", ["Date", "Amount", "Note"], [["2026-12-20", 123.45, "=cmd|'/C calc'!A0"]])
 			self.assertEqual(frappe.local.response.filename, "test.csv")
 			self.assertEqual(frappe.local.response.type, "download")
 			content = frappe.local.response.filecontent.decode("utf-8-sig")
-			self.assertIn("Date,Amount", content)
-			self.assertIn("2026-12-20,123.45", content)
+			self.assertIn("Date,Amount,Note", content)
+			self.assertIn("2026-12-20,123.45,'=cmd|", content)
 		finally:
 			if orig_resp is not None:
 				frappe.local.response = orig_resp

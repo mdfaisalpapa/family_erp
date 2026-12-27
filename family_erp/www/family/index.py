@@ -64,8 +64,13 @@ def get_context(context):
 	if is_system_manager and not user_allowed_companies:
 		is_admin_preview = True
 		req_company = frappe.form_dict.get("company")
-		if req_company and req_company in all_mapped_companies:
+		allowed_preview = list(all_mapped_companies)
+		if settings.primary_company and settings.primary_company not in allowed_preview:
+			allowed_preview.insert(0, settings.primary_company)
+		if req_company and req_company in allowed_preview:
 			company = req_company
+		elif settings.primary_company:
+			company = settings.primary_company
 		elif all_mapped_companies:
 			company = all_mapped_companies[0]
 		else:

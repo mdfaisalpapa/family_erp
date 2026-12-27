@@ -378,14 +378,25 @@ def delete_vault_item(item_id):
 def upload_vault_file(filename, content_base64):
 	"""Upload a private File attachment for the Document Vault and return its private file_url."""
 	import base64
+	import binascii
+	from family_erp.api.portal import ALLOWED_ATTACHMENT_EXTS
+
 	_company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	clean_name = os.path.basename(str(filename or "document.pdf")).strip() or "document.pdf"
+	ext = os.path.splitext(clean_name)[1].lower()
+	if not ext or ext not in ALLOWED_ATTACHMENT_EXTS:
+		frappe.throw(_("Unsupported file type: {0}").format(ext or "(none)"))
 	raw_b64 = str(content_base64 or "").split(",")[-1]
-	content = base64.b64decode(raw_b64)
+	try:
+		content = base64.b64decode(raw_b64, validate=True)
+	except (binascii.Error, ValueError):
+		frappe.throw(_("Invalid base64 file content."))
+	if not content:
+		frappe.throw(_("Uploaded file is empty."))
 	if len(content) > 10 * 1024 * 1024:
 		frappe.throw(_("File exceeds 10 MB limit."))
-	clean_name = os.path.basename(str(filename or "document.pdf")).strip() or "document.pdf"
 	fdoc = frappe.get_doc({
 		"doctype": "File",
 		"file_name": clean_name,
@@ -403,6 +414,7 @@ def quick_learn_rule(narration, account, tx_type="Expense"):
 	"""Create a Family Automation Rule from a clean merchant token extracted from an inline correction."""
 	from family_erp.api.planning import normalize_merchant
 	from family_erp.api.portal_common import require_system_manager
+	from family_erp.utils.rules_engine import clear_rules_cache
 
 	company, _can_write = _resolve_portal_company()
 	require_system_manager()
@@ -424,16 +436,18 @@ def quick_learn_rule(narration, account, tx_type="Expense"):
 		grp_doc.flags.ignore_permissions = True
 		grp_doc.insert()
 		rule_group = grp_doc.name
+	action_type = "set_source_account" if str(tx_type or "").strip() == "Income" else "set_destination_account"
 	doc = frappe.get_doc({
 		"doctype": "Family Automation Rule",
 		"title": title,
 		"rule_group": rule_group,
 		"is_active": 1,
 		"triggers": [{"trigger_type": "description_contains", "trigger_value": token}],
-		"actions": [{"action_type": "set_destination_account", "action_value": account}],
+		"actions": [{"action_type": action_type, "action_value": account}],
 	})
 	doc.flags.ignore_permissions = True
 	doc.insert()
+	clear_rules_cache()
 	return {"ok": True, "created": True, "name": doc.name, "keyword": token, "title": title}
 
 

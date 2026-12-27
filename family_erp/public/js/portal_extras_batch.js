@@ -6,13 +6,20 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
 
   // ---------- 1. Ratio & Liquidity Strip ----------
   window.loadFinancialRatios = async function () {
     const el = document.getElementById('financial-ratios-strip');
     if (!el) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_financial_ratios', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_financial_ratios'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) return;
@@ -70,7 +77,7 @@
     const cls = (document.getElementById('hcsv-class') || {}).value || 'Stocks';
     if (!txt.trim()) { toast('Paste or upload CSV data first.', 'warning'); return; }
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.import_holdings_csv', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.import_holdings_csv'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -93,7 +100,7 @@
     const cur = (document.getElementById('tx-fx-cur') || {}).value || 'USD';
     if (amt <= 0) { toast('Enter a foreign amount > 0', 'warning'); return; }
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_fx_rates?refresh=0', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_fx_rates?refresh=0'), { credentials: 'same-origin' });
       const j = await r.json();
       const rate = Number(((j.message && j.message.rates) || {})[cur] || 1);
       const inrVal = Math.round(amt * rate * 100) / 100;
@@ -118,7 +125,7 @@
     const el = document.getElementById(targetElId);
     if (!el) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_email_digest_status', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_email_digest_status'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (m.configured) {
@@ -146,7 +153,7 @@
     m.classList.add('open');
 
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_gyftr_config', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_gyftr_config'), { credentials: 'same-origin' });
       const j = await r.json();
       const cfg = j.message || {};
       const body = document.getElementById('gyftr-config-body');
@@ -181,7 +188,7 @@
     const v = (document.getElementById('gyftr-v-acct') || {}).value || '';
     const d = (document.getElementById('gyftr-d-acct') || {}).value || '';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.save_gyftr_config', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_gyftr_config'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -201,7 +208,7 @@
     const out = document.getElementById('gyftr-test-out');
     if (!out) return;
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.preview_gyftr_email_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.preview_gyftr_email_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Parse failed.')}</span>`; return; }
@@ -220,7 +227,7 @@
   window.seedBudgetsFromMedianUI = async function () {
     if (!(await portalConfirm('Create starter Monthly Budgets from your top 10 expense categories (using 6-month history, skipping excluded categories)?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.seed_budgets_from_median', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.seed_budgets_from_median'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -238,7 +245,7 @@
 
   window.clearNoiseLogsUI = async function () {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.clear_noise_unmatched_logs', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.clear_noise_unmatched_logs'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -272,8 +279,8 @@
     const body = document.getElementById('forecast-only-list');
     try {
       const [rr, fr] = await Promise.all([
-        fetch('/api/method/family_erp.api.portal.list_recurring_rules', { credentials: 'same-origin' }),
-        fetch('/api/method/family_erp.api.portal.get_forecast_only_rules', { credentials: 'same-origin' }),
+        fetch(_apiUrl('/api/method/family_erp.api.portal.list_recurring_rules'), { credentials: 'same-origin' }),
+        fetch(_apiUrl('/api/method/family_erp.api.portal.get_forecast_only_rules'), { credentials: 'same-origin' }),
       ]);
       const rj = await rr.json();
       const fj = await fr.json();
@@ -304,7 +311,7 @@
 
   window.toggleForecastOnlyRuleUI = async function (ruleName, isFo) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.toggle_forecast_only_rule', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_forecast_only_rule'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -330,7 +337,7 @@
     wrap.innerHTML = '<div style="color:var(--text-muted);font-size:0.8rem;">Computing property yield &amp; annual expenses...</div>';
     try {
       const qs = fy ? `?fy=${encodeURIComponent(fy)}` : '';
-      const r = await fetch(`/api/method/family_erp.api.portal.get_property_yield_summary${qs}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_property_yield_summary${qs}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { wrap.innerHTML = 'Could not load property yield.'; return; }
@@ -358,7 +365,7 @@
             <td class="num">${esc(inr(p.tneb_amount))}<div style="font-size:0.68rem;color:var(--text-muted);">${p.tneb_units}u</div></td>
             <td class="num" style="font-weight:700;">${esc(inr(p.net_income))}</td>
             <td class="num">${p.yield_pct !== null ? `<strong>${p.yield_pct}%</strong>` : '<span style="color:var(--text-muted);font-size:0.72rem;">Add in Holdings</span>'}</td>
-            <td class="num"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.68rem;white-space:nowrap;" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal(${JSON.stringify(p.owner_company || '').replace(/"/g, '&quot;')}, 0, ${JSON.stringify('Maintenance - ' + (p.property || '')).replace(/"/g, '&quot;')})">On Behalf</button></td>
+            <td class="num"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.68rem;white-space:nowrap;" data-owner="${esc(p.owner_company || '')}" data-desc="${esc('Maintenance - ' + (p.property || ''))}" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal(this.dataset.owner, 0, this.dataset.desc)">On Behalf</button></td>
           </tr>`).join('')}</tbody>
         </table></div>
         <div class="stmt-rows-mobile-cards">${rows.map((p) => `<div class="acct-row" style="justify-content:space-between;gap:0.4rem;">

@@ -6,6 +6,13 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
   const localIsoDate = (d) => {
     const dt = d || new Date();
     return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
@@ -52,7 +59,7 @@
     wrap.innerHTML = 'Loading entries...';
     try {
       const qs = new URLSearchParams({ account: acct, from_date: fromDt, to_date: toDt, status: st }).toString();
-      const r = await fetch(`/api/method/family_erp.api.portal.get_brs_entries?${qs}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_brs_entries?${qs}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) {
@@ -119,7 +126,7 @@
 
   window.saveBrsClearance = async function (voucherNo, clearanceDate) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.set_je_clearance_date', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.set_je_clearance_date'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -184,7 +191,7 @@
         const rowStyle = (tx.excluded || tx.account_excluded) ? 'opacity:0.5;text-decoration:line-through;' : '';
         return `<div style="display:flex;align-items:center;gap:0.45rem;padding:0.22rem 0.3rem;border-bottom:1px solid var(--border-subtle);font-size:0.73rem;${rowStyle}">
           <input type="checkbox" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''} title="Include in Auto-Predict" onchange="togglePredictExclusionUI('voucher', '${escJs(tx.voucher)}', !this.checked)">
-          <span style="white-space:nowrap;color:var(--text-muted);">${esc(tx.date.slice(5))}</span>
+          <span style="white-space:nowrap;color:var(--text-muted);">${esc(String(tx.date || '').slice(5))}</span>
           <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(tx.remark)}">
             <button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="openRefOrDesk('${escJs(tx.voucher)}')">${esc(tx.voucher)}</button>
             ${tx.remark ? ` &middot; ${esc(tx.remark)}` : ''}
@@ -284,7 +291,7 @@
     m.classList.add('open');
 
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.predict_monthly_expense?months=6'), { credentials: 'same-origin' });
       const j = await r.json();
       _lastPrediction = j.message || null;
       _renderPredictLogicBody(_lastPrediction);
@@ -296,7 +303,7 @@
 
   window.togglePredictExclusionUI = async function (kind, refId, excluded) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.toggle_predict_exclusion', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_predict_exclusion'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -313,7 +320,7 @@
 
   window.resetPredictExclusionsUI = async function () {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.toggle_predict_exclusion', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_predict_exclusion'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -346,7 +353,7 @@
     const hint = document.getElementById(hintElId);
     if (hint) hint.textContent = 'Analyzing past completed months...';
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.predict_monthly_expense?months=6'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok || !m.months_analyzed) {
@@ -391,7 +398,7 @@
         try {
           let pm = window._lastPrediction;
           if (!pm || !pm.ok) {
-            const pr = await fetch('/api/method/family_erp.api.portal.predict_monthly_expense?months=6', { credentials: 'same-origin' });
+            const pr = await fetch(_apiUrl('/api/method/family_erp.api.portal.predict_monthly_expense?months=6'), { credentials: 'same-origin' });
             const pj = await pr.json();
             pm = pj.message || {};
           }
@@ -409,7 +416,7 @@
       }
     }
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}&monthly_expense=${encodeURIComponent(mExp)}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_cashflow_forecast?days=${_cfDays}&monthly_expense=${encodeURIComponent(mExp)}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!m.ok) { evWrap.innerHTML = 'Could not load forecast.'; return; }
@@ -539,7 +546,7 @@
     if (hikesEl) hikesEl.innerHTML = 'Scanning for price hikes...';
     if (tblEl) tblEl.innerHTML = 'Aggregating merchants...';
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_merchant_insights?months=${mCount}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_merchant_insights?months=${mCount}`), { credentials: 'same-origin' });
       const j = await r.json();
       const msg = j.message || {};
       _merchantCache = msg.top_merchants || [];

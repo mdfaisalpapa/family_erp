@@ -6,14 +6,21 @@
   const inr = _core.inr || ((n) => { const v = Number(n || 0); return (v < 0 ? '-₹' : '₹') + Math.abs(v).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); });
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
+  const _apiUrl = _core.apiUrl || ((u) => {
+    if (typeof window.apiUrl === 'function') return window.apiUrl(u);
+    const isP = (typeof IS_ADMIN_PREVIEW !== 'undefined' && IS_ADMIN_PREVIEW) || Boolean(window.IS_ADMIN_PREVIEW);
+    const c = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (!isP || !c || /[?&]company=/.test(u)) return u;
+    return u + (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(c);
+  });
 
   let _reviewedSet = new Set();
   let _lastDueData = { due_rules: [], unbilled_leases: [], current_month: '' };
-  let _needsReviewFilterOn = false;
+  window._txNeedsReviewOnly = Boolean(window._txNeedsReviewOnly);
 
   async function _refreshReviewedCache() {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_reviewed_jes', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_reviewed_jes'), { credentials: 'same-origin' });
       const j = await r.json();
       _reviewedSet = new Set((j.message && j.message.reviewed) || []);
     } catch (_) {}
@@ -21,7 +28,7 @@
 
   // ---------- 1. Home: Safe to Spend Strip + Since Last Run Due Banner ----------
   window.openNeedsReviewTransactions = function () {
-    _needsReviewFilterOn = true;
+    window._txNeedsReviewOnly = true;
     if (typeof window.showTab === 'function') window.showTab('transactions');
     setTimeout(() => {
       _syncNeedsReviewFilterBtn();
@@ -30,7 +37,7 @@
   };
 
   window.toggleNeedsReviewFilter = function () {
-    _needsReviewFilterOn = !_needsReviewFilterOn;
+    window._txNeedsReviewOnly = !window._txNeedsReviewOnly;
     _syncNeedsReviewFilterBtn();
     applyNeedsReviewDomFilter();
   };
@@ -38,22 +45,24 @@
   function _syncNeedsReviewFilterBtn() {
     const btn = document.getElementById('tx-needs-review-btn');
     const markAll = document.getElementById('tx-mark-all-reviewed-btn');
+    const on = Boolean(window._txNeedsReviewOnly);
     if (btn) {
-      btn.classList.toggle('btn-primary', _needsReviewFilterOn);
-      btn.classList.toggle('btn-outline', !_needsReviewFilterOn);
-      btn.textContent = _needsReviewFilterOn ? 'Needs Review ✓' : 'Needs Review';
+      btn.classList.toggle('btn-primary', on);
+      btn.classList.toggle('btn-outline', !on);
+      btn.textContent = on ? 'Needs Review ✓' : 'Needs Review';
     }
     if (markAll) {
-      markAll.style.display = _needsReviewFilterOn ? 'inline-flex' : 'none';
+      markAll.style.display = on ? 'inline-flex' : 'none';
     }
   }
 
   window.applyNeedsReviewDomFilter = function () {
+    const on = Boolean(window._txNeedsReviewOnly);
     const rows = document.querySelectorAll('#tab-transactions .clickable-tx-row, #tx-list-container [data-voucher]');
     rows.forEach((row) => {
       const v = row.dataset.voucher || (row.getAttribute('onclick') || '').match(/openTxDetailModal\('([^']+)'\)/)?.[1] || '';
       if (!v) return;
-      row.style.display = (_needsReviewFilterOn && _reviewedSet.has(v)) ? 'none' : '';
+      row.style.display = (on && _reviewedSet.has(v)) ? 'none' : '';
     });
   };
 
@@ -66,7 +75,7 @@
     });
     if (!vouchers.length) { toast('No unreviewed visible transactions.', 'info'); return; }
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.mark_all_jes_reviewed', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.mark_all_jes_reviewed'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -139,7 +148,7 @@
     let ok = 0;
     for (const nm of names) {
       try {
-        const r = await fetch('/api/method/family_erp.api.portal.run_recurring_rule_now', {
+        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.run_recurring_rule_now'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
           credentials: 'same-origin',
@@ -162,7 +171,7 @@
 
     if (stsEl) {
       try {
-        const r = await fetch('/api/method/family_erp.api.portal.get_safe_to_spend', { credentials: 'same-origin' });
+        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_safe_to_spend'), { credentials: 'same-origin' });
         const j = await r.json();
         const m = j.message || {};
         if (m.ok) {
@@ -188,7 +197,7 @@
       try { dismissed = sessionStorage.getItem('family_due_banner_dismissed') === '1'; } catch (_) {}
       if (dismissed) { dueEl.style.display = 'none'; return; }
       try {
-        const r = await fetch('/api/method/family_erp.api.portal.get_due_review_items', { credentials: 'same-origin' });
+        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_due_review_items'), { credentials: 'same-origin' });
         const j = await r.json();
         const m = j.message || {};
         _lastDueData = m;
@@ -228,7 +237,7 @@
     if (!voucherNo) return;
     const nextState = _reviewedSet.has(voucherNo) ? 0 : 1;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.toggle_je_reviewed', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_je_reviewed'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -251,7 +260,7 @@
     if (!el || !voucherNo) return;
     el.innerHTML = '<span style="color:var(--text-muted);font-size:0.74rem;">Loading notes...</span>';
     try {
-      const r = await fetch(`/api/method/family_erp.api.portal.get_tx_comments?voucher_no=${encodeURIComponent(voucherNo)}`, { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_tx_comments?voucher_no=${encodeURIComponent(voucherNo)}`), { credentials: 'same-origin' });
       const j = await r.json();
       const items = (j.message && j.message.comments) || [];
       el.innerHTML = items.length
@@ -268,7 +277,7 @@
     const text = inp ? inp.value.trim() : '';
     if (!voucherNo || !text) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.add_tx_comment', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.add_tx_comment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -291,7 +300,7 @@
     const wrap = document.getElementById('pending-possible-matches');
     if (!wrap) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.get_pending_possible_matches?limit=20', { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_pending_possible_matches?limit=20'), { credentials: 'same-origin' });
       const j = await r.json();
       const matches = (j.message && j.message.matches) || [];
       if (!matches.length) {
@@ -322,7 +331,7 @@
 
   window.linkPendingMatchUI = async function (rowName, jeName) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.link_pending_row_to_je', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.link_pending_row_to_je'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -340,7 +349,7 @@
   window.linkAllSafeMatchesUI = async function () {
     if (!(await portalConfirm('Link all pending rows whose amount matches an existing Journal Entry within ±2 days?'))) return;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.link_all_safe_pending_matches', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.link_all_safe_pending_matches'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -357,7 +366,7 @@
 
   window.dismissPendingMatchUI = async function (rowName, jeName) {
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.dismiss_pending_match', {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.dismiss_pending_match'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
         credentials: 'same-origin',
@@ -414,9 +423,19 @@
     const now = new Date();
     now.setHours(0, 0, 0, 0);
     const curDay = now.getDate();
-    const elapsed = curDay >= d ? (curDay - d) : ((30 - d) + curDay);
-    const dayOfCycle = Math.max(1, Math.min(30, elapsed + 1));
-    return { day: dayOfCycle, pct: Math.round((dayOfCycle / 30) * 100) };
+    let startDt;
+    if (curDay >= d) {
+      const maxCur = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      startDt = new Date(now.getFullYear(), now.getMonth(), Math.min(d, maxCur));
+    } else {
+      const maxPrev = new Date(now.getFullYear(), now.getMonth(), 0).getDate();
+      startDt = new Date(now.getFullYear(), now.getMonth() - 1, Math.min(d, maxPrev));
+    }
+    const maxNext = new Date(startDt.getFullYear(), startDt.getMonth() + 2, 0).getDate();
+    const endDt = new Date(startDt.getFullYear(), startDt.getMonth() + 1, Math.min(d, maxNext));
+    const totalDays = Math.max(28, Math.round((endDt - startDt) / 86400000));
+    const dayOfCycle = Math.max(1, Math.min(totalDays, Math.round((now - startDt) / 86400000) + 1));
+    return { day: dayOfCycle, pct: Math.round((dayOfCycle / totalDays) * 100) };
   }
 
   window.openCcSettingModal = function (acct, acctName) {
@@ -449,23 +468,28 @@
 
   window.submitCcSettingForm = async function (ev, acct) {
     ev.preventDefault();
-    const r = await fetch('/api/method/family_erp.api.portal.save_cc_setting', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-      credentials: 'same-origin',
-      body: JSON.stringify({
-        account: acct,
-        limit: document.getElementById('ccs-limit').value || 0,
-        stmt_day: document.getElementById('ccs-stmt').value || '',
-        due_day: document.getElementById('ccs-due').value || '',
-      }),
-    });
-    if (r.ok) {
-      document.getElementById('cc-setting-modal').classList.remove('open');
-      toast('Card settings saved', 'success');
-      if (typeof window.loadCreditCardCycles === 'function') window.loadCreditCardCycles();
-    } else {
-      toast('Failed to save card settings', 'error');
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_cc_setting'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          account: acct,
+          limit: document.getElementById('ccs-limit').value || 0,
+          stmt_day: document.getElementById('ccs-stmt').value || '',
+          due_day: document.getElementById('ccs-due').value || '',
+        }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) {
+        document.getElementById('cc-setting-modal').classList.remove('open');
+        toast('Card settings saved', 'success');
+        if (typeof window.loadCreditCardCycles === 'function') window.loadCreditCardCycles();
+      } else {
+        toast('Failed to save card settings', 'error');
+      }
+    } catch (_) {
+      toast('Network error saving card settings', 'error');
     }
   };
 
@@ -496,8 +520,8 @@
     grid.innerHTML = '<div>Loading credit cards...</div>';
     try {
       const [rc, rs] = await Promise.all([
-        fetch('/api/method/family_erp.api.portal.get_credit_card_cycles', { credentials: 'same-origin' }),
-        fetch('/api/method/family_erp.api.portal.get_cc_settings', { credentials: 'same-origin' }),
+        fetch(_apiUrl('/api/method/family_erp.api.portal.get_credit_card_cycles'), { credentials: 'same-origin' }),
+        fetch(_apiUrl('/api/method/family_erp.api.portal.get_cc_settings'), { credentials: 'same-origin' }),
       ]);
       const jc = await rc.json();
       const js = await rs.json();

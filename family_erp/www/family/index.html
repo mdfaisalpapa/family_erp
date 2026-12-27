@@ -1129,7 +1129,7 @@
               <div style="display:flex;align-items:center;gap:0.35rem;">
                 <span class="badge-prop-type">{{ prop.property_type or 'Property' }}</span>
                 {% if can_manage_properties %}
-                <button type="button" class="btn btn-outline" style="padding:0.16rem 0.48rem;font-size:0.72rem;" onclick="openPropertyEditModal('{{ prop.name }}')">Edit</button>
+                <button type="button" class="btn btn-outline" style="padding:0.16rem 0.48rem;font-size:0.72rem;" data-prop="{{ prop.name }}" onclick="openPropertyEditModal(this.dataset.prop)">Edit</button>
                 {% endif %}
               </div>
             </div>
@@ -1151,7 +1151,7 @@
                 <span class="meta-label">Property Tax No</span>
                 <span class="meta-val">
                   <code>{{ prop.property_tax_assessment_no }}</code>
-                  <button type="button" class="copy-btn" onclick="copyText('{{ prop.property_tax_assessment_no }}')">Copy</button>
+                  <button type="button" class="copy-btn" data-copy="{{ prop.property_tax_assessment_no }}" onclick="copyText(this.dataset.copy)">Copy</button>
                 </span>
               </div>
               {% endif %}
@@ -1161,7 +1161,7 @@
                 <span class="meta-label">CMWSSB Water Tax No</span>
                 <span class="meta-val">
                   <code>{{ prop.water_tax_assessment_no }}</code>
-                  <button type="button" class="copy-btn" onclick="copyText('{{ prop.water_tax_assessment_no }}')">Copy</button>
+                  <button type="button" class="copy-btn" data-copy="{{ prop.water_tax_assessment_no }}" onclick="copyText(this.dataset.copy)">Copy</button>
                 </span>
               </div>
               {% endif %}
@@ -1178,7 +1178,7 @@
                 {% for eb in prop.eb_services %}
                 <div class="eb-item">
                   <div>
-                    <button type="button" class="acct-link-btn eb-num" onclick="jumpToTnebService('{{ eb.service_no }}', '{{ prop.name }}')" title="View TNEB readings for this meter">{{ eb.service_no }}</button>
+                    <button type="button" class="acct-link-btn eb-num" data-svc="{{ eb.service_no }}" data-prop="{{ prop.name }}" onclick="jumpToTnebService(this.dataset.svc, this.dataset.prop)" title="View TNEB readings for this meter">{{ eb.service_no }}</button>
                     {% if eb.meter_label %}
                     <span style="font-size: 0.75rem; color: #4b5563;">&bull; {{ eb.meter_label }}</span>
                     {% endif %}
@@ -1186,7 +1186,7 @@
                     <div class="eb-consumer">{{ eb.consumer_name }}</div>
                     {% endif %}
                   </div>
-                  <button type="button" class="copy-btn" onclick="copyText('{{ eb.service_no }}')">Copy</button>
+                  <button type="button" class="copy-btn" data-copy="{{ eb.service_no }}" onclick="copyText(this.dataset.copy)">Copy</button>
                 </div>
                 {% endfor %}
               {% else %}
@@ -1207,11 +1207,11 @@
                     <span class="eb-num">{{ pt.portion_label }}</span>
                     <span style="font-size: 0.72rem; color: #4b5563;">&bull; {{ pt.portion_type or 'Residential' }}</span>
                     <div class="eb-consumer">
-                      {% if pt.eb_service_no %}<button type="button" class="acct-link-btn" style="font-size:0.72rem;" onclick="jumpToTnebService('{{ pt.eb_service_no }}', '{{ prop.name }}')">EB {{ pt.eb_service_no }}</button> &bull; {% endif %}{{ pt.eb_split_mode or 'Individual' }}{% if pt.eb_split_mode == 'Percentage' and pt.eb_share_pct %} ({{ pt.eb_share_pct }}%){% endif %}
+                      {% if pt.eb_service_no %}<button type="button" class="acct-link-btn" style="font-size:0.72rem;" data-svc="{{ pt.eb_service_no }}" data-prop="{{ prop.name }}" onclick="jumpToTnebService(this.dataset.svc, this.dataset.prop)">EB {{ pt.eb_service_no }}</button> &bull; {% endif %}{{ pt.eb_split_mode or 'Individual' }}{% if pt.eb_split_mode == 'Percentage' and pt.eb_share_pct %} ({{ pt.eb_share_pct }}%){% endif %}
                     </div>
                   </div>
                   {% if can_manage_properties %}
-                  <button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;white-space:nowrap;" onclick="openLeaseForPortion('{{ prop.name }}', '{{ pt.portion_label }}', '{{ pt.eb_service_no or '' }}', '{{ pt.eb_split_mode or 'Individual' }}', {{ pt.eb_share_pct or 0 }})">+ Lease</button>
+                  <button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;white-space:nowrap;" data-prop="{{ prop.name }}" data-label="{{ pt.portion_label }}" data-svc="{{ pt.eb_service_no or '' }}" data-mode="{{ pt.eb_split_mode or 'Individual' }}" data-pct="{{ pt.eb_share_pct or 0 }}" onclick="openLeaseForPortion(this.dataset.prop, this.dataset.label, this.dataset.svc, this.dataset.mode, Number(this.dataset.pct))">+ Lease</button>
                   {% endif %}
                 </div>
                 {% endfor %}
@@ -1271,6 +1271,7 @@
           </select>
           <select id="tneb-year-select" class="form-control" onchange="loadTnebReadings()" style="width:auto;padding:0.28rem 0.5rem;font-size:0.8rem;height:auto;">
             <option value="">All Years</option>
+            <option value="2027">2027</option>
             <option value="2026">2026</option><option value="2025">2025</option>
             <option value="2024">2024</option><option value="2023">2023</option>
             <option value="2022">2022</option>
@@ -4099,9 +4100,8 @@
       } else {
         let plain = d.text_content || '';
         if (!plain && d.content) {
-          const tmp = document.createElement('div');
-          tmp.innerHTML = d.content;
-          plain = (tmp.innerText || tmp.textContent || '').trim();
+          const parsedDoc = new DOMParser().parseFromString(d.content, 'text/html');
+          plain = (parsedDoc.body.textContent || '').trim();
         }
         pre.textContent = plain || (d.found ? '(Empty email body)' : 'Original email record not found for this log.');
       }
@@ -4179,7 +4179,9 @@
         rule.account_mappings.split('\n').forEach(line => {
           const trimmed = line.trim();
           if (!trimmed || trimmed.startsWith('#') || !trimmed.includes('=')) return;
-          const [sfx, rhs] = trimmed.split('=', 2);
+          const eqIdx = trimmed.indexOf('=');
+          const sfx = trimmed.slice(0, eqIdx);
+          const rhs = trimmed.slice(eqIdx + 1);
           const parts = rhs.split('|').map(p => p.trim());
           existingMap[sfx.trim().toUpperCase()] = {
             target: parts[0] || '',
@@ -4217,8 +4219,10 @@
       }
       document.getElementById('la-rule-name').value = log.statement_rule;
       document.getElementById('la-log-name').value = log.name;
-      const targetOpts = (document.getElementById('stmt-target-account') || {}).innerHTML || '';
-      const counterOpts = (document.getElementById('stmt-counter-account') || {}).innerHTML || targetOpts;
+      const _stmtAccts = (typeof _getStmtRuleAccountList === 'function') ? _getStmtRuleAccountList() : [];
+      const _acctOptHtml = (placeholder) => `<option value="">${placeholder}</option>` + _stmtAccts.map(a => `<option value="${escHtml(a.value)}">${escHtml(a.label)}</option>`).join('');
+      const targetOpts = _acctOptHtml('-- Select Target --');
+      const counterOpts = _acctOptHtml('-- None / Auto --');
       const wrap = document.getElementById('la-rows-wrap');
       wrap.innerHTML = suffixes.map((sfx, i) => `
         <div data-la-suffix="${escHtml(sfx)}" style="display:grid;grid-template-columns:80px 1fr 1fr 165px;gap:0.45rem;align-items:center;padding:0.45rem;border:1px solid var(--border-color);border-radius:8px;">
@@ -4397,17 +4401,6 @@ function _hasRuleForLog(log) {
         await loadStatementData();
       } catch (e) {
         showToast(e.message || 'Failed to import staged rows', 'error');
-      }
-    }
-
-    async function deleteStatementLogPortal(logName) {
-      if (!(await portalConfirm('Delete this statement log?'))) return;
-      try {
-        await _stmtPost('delete_statement_log', { log_name: logName });
-        showToast('Deleted statement log', 'success');
-        await loadStatementData();
-      } catch (e) {
-        showToast(e.message || 'Failed to delete statement log', 'error');
       }
     }
 
@@ -6782,13 +6775,10 @@ function _hasRuleForLog(log) {
       if (typeof _syncTxTypePillsUI === 'function') _syncTxTypePillsUI();
 
       // Accounts filter
-      if (typeof clearTxAccountFilter === 'function') {
-        const _origLoad = window.loadTransactions;
-        // Reset state directly without triggering duplicate fetch
-        if (typeof txSelectedAccounts !== 'undefined' && Array.isArray(txSelectedAccounts)) txSelectedAccounts = [];
-        if (typeof txAccountFilter !== 'undefined') txAccountFilter = '';
-        if (typeof txAcctFilter !== 'undefined') txAcctFilter = '';
-      }
+      if (typeof txAccountsFilter !== 'undefined' && Array.isArray(txAccountsFilter)) txAccountsFilter = [];
+      if (typeof txAccountFilter !== 'undefined') txAccountFilter = '';
+      if (typeof txAccountLabel !== 'undefined') txAccountLabel = '';
+      if (typeof _syncTxAcctFilterUI === 'function') _syncTxAcctFilterUI();
       const acctInput = document.getElementById('tx-acct-filter');
       if (acctInput) acctInput.value = '';
       const acctClear = document.getElementById('tx-acct-clear-btn');
@@ -7489,7 +7479,7 @@ function _hasRuleForLog(log) {
       setModalTxType('Family', null);
       const newFrom = document.getElementById('tx-from-account');
       if (newFrom && fundingAcct && hasModalAccountOption('tx-from-account', fundingAcct)) {
-        newFrom.value = fundingAcct;
+        setModalAccountValue('tx-from-account', fundingAcct, false);
       }
     }
 
@@ -8237,7 +8227,7 @@ function _hasRuleForLog(log) {
       setModalTxType(dupType, document.querySelector('#modal-tx-type-pills .pill-btn[data-type="' + dupType + '"]'));
       if (tx.posting_date) document.getElementById('tx-date').value = tx.posting_date;
       document.getElementById('tx-amount-expr').value = tx.amount != null ? String(tx.amount) : '';
-      if (typeof evalAmountPreview === 'function') evalAmountPreview();
+      if (typeof updateAmountPreview === 'function') updateAmountPreview();
       document.getElementById('tx-description').value = tx.description || '';
       setSelectedTags('tx-tags-input', tx.tags || []);
       renderModalTagChips();
@@ -8746,6 +8736,12 @@ function _hasRuleForLog(log) {
         }
       }
       window._txModalContextAccount = ctxAcct;
+      if (typeof setModalAccountValue === 'function') {
+        setModalAccountValue('tx-from-account', '', false);
+        setModalAccountValue('tx-to-account', '', false);
+      }
+      const ocrStatus = document.getElementById('tx-ocr-status');
+      if (ocrStatus) ocrStatus.textContent = '';
       document.getElementById('tx-date').value = localIsoDate();
       document.getElementById('tx-amount-expr').value = '';
       document.getElementById('tx-amount-preview').textContent = '';
@@ -9026,12 +9022,12 @@ function _hasRuleForLog(log) {
         document.getElementById('tx-amount-expr').value = String(t.default_amount);
         updateAmountPreview();
       }
-      if (t.from_account) document.getElementById('tx-from-account').value = t.from_account;
+      if (t.from_account) setModalAccountValue('tx-from-account', t.from_account, false);
       if (t.tx_type === 'Family' && t.family_company) {
         document.getElementById('tx-family-company').value = t.family_company;
         if (t.family_tx_type) document.getElementById('tx-family-tx-type').value = t.family_tx_type;
       } else if (t.to_account) {
-        document.getElementById('tx-to-account').value = t.to_account;
+        setModalAccountValue('tx-to-account', t.to_account, false);
       }
       if (t.description) document.getElementById('tx-description').value = t.description;
       setSelectedTags('tx-tags-input', t.default_tags || '');
@@ -9557,12 +9553,12 @@ function _hasRuleForLog(log) {
         document.getElementById('tx-amount-expr').value = String(parsed.amount);
         updateAmountPreview();
       }
-      if (parsed.from_account) document.getElementById('tx-from-account').value = parsed.from_account;
+      if (parsed.from_account) setModalAccountValue('tx-from-account', parsed.from_account, false);
       if (parsed.tx_type === 'Family' && parsed.family_company) {
         document.getElementById('tx-family-company').value = parsed.family_company;
         if (parsed.family_tx_type) document.getElementById('tx-family-tx-type').value = parsed.family_tx_type;
       } else if (parsed.to_account) {
-        document.getElementById('tx-to-account').value = parsed.to_account;
+        setModalAccountValue('tx-to-account', parsed.to_account, false);
       }
       document.getElementById('tx-description').value = parsed.description || '';
       setSelectedTags('tx-tags-input', parsed.tags || '');
@@ -9594,7 +9590,11 @@ function _hasRuleForLog(log) {
         : [100, 250, 500, 1000, 2000, 5000];
       el.innerHTML = nums.map(n =>
         '<button type="button" class="chip-btn" onclick="addQuickAmount(' + n + ')">+' + n + '</button>'
-      ).join('');
+      ).join('') +
+        '<button type="button" class="chip-btn op-chip" onclick="appendAmountOp(\'+\')">+</button>' +
+        '<button type="button" class="chip-btn op-chip" onclick="appendAmountOp(\'-\')">&minus;</button>' +
+        '<button type="button" class="chip-btn op-chip" onclick="appendAmountOp(\'*\')">&times;</button>' +
+        '<button type="button" class="chip-btn op-chip" onclick="appendAmountOp(\'/\')">&divide;</button>';
     }
 
     function renderDashboardBudgets(items) {
@@ -9614,7 +9614,7 @@ function _hasRuleForLog(log) {
         const overAmt = Math.abs(Number(over[0].remaining ?? ((over[0].spent || 0) - (over[0].amount || over[0].budget_amount || 0))));
         summary = over.length + ' budget' + (over.length > 1 ? 's' : '') + ' exceeded (' + escHtml(over[0].budget_name) + ' ' + over[0].percent_used + '%, ' + fmtHomeInr(overAmt) + ' over)';
       } else if (warn.length) {
-        badgeCls = 'status-pill-warn';
+        badgeCls = 'status-pill-warning';
         const remAmt = Math.max(0, Number(warn[0].remaining ?? ((warn[0].amount || warn[0].budget_amount || 0) - (warn[0].spent || 0))));
         summary = warn.length + ' budget' + (warn.length > 1 ? 's' : '') + ' near limit (' + escHtml(warn[0].budget_name) + ' ' + warn[0].percent_used + '%, ' + fmtHomeInr(remAmt) + ' left)';
       }
@@ -10974,7 +10974,7 @@ function _hasRuleForLog(log) {
         });
         const json = await res.json();
         if (!res.ok || json.exc || !json.message || !json.message.ok) {
-          throw new Error(extractServerErrorMessage(json) || 'Failed to save rule group');
+          throw new Error(_extractPortalError(json) || 'Failed to save rule group');
         }
         closeRuleGroupModal();
         showToast(name ? 'Rule group updated' : 'Rule group created', 'success');
@@ -11005,7 +11005,7 @@ function _hasRuleForLog(log) {
         });
         const json = await res.json();
         if (!res.ok || json.exc || !json.message || !json.message.ok) {
-          throw new Error(extractServerErrorMessage(json) || 'Failed to delete rule group');
+          throw new Error(_extractPortalError(json) || 'Failed to delete rule group');
         }
         showToast('Rule group deleted', 'success');
         await loadAutomationRules();
@@ -11766,9 +11766,9 @@ function _hasRuleForLog(log) {
         const acts = c.actions_summary || (c.actions || []).map(a => _formatActionChip(a).text).join(', ');
         const isMerge = c.kind === 'merge_suggestion';
         const editBtn = CAN_WRITE && rName
-          ? '<button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" onclick="' +
+          ? '<button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:0.72rem;" data-rname="' + escHtml(rName) + '" onclick="' +
             (options.closeModalFn ? options.closeModalFn + '();' : '') +
-            'openRuleEditorModal(\'' + escHtml(rName) + '\')">Edit Existing</button>'
+            'openRuleEditorModal(this.dataset.rname)">Edit Existing</button>'
           : '';
         const mergeBtn = CAN_WRITE && isMerge && rName && c.suggested_value && c.suggested_value !== c.existing_value
           ? '<button type="button" class="btn btn-primary" style="padding:0.15rem 0.5rem;font-size:0.72rem;" data-rname="' + escHtml(rName) + '" data-field="' + escHtml(c.merge_field || '') + '" data-val="' + escHtml(c.suggested_value || '') + '" onclick="openAndMergeIntoExistingRule(this.dataset.rname, this.dataset.field, this.dataset.val)">Merge into Existing</button>'
@@ -11987,8 +11987,6 @@ function _hasRuleForLog(log) {
       initIeFySelector();
       loadIeFySummary();
       loadDashboard();
-      loadRecentTransactions();
-      loadAccountsOverview();
       loadBudgets();
       restoreTxFilterState();
       loadTransactions(false);
@@ -12019,8 +12017,8 @@ function _hasRuleForLog(log) {
       const sel = document.getElementById(id);
       if (!sel) return;
       const prev = sel.value;
-      sel.innerHTML = `<option value="">${allLabel}</option>` +
-        values.map(v => `<option value="${v}">${v}</option>`).join('');
+      sel.innerHTML = `<option value="">${escHtml(allLabel)}</option>` +
+        values.map(v => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('');
       if (values.includes(prev)) sel.value = prev;
     }
 
@@ -12034,8 +12032,8 @@ function _hasRuleForLog(log) {
       const prev = new Set(getSelectedTnebOwners());
       box.innerHTML = owners.map(o =>
         `<label style="display:flex;align-items:center;gap:6px;padding:3px 0;cursor:pointer;font-size:0.85rem;">
-          <input type="checkbox" value="${o}" ${prev.has(o) ? 'checked' : ''} onchange="onTnebOwnerChange()" />
-          <span>${o}</span>
+          <input type="checkbox" value="${escHtml(o)}" ${prev.has(o) ? 'checked' : ''} onchange="onTnebOwnerChange()" />
+          <span>${escHtml(o)}</span>
         </label>`
       ).join('') || '<span style="font-size:0.82rem;color:var(--text-muted);">No owners</span>';
       updateTnebOwnerSummary();
@@ -12066,12 +12064,16 @@ function _hasRuleForLog(log) {
       if (!el) return;
       const owners = getSelectedTnebOwners();
       const prop = (document.getElementById('tneb-property-select') || {}).value || '';
+      const m = (document.getElementById('tneb-month-select') || {}).value || '';
+      const y = (document.getElementById('tneb-year-select') || {}).value || '';
       const fromDt = (document.getElementById('tneb-from-date') || {}).value || '';
       const toDt = (document.getElementById('tneb-to-date') || {}).value || '';
       const rows = _tnebRowsCache.filter(r => {
         const dt = r.assessment_date || r.due_date || '';
         return (!owners.length || owners.includes(r.owner_company || ''))
           && (!prop || (r.property || '') === prop)
+          && (!y || dt.startsWith(y + '-'))
+          && (!m || dt.slice(5, 7) === m)
           && (!fromDt || dt >= fromDt)
           && (!toDt || dt <= toDt);
       });
@@ -12157,9 +12159,9 @@ function _hasRuleForLog(log) {
           meterEntries.forEach(([svc, mData], idx) => {
             html += `<tr style="border-bottom:1px solid #e2e8f0;">`;
             if (idx === 0) {
-              html += `<td rowspan="${meterEntries.length + 1}" style="padding:3px 6px;font-weight:600;vertical-align:middle;border:1px solid #cbd5e1;background:#f8fafc;">${propName}</td>`;
+              html += `<td rowspan="${meterEntries.length + 1}" style="padding:3px 6px;font-weight:600;vertical-align:middle;border:1px solid #cbd5e1;background:#f8fafc;">${escHtml(propName)}</td>`;
             }
-            html += `<td style="padding:2px 6px;white-space:nowrap;border:1px solid #e2e8f0;">${svc}</td>`;
+            html += `<td style="padding:2px 6px;white-space:nowrap;border:1px solid #e2e8f0;">${escHtml(svc)}</td>`;
             for (const pk of periods) {
               const rec = mData.byPeriod[pk];
               if (rec) {
@@ -12228,7 +12230,7 @@ function _hasRuleForLog(log) {
 
         html += `<details open style="margin-bottom:10px;border:1px solid var(--border-color,#ddd);border-radius:8px;overflow:hidden;">
           <summary style="cursor:pointer;padding:10px 12px;background:var(--bg-subtle,#f8fafc);display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:0.9rem;">
-            <span>▸ ${propName}${grp.owner ? ' <span style="font-weight:400;color:var(--text-muted);">(' + grp.owner + ')</span>' : ''}</span>
+            <span>▸ ${escHtml(propName)}${grp.owner ? ' <span style="font-weight:400;color:var(--text-muted);">(' + escHtml(grp.owner) + ')</span>' : ''}</span>
             <span style="font-size:0.85rem;">${meterEntries.length} meters</span>
           </summary>
           <div style="overflow-x:auto;">
@@ -12250,8 +12252,8 @@ function _hasRuleForLog(log) {
 
         for (const [svc, mData] of meterEntries) {
           html += `<tr style="border-bottom:1px solid var(--border-color,#eee);">
-            <td style="padding:6px 8px;white-space:nowrap;">${svc}</td>
-            <td style="padding:6px 8px;">${mData.label}</td>`;
+            <td style="padding:6px 8px;white-space:nowrap;">${escHtml(svc)}</td>
+            <td style="padding:6px 8px;">${escHtml(mData.label)}</td>`;
           for (const pk of periods) {
             const rec = mData.byPeriod[pk];
             if (rec) {
@@ -12271,7 +12273,7 @@ function _hasRuleForLog(log) {
         }
 
         html += `<tr style="background:#dcfce7;font-weight:700;border-top:1px solid var(--border-color,#ccc);">
-          <td colspan="2" style="padding:6px 8px;">Total - ${propName}</td>`;
+          <td colspan="2" style="padding:6px 8px;">Total - ${escHtml(propName)}</td>`;
         for (const pk of periods) {
           const t = propTotals[pk];
           const avg = t.units > 0 ? (t.amt / t.units).toFixed(2) : '0.00';
@@ -12302,7 +12304,10 @@ function _hasRuleForLog(log) {
       const month = (y && m) ? `${y}-${m}` : '';
       const qs = month ? `&month=${encodeURIComponent(month)}` : '';
       try {
-        const res = await fetch(`/api/method/family_erp.api.portal.get_tneb_readings?limit=500${qs}`);
+        const tnebUrl = (window.FamilyPortalCore && window.FamilyPortalCore.apiUrl)
+          ? window.FamilyPortalCore.apiUrl('get_tneb_readings', month ? { limit: 500, month } : { limit: 500 })
+          : `/api/method/family_erp.api.portal.get_tneb_readings?limit=500${qs}`;
+        const res = await fetch(tnebUrl, { credentials: 'same-origin' });
         const data = await res.json();
         _tnebRowsCache = (data.message && data.message.readings) || [];
         const owners = [...new Set(_tnebRowsCache.map(r => r.owner_company).filter(Boolean))].sort();
@@ -12316,15 +12321,15 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_core.js?v=1"></script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=26"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=12"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=6"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=7"></script>
-  <script src="/assets/family_erp/js/portal_tier2.js?v=7"></script>
-  <script src="/assets/family_erp/js/portal_tier3.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=6"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=5"></script>
-  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=4"></script>
+  <script src="/assets/family_erp/js/portal_core.js?v=2"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=27"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=7"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_tier2.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=7"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=6"></script>
+  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=5"></script>
 </body>
 </html>
