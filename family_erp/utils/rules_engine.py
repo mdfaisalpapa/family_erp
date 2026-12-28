@@ -332,7 +332,15 @@ def _apply_rule_actions(rule, payload):
 		elif a_type == "set_description":
 			payload["description"] = a_val
 		elif a_type == "set_amount":
-			payload["amount"] = flt(a_val, 2)
+			if not a_val:
+				continue
+			try:
+				parsed_amt = flt(float(a_val), 2)
+			except (TypeError, ValueError):
+				continue
+			if parsed_amt <= 0:
+				continue
+			payload["amount"] = parsed_amt
 		elif a_type == "skip_transaction":
 			skipped = True
 		else:
@@ -438,6 +446,22 @@ def _tokens_overlap(vals_a, vals_b):
 	return False
 
 
+def _parse_amount_key(val):
+	"""Parse amount_is value into a rounded float when numeric, else lowercased string."""
+	s = "" if val is None else str(val).strip()
+	if not s:
+		return None
+	try:
+		return round(float(s), 2)
+	except (TypeError, ValueError):
+		return s.lower()
+
+
+def _parse_and_frozenset(expr):
+	"""Parse an '&'-separated AND expression into a frozenset of lowercased non-empty terms."""
+	return frozenset(p.strip().lower() for p in str(expr or "").split("&") if p.strip())
+
+
 def _rules_disjoint(r1, r2):
 	r1_all = cint(r1.get("match_all", 1))
 	r2_all = cint(r2.get("match_all", 1))
@@ -460,31 +484,38 @@ def _rules_disjoint(r1, r2):
 			if v2 and v2.issubset(n1):
 				return True
 
-	a1 = [flt(v, 2) for v in _pos_values(r1, "amount_is") if v]
-	a2 = [flt(v, 2) for v in _pos_values(r2, "amount_is") if v]
+	a1 = [k for k in (_parse_amount_key(v) for v in _pos_values(r1, "amount_is")) if k is not None]
+	a2 = [k for k in (_parse_amount_key(v) for v in _pos_values(r2, "amount_is")) if k is not None]
 	if r1_all and r2_all and a1 and a2 and not (set(a1) & set(a2)):
 		return True
-	na1 = {flt(v, 2) for v in _neg_values(r1, "amount_is") if v}
-	na2 = {flt(v, 2) for v in _neg_values(r2, "amount_is") if v}
-	if cint(r2.get("match_all", 1)) and a1 and (set(a1) & na2):
+	na1 = {k for k in (_parse_amount_key(v) for v in _neg_values(r1, "amount_is")) if k is not None}
+	na2 = {k for k in (_parse_amount_key(v) for v in _neg_values(r2, "amount_is")) if k is not None}
+	if r2_all and a1 and (set(a1) & na2):
 		return True
-	if cint(r1.get("match_all", 1)) and a2 and (set(a2) & na1):
+	if r1_all and a2 and (set(a2) & na1):
 		return True
 
 	# Explicit NOT description_contains covering every overlapping description_contains token
-	if cint(r1.get("match_all", 1)):
-		neg_d1 = [tok for v in _neg_values(r1, "description_contains") for tok in _pipe_tokens(v)]
-		pos_d1 = [tok for v in _pos_values(r1, "description_contains") for tok in _pipe_tokens(v)]
-		pos_d2 = [tok for v in _pos_values(r2, "description_contains") for tok in _pipe_tokens(v)]
-		ov_d2 = [pd for pd in pos_d2 if not pos_d1 or any(p1 in pd or pd in p1 for p1 in pos_d1)]
-		if neg_d1 and ov_d2 and all(any(nd in pd for nd in neg_d1) for pd in ov_d2):
+	def _neg_excludes_pos_group(neg_groups, pos_group):
+		for ng in neg_groups:
+			if ng and all(any(nt in pt for pt in pos_group) for nt in ng):
+				return True
+		return False
+
+	def _pos_groups_overlap(g1, g2):
+		return bool(g1 and g2 and any(t1 in t2 or t2 in t1 for t1 in g1 for t2 in g2))
+
+	if r1_all and r2_all:
+		neg_d1 = [fs for fs in (_parse_and_frozenset(tok) for v in _neg_values(r1, "description_contains") for tok in _pipe_tokens(v)) if fs]
+		pos_d1 = [fs for fs in (_parse_and_frozenset(tok) for v in _pos_values(r1, "description_contains") for tok in _pipe_tokens(v)) if fs]
+		pos_d2 = [fs for fs in (_parse_and_frozenset(tok) for v in _pos_values(r2, "description_contains") for tok in _pipe_tokens(v)) if fs]
+		ov_d2 = [pd for pd in pos_d2 if not pos_d1 or any(_pos_groups_overlap(p1, pd) for p1 in pos_d1)]
+		if neg_d1 and ov_d2 and all(_neg_excludes_pos_group(neg_d1, pd) for pd in ov_d2):
 			return True
-	if cint(r2.get("match_all", 1)):
-		neg_d2 = [tok for v in _neg_values(r2, "description_contains") for tok in _pipe_tokens(v)]
-		pos_d2 = [tok for v in _pos_values(r2, "description_contains") for tok in _pipe_tokens(v)]
-		pos_d1 = [tok for v in _pos_values(r1, "description_contains") for tok in _pipe_tokens(v)]
-		ov_d1 = [pd for pd in pos_d1 if not pos_d2 or any(p2 in pd or pd in p2 for p2 in pos_d2)]
-		if neg_d2 and ov_d1 and all(any(nd in pd for nd in neg_d2) for pd in ov_d1):
+
+		neg_d2 = [fs for fs in (_parse_and_frozenset(tok) for v in _neg_values(r2, "description_contains") for tok in _pipe_tokens(v)) if fs]
+		ov_d1 = [pd for pd in pos_d1 if not pos_d2 or any(_pos_groups_overlap(p2, pd) for p2 in pos_d2)]
+		if neg_d2 and ov_d1 and all(_neg_excludes_pos_group(neg_d2, pd) for pd in ov_d1):
 			return True
 
 	if r1_all and r2_all:
@@ -499,18 +530,24 @@ def _rules_disjoint(r1, r2):
 def _desc_tokens_overlap(ty1, a, ty2, b):
 	if ty1 == "description_is" and ty2 == "description_is":
 		return a == b
+	fs_a = _parse_and_frozenset(a)
+	fs_b = _parse_and_frozenset(b)
+	if not fs_a or not fs_b:
+		return False
 	if ty1 == "description_is":
 		if ty2 == "description_starts":
-			return a.startswith(b)
+			return all(a.startswith(t) for t in fs_b)
 		if ty2 == "description_ends":
-			return a.endswith(b)
-		return b in a
+			return all(a.endswith(t) for t in fs_b)
+		return all(t in a for t in fs_b)
 	if ty2 == "description_is":
 		if ty1 == "description_starts":
-			return b.startswith(a)
+			return all(b.startswith(t) for t in fs_a)
 		if ty1 == "description_ends":
-			return b.endswith(a)
-		return a in b
+			return all(b.endswith(t) for t in fs_a)
+		return all(t in b for t in fs_a)
+	if len(fs_a) > 1 or len(fs_b) > 1:
+		return any(x == y or x in y or y in x for x in fs_a for y in fs_b)
 	return a == b or a in b or b in a
 
 
@@ -530,8 +567,12 @@ def _find_trigger_overlap_reason(r1, r2):
 			for ty2, v2 in d2:
 				toks2 = _pipe_tokens(v2) or ([v2] if v2 else [])
 				for a in toks1:
+					fs_a = _parse_and_frozenset(a)
+					if not fs_a or all(len(t) < 2 for t in fs_a):
+						continue
 					for b in toks2:
-						if len(a) < 2 or len(b) < 2:
+						fs_b = _parse_and_frozenset(b)
+						if not fs_b or all(len(t) < 2 for t in fs_b):
 							continue
 						if _desc_tokens_overlap(ty1, a, ty2, b):
 							return f"Overlapping description: '{a}' vs '{b}'"

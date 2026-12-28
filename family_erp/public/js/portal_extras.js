@@ -762,11 +762,11 @@
         el.innerHTML = '<div style="color:var(--text-muted);font-size:0.82rem;">Nothing due in the next 30 days.</div>';
         return;
       }
-      el.innerHTML = items.slice(0, 12).map((it) => {
-        const chipBg = it.overdue ? 'background:#fef2f2;color:#dc2626;' : (it.kind === 'TNEB' ? 'background:#fef3c7;color:#92400e;' : (it.kind === 'Rent Due' ? 'background:#dcfce7;color:#166534;' : 'background:#eff6ff;color:#1d4ed8;'));
+      el.innerHTML = items.slice(0, 20).map((it) => {
+        const chipBg = it.overdue ? 'background:#fef2f2;color:#dc2626;' : (it.kind === 'TNEB' ? 'background:#fef3c7;color:#92400e;' : (it.kind === 'Rent Due' ? 'background:#dcfce7;color:#166534;' : (it.kind === 'Credit Card' ? 'background:#f3e8ff;color:#6b21a8;' : 'background:#eff6ff;color:#1d4ed8;')));
         const clickAction = it.kind === 'Rent Due'
           ? `showTab('properties');setTimeout(()=>{if(typeof openTenantBillModal==='function')openTenantBillModal('${escJs(it.ref)}')},200);`
-          : (it.kind === 'TNEB' ? `jumpToTnebService('','${escJs(String(it.title || '').split(' · ')[0])}')` : `showTab('${escJs(it.tab)}')`);
+          : (it.kind === 'TNEB' ? `jumpToTnebService('','${escJs(String(it.title || '').split(' · ')[0])}')` : (it.kind === 'Credit Card' ? `showTab('accounts');setTimeout(()=>{const p=document.querySelector('.sub-pill[data-subtab="accounts-cards"]');if(typeof showSubTab==='function')showSubTab('accounts','accounts-cards',p);},80);` : `showTab('${escJs(it.tab)}')`));
         return `<div onclick="${clickAction}" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.38rem 0;border-bottom:1px solid var(--border-color);font-size:0.79rem;">
           <div style="min-width:0;">
             <span class="pie-period-badge" style="${chipBg}font-size:0.66rem;padding:0.06rem 0.4rem;">${esc(it.kind)}</span>
@@ -1040,9 +1040,15 @@
   };
 
   window.exportTransactionsCsvUI = function () {
+    const activeTxType = (typeof txTypeFilters !== 'undefined' && Array.isArray(txTypeFilters) && txTypeFilters.length === 1)
+      ? txTypeFilters[0]
+      : (typeof txTypeFilter !== 'undefined' ? txTypeFilter : '');
+    // Note: export_transactions_csv supports from_date, to_date, tx_type, search, search_mode
+    // (account/tag filters are not supported server-side).
     downloadPortalCsv('export_transactions_csv', {
       from_date: document.getElementById('tx-from-date')?.value || '',
       to_date: document.getElementById('tx-to-date')?.value || '',
+      tx_type: activeTxType || '',
       search: document.getElementById('tx-search')?.value || '',
       search_mode: typeof txSearchMode !== 'undefined' ? txSearchMode : 'or',
     });
@@ -2106,7 +2112,7 @@
       </div>
       <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
         <button type="button" class="btn btn-outline" onclick="document.getElementById('cover-budget-modal').classList.remove('open')">Cancel</button>
-        <button type="button" class="btn btn-primary" onclick="submitCoverOverspending('${escJs(targetBudgetName)}')">Move Money</button>
+        <button type="button" id="cover-budget-submit-btn" class="btn btn-primary" onclick="submitCoverOverspending('${escJs(targetBudgetName)}')">Move Money</button>
       </div>
     </div>`;
     modal.classList.add('open');
@@ -2119,12 +2125,20 @@
       if (window.showToast) showToast('Enter a valid amount and source budget.', 'warning');
       return;
     }
+    const submitBtn = document.getElementById('cover-budget-submit-btn');
+    const url = (typeof _core.apiUrl === 'function')
+      ? _core.apiUrl('move_budget_amount')
+      : (typeof window.apiUrl === 'function' ? window.apiUrl('move_budget_amount') : '/api/method/family_erp.api.portal.move_budget_amount');
+    const body = { from_budget: fromBudget, to_budget: toBudget, amount };
+    const comp = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (comp) body.company = comp;
+    if (submitBtn) submitBtn.disabled = true;
     try {
-      const r = await fetch('/api/method/family_erp.api.portal.move_budget_amount', {
+      const r = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')) },
         credentials: 'same-origin',
-        body: JSON.stringify({ from_budget: fromBudget, to_budget: toBudget, amount }),
+        body: JSON.stringify(body),
       });
       const j = await r.json();
       if (!r.ok || j.exc) {
@@ -2137,6 +2151,8 @@
       if (typeof window.loadDashboard === 'function') window.loadDashboard();
     } catch (_) {
       if (window.showToast) showToast('Network error moving budget amount.', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -2349,7 +2365,7 @@
   (function initNativeMobileBehaviors() {
     let pushedOverlayDepth = 0;
     let handlingPop = false;
-    let ignoringSelfPop = false;
+    let pendingSelfPops = 0;
     let lastCount = 0;
     let lastNavKey = '';
 
@@ -2372,7 +2388,7 @@
     }
 
     function _recordNavHistory(forceReplace) {
-      if (handlingPop || ignoringSelfPop) return;
+      if (handlingPop || pendingSelfPops > 0) return;
       const st = _getActiveNavState();
       const key = _navKey(st);
       if (!forceReplace && key === lastNavKey) return;
@@ -2397,21 +2413,20 @@
           // Manual close (X, backdrop, Save, Cancel, Esc): pop the stale overlay history entry
           const delta = Math.min(lastCount - count, pushedOverlayDepth);
           pushedOverlayDepth -= delta;
-          ignoringSelfPop = true;
+          pendingSelfPops += delta;
           try {
             window.history.go(-delta);
           } catch (_) {
-            ignoringSelfPop = false;
+            pendingSelfPops = Math.max(0, pendingSelfPops - delta);
           }
-          setTimeout(() => { ignoringSelfPop = false; }, 120);
         }
       }
       lastCount = count;
     }
 
     window.addEventListener('popstate', (ev) => {
-      if (ignoringSelfPop) {
-        ignoringSelfPop = false;
+      if (pendingSelfPops > 0) {
+        pendingSelfPops -= 1;
         return;
       }
       const open = _getOpenOverlayElements();
@@ -2429,6 +2444,7 @@
       if (st && st.portalTab) {
         handlingPop = true;
         lastNavKey = _navKey(st);
+        window._suppressBreadcrumbPush = true;
         try {
           if (typeof window.showTab === 'function') window.showTab(st.portalTab);
           if (st.portalTab === 'automation' && st.portalSubTab && typeof window.switchAutomationTab === 'function') {
@@ -2437,6 +2453,9 @@
             window.showSubTab(st.portalTab, st.portalSubTab);
           }
         } catch (_) {}
+        finally {
+          window._suppressBreadcrumbPush = false;
+        }
         setTimeout(() => { handlingPop = false; }, 0);
       }
     });
@@ -2668,6 +2687,11 @@
         resolve(opts.mode === 'prompt' ? val : Boolean(val));
       };
 
+      if (typeof window._portalDialogResolve === 'function') {
+        const prevResolve = window._portalDialogResolve;
+        window._portalDialogResolve = null;
+        try { prevResolve(false); } catch (_) {}
+      }
       window._portalDialogResolve = (v) => finish(opts.mode === 'prompt' ? null : false);
       okBtn.onclick = () => finish(opts.mode === 'prompt' ? inputEl.value : true);
       inputEl.onkeydown = (ev) => {

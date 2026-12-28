@@ -9,7 +9,17 @@ from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import cint, flt, today
 
 from family_erp.api.portal_common import parse_json_dict as _parse_json_dict
-from family_erp.api.portal_common import require_portal_write, require_system_manager, resolve_portal_company
+from family_erp.api.portal_common import require_rules_manager
+
+
+def _normalize_trigger_dict(t):
+	"""Normalize trigger dict, handling invert -> negated and safely converting trigger_value."""
+	raw_val = t.get("trigger_value")
+	return {
+		"trigger_type": (t.get("trigger_type") or "").strip(),
+		"trigger_value": "" if raw_val is None else str(raw_val),
+		"negated": 1 if cint(t.get("negated") if t.get("negated") is not None else t.get("invert")) else 0,
+	}
 from family_erp.utils.rules_engine import (
 	clear_rules_cache,
 	compute_all_rule_conflicts,
@@ -84,7 +94,7 @@ def get_automation_rules():
 	Returns all Family Rule Groups (ordered by sort_order ASC, title ASC) with their nested
 	Family Automation Rules (ordered by sort_order ASC, title ASC), triggers, and actions.
 	"""
-	resolve_portal_company()
+	require_rules_manager()
 
 	groups = frappe.get_all(
 		"Family Rule Group",
@@ -184,8 +194,10 @@ def get_automation_rules():
 @frappe.whitelist(methods=["POST"])
 def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates, conflicts, and mergeable rules."""
-	require_system_manager()
+	require_rules_manager()
 	data = _parse_json_dict(rule_data)
+	if isinstance(data.get("triggers"), list):
+		data["triggers"] = [_normalize_trigger_dict(t) for t in data["triggers"] if isinstance(t, dict)]
 	excl = (exclude_name or data.get("name") or "").strip() or None
 	existing = _load_all_serialized_rules()
 	conflicts = find_rule_conflicts(data, existing, exclude_name=excl)
@@ -200,7 +212,7 @@ def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 @frappe.whitelist(methods=["POST"])
 def save_automation_rule(rule_data, allow_conflicts=0):
 	"""Creates or updates a Family Automation Rule with validation and conflict detection."""
-	require_system_manager("You do not have write permission to modify automation rules.")
+	require_rules_manager("You do not have write permission to modify automation rules.")
 
 	data = _parse_json_dict(rule_data)
 	rule_name = (data.get("name") or data.get("rule_name") or "").strip()
@@ -223,16 +235,11 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 
 	clean_triggers = []
 	for t in triggers:
-		t_type = (t.get("trigger_type") or "").strip()
+		norm_t = _normalize_trigger_dict(t)
+		t_type = norm_t["trigger_type"]
 		if valid_triggers and t_type not in valid_triggers:
 			frappe.throw(_("Invalid trigger type: {0}").format(t_type))
-		clean_triggers.append(
-			{
-				"trigger_type": t_type,
-				"trigger_value": "" if t.get("trigger_value") is None else str(t.get("trigger_value")),
-				"negated": cint(t.get("negated") if t.get("negated") is not None else t.get("invert")),
-			}
-		)
+		clean_triggers.append(norm_t)
 
 	clean_actions = []
 	for a in actions:
@@ -305,7 +312,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 @frappe.whitelist(methods=["POST"])
 def delete_automation_rule(rule_name):
 	"""Deletes a Family Automation Rule and clears the rules cache."""
-	require_system_manager("You do not have write permission to delete automation rules.")
+	require_rules_manager("You do not have write permission to delete automation rules.")
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
@@ -315,7 +322,7 @@ def delete_automation_rule(rule_name):
 
 
 def _toggle_rule_doc(doctype, docname, is_active):
-	require_system_manager("You do not have write permission to modify automation rules.")
+	require_rules_manager("You do not have write permission to modify automation rules.")
 	if not docname or not frappe.db.exists(doctype, docname):
 		frappe.throw(_("{0} '{1}' does not exist.").format(doctype, docname), frappe.DoesNotExistError)
 
@@ -342,7 +349,7 @@ def toggle_rule_group(group_name, is_active):
 @frappe.whitelist(methods=["POST"])
 def save_rule_group(group_data):
 	"""Creates or updates a Family Rule Group from the portal and clears the rules cache."""
-	require_system_manager("You do not have write permission to modify rule groups.")
+	require_rules_manager("You do not have write permission to modify rule groups.")
 
 	data = _parse_json_dict(group_data)
 	name = (data.get("name") or "").strip()
@@ -365,7 +372,6 @@ def save_rule_group(group_data):
 			if frappe.db.exists("Family Rule Group", title):
 				frappe.throw(_("A Rule Group with this title already exists."))
 			frappe.rename_doc("Family Rule Group", doc.name, title, force=True)
-			frappe.db.commit()
 			doc = frappe.get_doc("Family Rule Group", title)
 	else:
 		if frappe.db.exists("Family Rule Group", title):
@@ -385,7 +391,7 @@ def save_rule_group(group_data):
 @frappe.whitelist(methods=["POST"])
 def delete_rule_group(group_name):
 	"""Deletes an empty Family Rule Group from the portal and clears the rules cache."""
-	require_system_manager("You do not have write permission to delete rule groups.")
+	require_rules_manager("You do not have write permission to delete rule groups.")
 
 	group_name = (group_name or "").strip()
 	if not group_name or not frappe.db.exists("Family Rule Group", group_name):
@@ -412,7 +418,7 @@ def test_automation_rule(rule_name, limit=25):
 	"""
 	from family_erp.api.portal import _hydrate_je_list
 
-	company = require_portal_write()
+	company = require_rules_manager()
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
@@ -484,9 +490,15 @@ def test_automation_rule(rule_name, limit=25):
 @frappe.whitelist(methods=["POST"])
 def preview_automation_rule(rule_data, limit=5000):
 	"""Dry-run an unsaved or edited automation rule against recent pending staged rows and Journal Entries."""
-	company = require_portal_write()
+	company = require_rules_manager()
 	data = _parse_json_dict(rule_data)
-	triggers = [t for t in (data.get("triggers") or []) if (t.get("trigger_value") or "").strip()]
+	triggers = [
+		norm_t
+		for t in (data.get("triggers") or [])
+		if isinstance(t, dict)
+		for norm_t in [_normalize_trigger_dict(t)]
+		if norm_t["trigger_value"].strip()
+	]
 	if not triggers:
 		frappe.throw(_("Add at least one trigger with a value to preview matches."))
 
@@ -498,9 +510,9 @@ def preview_automation_rule(rule_data, limit=5000):
 		"stop_processing": 0,
 		"triggers": [
 			{
-				"trigger_type": (t.get("trigger_type") or "description_contains").strip(),
-				"trigger_value": str(t.get("trigger_value") or "").strip(),
-				"negated": 1 if cint(t.get("negated") if t.get("negated") is not None else t.get("invert")) else 0,
+				"trigger_type": t["trigger_type"] or "description_contains",
+				"trigger_value": t["trigger_value"].strip(),
+				"negated": t["negated"],
 			}
 			for t in triggers
 		],
@@ -669,7 +681,7 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 	"""
 	from family_erp.api.portal import update_transaction
 
-	company = require_system_manager("You do not have write permission to apply automation rules.")
+	company = require_rules_manager("You do not have write permission to apply automation rules.")
 	rule_name = (rule_name or "").strip()
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Automation Rule not found."), frappe.DoesNotExistError)
@@ -679,7 +691,7 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 	if rule_company and rule_company != company:
 		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
 
-	lim = max(1, min(int(limit or 5000), 10000))
+	lim = max(1, min(cint(limit or 5000), 10000))
 	synthetic_rule = {
 		"name": rule_doc.name,
 		"title": rule_doc.title or rule_doc.name,
@@ -737,84 +749,135 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 	):
 		tags_by_je.setdefault(t_row.document_name, []).append(t_row.tag)
 
+	family_tx_jes = set()
+	ft_rows = frappe.db.sql(
+		"""SELECT primary_journal_entry, counterparty_journal_entry
+		   FROM `tabFamily Transaction`
+		   WHERE docstatus = 1
+		     AND (primary_journal_entry IN %s OR counterparty_journal_entry IN %s)""",
+		(tuple(je_names), tuple(je_names)),
+		as_dict=True,
+	)
+	for ft_r in ft_rows:
+		if ft_r.primary_journal_entry:
+			family_tx_jes.add(ft_r.primary_journal_entry)
+		if ft_r.counterparty_journal_entry:
+			family_tx_jes.add(ft_r.counterparty_journal_entry)
+
+	has_remark_field = frappe.get_meta("Journal Entry").has_field("remark")
+
 	matched = 0
 	updated = 0
 	amended = 0
 	tags_only = 0
 	skipped_multi_leg = 0
+	skipped_family_tx = 0
 	errors = []
 
-	for j in je_rows:
-		lines = je_accts_map.get(j.name) or []
-		src_acc = ""
-		dst_acc = ""
-		for ln in lines:
-			if flt(ln.credit_in_account_currency) > 0 and not src_acc:
-				src_acc = ln.account
-			if flt(ln.debit_in_account_currency) > 0 and not dst_acc:
-				dst_acc = ln.account
-		src_root = acct_roots.get(src_acc, "")
-		dst_root = acct_roots.get(dst_acc, "")
-		if dst_root == "Expense":
-			inferred_tx_type = "Expense"
-		elif src_root == "Income":
-			inferred_tx_type = "Income"
-		elif src_root in ("Asset", "Liability") and dst_root in ("Asset", "Liability"):
-			inferred_tx_type = "Transfer"
-		else:
-			inferred_tx_type = ""
+	prev_skip_rules = getattr(frappe.flags, "skip_family_automation_rules", False)
+	frappe.flags.skip_family_automation_rules = True
+	try:
+		for idx, j in enumerate(je_rows):
+			lines = je_accts_map.get(j.name) or []
+			src_acc = ""
+			dst_acc = ""
+			for ln in lines:
+				if flt(ln.credit_in_account_currency) > 0 and not src_acc:
+					src_acc = ln.account
+				if flt(ln.debit_in_account_currency) > 0 and not dst_acc:
+					dst_acc = ln.account
+			src_root = acct_roots.get(src_acc, "")
+			dst_root = acct_roots.get(dst_acc, "")
+			if dst_root == "Expense":
+				inferred_tx_type = "Expense"
+			elif src_root == "Income":
+				inferred_tx_type = "Income"
+			elif src_root in ("Asset", "Liability") and dst_root in ("Asset", "Liability"):
+				inferred_tx_type = "Transfer"
+			else:
+				inferred_tx_type = ""
 
-		cur_tags = list(tags_by_je.get(j.name) or [])
-		payload = {
-			"company": company,
-			"transaction_type": inferred_tx_type,
-			"description": (j.user_remark or j.name).strip(),
-			"amount": flt(j.total_debit or 0),
-			"source_account": src_acc,
-			"destination_account": dst_acc,
-			"notes": (j.user_remark or "").strip(),
-			"tags": list(cur_tags),
-		}
-		res = evaluate_rules(payload, company=company, rules=[synthetic_rule])
-		if not res.get("matched_rules"):
-			continue
-		matched += 1
-		after = res.get("payload") or {}
-		new_src = (after.get("source_account") or src_acc).strip()
-		new_dst = (after.get("destination_account") or dst_acc).strip()
-		new_tags = [t.strip() for t in (after.get("tags") or []) if t and t.strip()]
-		acct_changed = (new_src != src_acc) or (new_dst != dst_acc)
-		tags_changed = set(cur_tags) != set(new_tags)
-		if not acct_changed and not tags_changed:
-			continue
-		try:
-			if acct_changed:
-				if len(lines) != 2:
-					skipped_multi_leg += 1
-					continue
-				update_transaction(
-					voucher=j.name,
-					posting_date=str(j.posting_date),
-					amount=flt(j.total_debit or 0),
-					source_account=new_src,
-					destination_account=new_dst,
-					description=j.user_remark or "",
-					tags=",".join(new_tags) if new_tags else "",
-					tx_type=after.get("transaction_type") or inferred_tx_type or "Expense",
-				)
-				amended += 1
-				updated += 1
-			elif tags_changed:
-				for t in set(cur_tags) - set(new_tags):
-					dt_tags.remove(j.name, t)
-				for t in set(new_tags) - set(cur_tags):
-					dt_tags.add(j.name, t)
-				tags_only += 1
-				updated += 1
-		except Exception as exc:
-			errors.append(f"{j.name}: {exc}")
+			cur_tags = list(tags_by_je.get(j.name) or [])
+			cur_desc = (j.user_remark or "").strip()
+			payload = {
+				"company": company,
+				"transaction_type": inferred_tx_type,
+				"description": cur_desc or j.name,
+				"amount": flt(j.total_debit or 0),
+				"source_account": src_acc,
+				"destination_account": dst_acc,
+				"notes": cur_desc,
+				"tags": list(cur_tags),
+			}
+			res = evaluate_rules(payload, company=company, rules=[synthetic_rule])
+			if not res.get("matched_rules"):
+				continue
+			matched += 1
+			after = res.get("payload") or {}
+			applied_action_types = {
+				act.get("action_type")
+				for m in res.get("matched_rules") or []
+				for act in (m.get("actions") or [])
+			}
+			new_src = (after.get("source_account") or src_acc).strip()
+			new_dst = (after.get("destination_account") or dst_acc).strip()
+			new_tags = [t.strip() for t in (after.get("tags") or []) if t and t.strip()]
+			new_desc = (after.get("description") or "").strip() if "set_description" in applied_action_types else cur_desc
+			acct_changed = (new_src != src_acc) or (new_dst != dst_acc)
+			cur_tags_map = {t.lower(): t for t in cur_tags}
+			new_tags_map = {t.lower(): t for t in new_tags}
+			tags_changed = set(cur_tags_map.keys()) != set(new_tags_map.keys())
+			desc_changed = ("set_description" in applied_action_types) and bool(new_desc) and (new_desc != cur_desc)
+			if not acct_changed and not tags_changed and not desc_changed:
+				continue
 
-	frappe.db.commit()
+			sp = f"apply_rule_{idx}"
+			frappe.db.savepoint(sp)
+			try:
+				if acct_changed:
+					if j.name in family_tx_jes:
+						skipped_family_tx += 1
+						continue
+					if len(lines) != 2:
+						skipped_multi_leg += 1
+						continue
+					update_transaction(
+						voucher=j.name,
+						posting_date=str(j.posting_date),
+						amount=flt(j.total_debit or 0),
+						source_account=new_src,
+						destination_account=new_dst,
+						description=new_desc if desc_changed else (j.user_remark or ""),
+						tags=",".join(new_tags) if new_tags else "",
+						tx_type=after.get("transaction_type") or inferred_tx_type or "Expense",
+					)
+					amended += 1
+					updated += 1
+				else:
+					if tags_changed:
+						for t_low in set(cur_tags_map.keys()) - set(new_tags_map.keys()):
+							dt_tags.remove(j.name, cur_tags_map[t_low])
+						for t_low in set(new_tags_map.keys()) - set(cur_tags_map.keys()):
+							dt_tags.add(j.name, new_tags_map[t_low])
+					if desc_changed:
+						updates = {"user_remark": new_desc}
+						if has_remark_field:
+							updates["remark"] = new_desc
+						frappe.db.set_value("Journal Entry", j.name, updates, update_modified=False)
+						frappe.db.sql(
+							"""UPDATE `tabGL Entry`
+							   SET remarks = %s
+							   WHERE voucher_type = 'Journal Entry' AND voucher_no = %s""",
+							(new_desc, j.name),
+						)
+					tags_only += 1
+					updated += 1
+			except Exception as exc:
+				frappe.db.rollback(save_point=sp)
+				errors.append(f"{j.name}: {exc}")
+	finally:
+		frappe.flags.skip_family_automation_rules = prev_skip_rules
+
 	return {
 		"ok": True,
 		"scanned": len(je_rows),
@@ -823,6 +886,7 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 		"amended": amended,
 		"tags_only": tags_only,
 		"skipped_multi_leg": skipped_multi_leg,
+		"skipped_family_tx": skipped_family_tx,
 		"errors": errors[:10],
 	}
 

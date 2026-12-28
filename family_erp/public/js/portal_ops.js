@@ -91,11 +91,13 @@
 
   window.submitComplianceForm = async function (ev, id) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       id, title: document.getElementById('cm-title').value, category: document.getElementById('cm-cat').value,
       property: document.getElementById('cm-prop').value, due_date: document.getElementById('cm-due').value,
       amount: document.getElementById('cm-amt').value || 0, frequency: document.getElementById('cm-freq').value,
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_compliance_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -106,6 +108,8 @@
       else toast('Failed to save renewal', 'error');
     } catch (_) {
       toast('Network error saving renewal', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -264,7 +268,7 @@
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { el.innerHTML = 'Could not load income stability report.'; return; }
       el.innerHTML = `<div class="aging-strip" style="margin-bottom:0.5rem;">${(m.streams || []).map((s) => `<div class="aging-tile"><span>${esc(s.stream)} (${s.pct}%)</span><strong>${esc(inr(s.amount))}</strong></div>`).join('')}</div>
-      <div style="font-size:0.75rem;color:var(--text-muted);">Vacancy stress test: if 1 of 4 rented units stays vacant for ${m.vacancy_months} mo &rarr; est. impact <strong style="color:var(--warning-text);">&minus;${esc(inr(m.vacancy_hit_one_unit))}</strong></div>`;
+      <div style="font-size:0.75rem;color:var(--text-muted);">Vacancy stress test: if 1 of ${Number(m.active_unit_count || 1)} rented unit${Number(m.active_unit_count || 1) === 1 ? '' : 's'} stays vacant for ${m.vacancy_months} mo &rarr; est. impact <strong style="color:var(--warning-text);">&minus;${esc(inr(m.vacancy_hit_one_unit))}</strong></div>`;
     } catch (_) {
       el.innerHTML = 'Error loading income stability report.';
     }
@@ -274,20 +278,22 @@
     const el = document.getElementById('eh-fire-body');
     if (!el) return;
     const swr = Number((document.getElementById('fire-swr') || {}).value || 4);
+    const lookback = Number((document.getElementById('fire-months') || {}).value || 12);
     try {
-      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_fire_projection?swr_pct=${swr}`), { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_fire_projection?swr_pct=${swr}&lookback_months=${lookback}`), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { el.innerHTML = 'Could not load FIRE projection.'; return; }
+      const yrsLabel = m.est_years_to_fire === 0 ? 'Achieved!' : (m.est_years_to_fire == null ? '—' : m.est_years_to_fire + ' yrs');
       el.innerHTML = `<div class="aging-strip" style="margin-bottom:0.45rem;">
       <div class="aging-tile"><span>Combined NW</span><strong>${esc(inr(m.combined_net_worth))}</strong></div>
       <div class="aging-tile"><span>Passive Rent Covers</span><strong style="color:var(--success-text);">${m.rent_covers_pct}%</strong></div>
       <div class="aging-tile"><span>FIRE Target (with Rent)</span><strong>${esc(inr(m.fire_target_with_rent))}</strong></div>
       <div class="aging-tile"><span>Progress</span><strong style="color:var(--primary);">${m.pct_reached}%</strong></div>
-      <div class="aging-tile"><span>Est. Years to FIRE</span><strong>${m.est_years_to_fire === 0 ? 'Achieved!' : m.est_years_to_fire + ' yrs'}</strong></div>
+      <div class="aging-tile"><span>Est. Years to FIRE</span><strong>${yrsLabel}</strong></div>
     </div>
     <div class="cat-track"><div class="cat-fill ok" style="width:${Math.min(100, m.pct_reached)}%;"></div></div>
-    <div style="font-size:0.71rem;color:var(--text-muted);margin-top:0.25rem;">Burn basis: ${esc(inr(m.monthly_expense_basis))}/mo · Passive rent: ${esc(inr(m.monthly_passive_rent))}/mo · Full FIRE (no rent): ${esc(inr(m.full_fire_target))}</div>`;
+    <div style="font-size:0.71rem;color:var(--text-muted);margin-top:0.25rem;">Burn basis (${esc(m.expense_basis_label || '12m avg')}): ${esc(inr(m.monthly_expense_basis))}/mo · Passive rent: ${esc(inr(m.monthly_passive_rent))}/mo · Full FIRE (no rent): ${esc(inr(m.full_fire_target))}</div>`;
     } catch (_) {
       el.innerHTML = 'Error loading FIRE projection.';
     }
@@ -364,12 +370,14 @@
 
   window.submitVaultForm = async function (ev, id) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       id, title: document.getElementById('vt-title').value, category: document.getElementById('vt-cat').value,
       ref_hint: document.getElementById('vt-ref').value, nominee: document.getElementById('vt-nom').value,
       contact: document.getElementById('vt-con').value, expiry_date: document.getElementById('vt-exp').value,
       doc_url: document.getElementById('vt-url').value,
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_vault_item'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -380,6 +388,8 @@
       else toast('Failed to save vault record', 'error');
     } catch (_) {
       toast('Network error saving vault record', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -398,6 +408,90 @@
     }
   };
 
+  window.clearPropertyHealthFilter = function () {
+    document.querySelectorAll('#properties-grid .property-card').forEach((card) => { card.style.display = ''; });
+    const ban = document.getElementById('prop-health-filter-banner');
+    if (ban) ban.style.display = 'none';
+  };
+
+  window.openHealthCheckItem = function (key) {
+    if (!key) return;
+    if (key === 'draft_jes') {
+      const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? `&company=${encodeURIComponent(PORTAL_COMPANY)}` : '';
+      window.open(`/app/journal-entry?docstatus=0${co}`, '_blank', 'noopener');
+      return;
+    }
+    if (key === 'error_logs') {
+      window.open('/app/error-log', '_blank', 'noopener');
+      return;
+    }
+    if (key === 'future_jes') {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      const pad = (n) => String(n).padStart(2, '0');
+      const tomorrow = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      if (typeof window.applyHomeDrilldownFilters === 'function') {
+        window.applyHomeDrilldownFilters({ fromDate: tomorrow, toDate: '' });
+      } else {
+        if (typeof showTab === 'function') showTab('transactions');
+        setTimeout(() => {
+          const f = document.getElementById('tx-from-date');
+          const t = document.getElementById('tx-to-date');
+          if (f) f.value = tomorrow;
+          if (t) t.value = '';
+          if (typeof loadTransactions === 'function') loadTransactions(false);
+        }, 60);
+      }
+      return;
+    }
+    if (key === 'prop_missing_cc' || key === 'prop_missing_tax') {
+      if (typeof showTab === 'function') showTab('properties');
+      const attr = key === 'prop_missing_cc' ? 'data-has-cc' : 'data-has-tax';
+      const label = key === 'prop_missing_cc' ? 'Properties missing Cost Center' : 'Properties missing Property Tax No';
+      let shown = 0;
+      document.querySelectorAll('#properties-grid .property-card').forEach((card) => {
+        const match = card.getAttribute(attr) === '0';
+        card.style.display = match ? '' : 'none';
+        if (match) shown++;
+      });
+      const ban = document.getElementById('prop-health-filter-banner');
+      const txt = document.getElementById('prop-health-filter-text');
+      if (txt) txt.textContent = `Filtered: ${label} (${shown})`;
+      if (ban) ban.style.display = 'flex';
+      const grid = document.getElementById('properties-grid');
+      if (grid) grid.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (key === 'unmatched_emails') {
+      if (typeof showTab === 'function') showTab('automation');
+      setTimeout(() => {
+        if (typeof switchAutomationTab === 'function') switchAutomationTab('statement-logs');
+        const su = document.getElementById('stmt-show-unmatched');
+        const si = document.getElementById('stmt-show-imported');
+        const sq = document.getElementById('stmt-subject-filter');
+        if (su) su.checked = true;
+        if (si) si.checked = false;
+        if (sq) sq.value = '';
+        window._stmtOnlyUnmatched = true;
+        if (typeof loadStatementLogs === 'function') {
+          Promise.resolve(loadStatementLogs()).then(() => {
+            if (typeof renderStatementLogs === 'function') renderStatementLogs();
+          });
+        } else if (typeof renderStatementLogs === 'function') {
+          renderStatementLogs();
+        }
+      }, 60);
+      return;
+    }
+    if (key === 'neg_bank_companies') {
+      if (typeof showTab === 'function') showTab('reports');
+      setTimeout(() => {
+        const pill = document.querySelector('.sub-pill[data-subtab="family-consolidated"]');
+        if (typeof showSubTab === 'function') showSubTab('reports', 'family-consolidated', pill);
+      }, 60);
+    }
+  };
+
   window.runHealthCheckUI = async function () {
     const el = document.getElementById('eh-health-body');
     if (!el) return;
@@ -409,8 +503,13 @@
       const checks = (j.message && j.message.checks) || [];
       el.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:0.45rem;">${checks.map((c) => {
         const cls = c.status === 'ok' ? 'status-pill-ok' : (c.status === 'warn' ? 'status-pill-warning' : 'badge-prop-type');
-        return `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;background:var(--bg-soft);font-size:0.77rem;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;"><strong>${esc(c.label)}</strong><span class="tx-badge ${cls}">${esc(String(c.value))}</span></div>
+        const clickable = Boolean(c.key);
+        const clickAttrs = clickable
+          ? `role="button" tabindex="0" onclick="openHealthCheckItem('${escJs(c.key)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openHealthCheckItem('${escJs(c.key)}');}" style="cursor:pointer;border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;background:var(--bg-soft);font-size:0.77rem;transition:border-color 0.15s;"`
+          : `style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;background:var(--bg-soft);font-size:0.77rem;"`;
+        const arrow = clickable ? ` <span style="color:var(--text-muted);font-size:0.72rem;" aria-hidden="true">&rarr;</span>` : '';
+        return `<div ${clickAttrs}>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.35rem;"><strong>${esc(c.label)}${arrow}</strong><span class="tx-badge ${cls}">${esc(String(c.value))}</span></div>
         <div style="font-size:0.7rem;color:var(--text-muted);margin-top:0.15rem;">${esc(c.hint)}</div>
       </div>`;
       }).join('')}</div>`;

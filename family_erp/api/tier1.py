@@ -9,7 +9,11 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -41,13 +45,14 @@ def get_safe_to_spend():
 	d30_end = str(add_days(now_dt, 30))
 	d30_start = str(add_days(now_dt, -30))
 
-	# Liquid Bank + Cash balance
+	# Liquid Bank + Cash balance (excluding inter-company clearing accounts)
 	liq = frappe.db.sql(
-		"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0) AS bal
-		   FROM `tabGL Entry` gle
-		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-		   WHERE gle.company = %s AND gle.is_cancelled = 0
-		     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
+		f"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0) AS bal
+		    FROM `tabGL Entry` gle
+		    INNER JOIN `tabAccount` acc ON acc.name = gle.account
+		    WHERE gle.company = %s AND gle.is_cancelled = 0
+		      AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0
+		      AND {LIQUID_ACCOUNT_NOT_CLEARING_SQL}""",
 		(company,),
 		as_dict=True,
 	)
@@ -55,6 +60,7 @@ def get_safe_to_spend():
 
 	# Remaining monthly budgets
 	rem_budget = 0.0
+	budget_error = False
 	try:
 		from family_erp.api.portal import _compute_budgets
 		month_str = str(today())[:7]
@@ -62,15 +68,20 @@ def get_safe_to_spend():
 			if b.get("period_type") == "Monthly" and flt(b.get("remaining")) > 0:
 				rem_budget += flt(b.get("remaining"))
 	except Exception:
+		budget_error = True
 		rem_budget = 0.0
+		frappe.log_error(
+			title=f"Safe-to-Spend budget computation failed ({company})",
+			message=frappe.get_traceback(),
+		)
 	rem_budget = round(rem_budget, 2)
 
-	# Upcoming Due (next 30 days) from Planned Transaction
+	# Upcoming Due (next 30 days) from Planned Transaction (exclude Income & Transfer)
 	planned = frappe.db.sql(
 		"""SELECT COALESCE(SUM(amount), 0) AS tot
 		   FROM `tabPlanned Transaction`
 		   WHERE company = %s AND status IN ('Planned', 'Pending', 'Overdue')
-		     AND transaction_type != 'Income'
+		     AND transaction_type NOT IN ('Income', 'Transfer')
 		     AND due_date <= %s""",
 		(company, d30_end),
 		as_dict=True,
@@ -89,25 +100,42 @@ def get_safe_to_spend():
 
 	safe_to_spend = round(liquid_cash - rem_budget - upcoming_due - goals_allocated, 2)
 
-	# Needs Review count (last 30 days submitted JEs not yet marked reviewed)
-	recent_jes = frappe.get_all(
-		"Journal Entry",
-		filters={"company": company, "docstatus": 1, "posting_date": [">=", d30_start]},
-		pluck="name",
-		limit_page_length=500,
+	# Needs Review count: submitted JEs tagged 'Needs Categorization' or posted to
+	# Uncategorized Expense / Income (any date), excluding manually dismissed ones.
+	needs_review_jes = frappe.db.sql(
+		"""SELECT DISTINCT je.name
+		   FROM `tabJournal Entry` je
+		   WHERE je.company = %s AND je.docstatus = 1
+		     AND (
+		       CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE '%%,Needs Categorization,%%'
+		       OR EXISTS (
+		         SELECT 1 FROM `tabJournal Entry Account` j
+		         INNER JOIN `tabAccount` a ON a.name = j.account
+		         WHERE j.parent = je.name
+		           AND a.account_name IN ('Uncategorized Expense', 'Uncategorized Income')
+		       )
+		     )""",
+		(company,),
+		pluck=True,
 	)
 	rev_set = _read_reviewed_set(company)
-	needs_review = sum(1 for jn in recent_jes if jn not in rev_set)
+	needs_review = sum(1 for jn in needs_review_jes if jn not in rev_set)
+
+	recent_count = frappe.db.count(
+		"Journal Entry",
+		{"company": company, "docstatus": 1, "posting_date": [">=", d30_start]},
+	)
 
 	return {
 		"ok": True,
 		"can_write": can_write,
 		"liquid_cash": liquid_cash,
 		"remaining_budget": rem_budget,
+		"budget_error": budget_error,
 		"upcoming_due_30d": upcoming_due,
 		"goals_reserved": goals_allocated,
 		"safe_to_spend": safe_to_spend,
-		"recent_tx_count": len(recent_jes),
+		"recent_tx_count": int(recent_count),
 		"needs_review_count": needs_review,
 	}
 
@@ -128,12 +156,15 @@ def toggle_je_reviewed(voucher_no, reviewed=1):
 	je_company = frappe.db.get_value("Journal Entry", voucher_no, "company")
 	if not je_company or je_company != company:
 		frappe.throw(_("Journal Entry does not belong to your company."), frappe.PermissionError)
-	rev_set = _read_reviewed_set(company)
-	if cint(reviewed):
-		rev_set.add(str(voucher_no))
-	else:
-		rev_set.discard(str(voucher_no))
-	_write_reviewed_set(company, rev_set)
+	def _updater(cur):
+		rev_set = set(cur) if isinstance(cur, list) else set()
+		if cint(reviewed):
+			rev_set.add(str(voucher_no))
+		else:
+			rev_set.discard(str(voucher_no))
+		return sorted(rev_set)[-2000:]
+
+	_locked_update_default_json(_reviewed_key(company), _updater, default=[])
 	return {"ok": True, "voucher_no": voucher_no, "reviewed": bool(cint(reviewed))}
 
 
@@ -198,7 +229,7 @@ def get_pending_possible_matches(limit=30):
 	company, _can_write = _resolve_portal_company()
 	rows = frappe.db.sql(
 		"""SELECT sr.name, sr.parent AS log_name, sr.tx_date, sr.tx_type, sr.amount,
-		          sr.narration, sr.target_account, sr.suggested_account
+		          sr.narration, sr.reference_no, sr.target_account, sr.suggested_account
 		   FROM `tabStatement Staged Row` sr
 		   INNER JOIN `tabEmail Statement Log` log ON log.name = sr.parent
 		   WHERE log.company = %s AND sr.stage_status = 'Pending'
@@ -209,72 +240,112 @@ def get_pending_possible_matches(limit=30):
 		as_dict=True,
 	)
 	matches = []
+	lim = max(1, cint(limit or 30))
 	dismissed = _read_dismissed_matches(company)
-	for r in rows:
-		if len(matches) >= cint(limit or 30):
-			break
-		d_lo = str(add_days(getdate(r.tx_date), -4))
-		d_hi = str(add_days(getdate(r.tx_date), 4))
-		amt = flt(r.amount)
-		if r.target_account:
-			tx_tp = (r.tx_type or "").strip()
-			if tx_tp == "Expense":
-				side_expr = "jea.credit_in_account_currency"
-				side_cond = "jea.credit_in_account_currency > 0"
-			elif tx_tp == "Income":
-				side_expr = "jea.debit_in_account_currency"
-				side_cond = "jea.debit_in_account_currency > 0"
-			else:
-				side_expr = "GREATEST(jea.debit_in_account_currency, jea.credit_in_account_currency)"
-				side_cond = "(jea.debit_in_account_currency > 0 OR jea.credit_in_account_currency > 0)"
-			candidates = frappe.db.sql(
-				f"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
-				          je.cheque_no, ROUND(SUM({side_expr}), 2) AS amount
-				   FROM `tabJournal Entry` je
-				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-				   WHERE je.company = %s AND je.docstatus = 1
-				     AND je.posting_date BETWEEN %s AND %s
-				     AND jea.account = %s AND {side_cond}
-				   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no
-				   HAVING ABS(amount - %s) <= 0.50
-				   ORDER BY ABS(DATEDIFF(je.posting_date, %s)) ASC
-				   LIMIT 1""",
-				(company, d_lo, d_hi, r.target_account, amt, str(r.tx_date)),
-				as_dict=True,
-			)
-		else:
-			candidates = frappe.db.sql(
-				"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
-				          je.cheque_no, ROUND(SUM(jea.debit_in_account_currency), 2) AS amount
-				   FROM `tabJournal Entry` je
-				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-				   WHERE je.company = %s AND je.docstatus = 1
-				     AND je.posting_date BETWEEN %s AND %s
-				   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no
-				   HAVING ABS(amount - %s) <= 0.50
-				   ORDER BY ABS(DATEDIFF(je.posting_date, %s)) ASC
-				   LIMIT 1""",
-				(company, d_lo, d_hi, amt, str(r.tx_date)),
-				as_dict=True,
-			)
-		if candidates:
-			je = candidates[0]
-			if f"{r.name}::{je.voucher_no}" in dismissed:
-				continue
-			matches.append({
-				"row_name": r.name,
-				"log_name": r.log_name,
-				"tx_date": str(r.tx_date),
-				"tx_type": r.tx_type,
-				"amount": round(amt, 2),
-				"narration": r.narration or "",
-				"target_account": r.target_account or "",
-				"je_name": je.voucher_no,
-				"je_date": str(je.posting_date),
-				"je_amount": round(flt(je.amount), 2),
-				"je_remark": je.remark or "",
-				"je_ref": je.cheque_no or "",
+	if rows:
+		min_dt = str(add_days(min(getdate(r.tx_date) for r in rows), -4))
+		max_dt = str(add_days(max(getdate(r.tx_date) for r in rows), 4))
+		je_rows = frappe.db.sql(
+			"""SELECT je.name AS voucher_no, je.posting_date, COALESCE(je.user_remark, '') AS remark,
+			          je.cheque_no, jea.account,
+			          SUM(jea.debit_in_account_currency) AS dr,
+			          SUM(jea.credit_in_account_currency) AS cr
+			   FROM `tabJournal Entry` je
+			   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			   WHERE je.company = %s AND je.docstatus = 1
+			     AND je.posting_date BETWEEN %s AND %s
+			   GROUP BY je.name, je.posting_date, je.user_remark, je.cheque_no, jea.account""",
+			(company, min_dt, max_dt),
+			as_dict=True,
+		)
+		# Index per (account) and globally per voucher for fast matching without N+1 queries
+		by_acct = {}
+		by_voucher = {}
+		for j in je_rows:
+			d_obj = getdate(j.posting_date)
+			dr = flt(j.dr)
+			cr = flt(j.cr)
+			if j.account:
+				by_acct.setdefault(j.account, []).append((d_obj, dr, cr, j))
+			v = by_voucher.setdefault(j.voucher_no, {
+				"voucher_no": j.voucher_no,
+				"posting_date": j.posting_date,
+				"date_obj": d_obj,
+				"remark": j.remark,
+				"cheque_no": j.cheque_no,
+				"dr_total": 0.0,
 			})
+			v["dr_total"] += dr
+		all_vouchers = list(by_voucher.values())
+
+		for r in rows:
+			if len(matches) >= lim:
+				break
+			r_dt = getdate(r.tx_date)
+			amt = flt(r.amount)
+			tx_tp = (r.tx_type or "").strip()
+			best_je = None
+			best_diff = None
+
+			if r.target_account:
+				for d_obj, dr, cr, j in by_acct.get(r.target_account, []):
+					diff_d = abs((d_obj - r_dt).days)
+					if diff_d > 4:
+						continue
+					if tx_tp == "Expense":
+						cand_amt = cr if cr > 0 else -1.0
+					elif tx_tp == "Income":
+						cand_amt = dr if dr > 0 else -1.0
+					else:
+						cand_amt = max(dr, cr) if (dr > 0 or cr > 0) else -1.0
+					if cand_amt < 0 or abs(round(cand_amt, 2) - amt) > 0.50:
+						continue
+					if f"{r.name}::{j.voucher_no}" in dismissed:
+						continue
+					if best_diff is None or diff_d < best_diff:
+						best_diff = diff_d
+						best_je = {
+							"voucher_no": j.voucher_no,
+							"posting_date": j.posting_date,
+							"amount": round(cand_amt, 2),
+							"remark": j.remark or "",
+							"cheque_no": j.cheque_no or "",
+						}
+			else:
+				for v in all_vouchers:
+					diff_d = abs((v["date_obj"] - r_dt).days)
+					if diff_d > 4:
+						continue
+					if abs(round(v["dr_total"], 2) - amt) > 0.50:
+						continue
+					if f"{r.name}::{v['voucher_no']}" in dismissed:
+						continue
+					if best_diff is None or diff_d < best_diff:
+						best_diff = diff_d
+						best_je = {
+							"voucher_no": v["voucher_no"],
+							"posting_date": v["posting_date"],
+							"amount": round(v["dr_total"], 2),
+							"remark": v["remark"] or "",
+							"cheque_no": v["cheque_no"] or "",
+						}
+
+			if best_je:
+				matches.append({
+					"row_name": r.name,
+					"log_name": r.log_name,
+					"tx_date": str(r.tx_date),
+					"tx_type": r.tx_type,
+					"amount": round(amt, 2),
+					"narration": r.narration or "",
+					"reference_no": r.reference_no or "",
+					"target_account": r.target_account or "",
+					"je_name": best_je["voucher_no"],
+					"je_date": str(best_je["posting_date"]),
+					"je_amount": round(flt(best_je["amount"]), 2),
+					"je_remark": best_je["remark"],
+					"je_ref": best_je["cheque_no"],
+				})
 	return {"ok": True, "matches": matches}
 
 
@@ -285,7 +356,12 @@ def link_pending_row_to_je(row_name, je_name):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
-	sr = frappe.db.get_value("Statement Staged Row", row_name, ["name", "parent", "stage_status"], as_dict=True)
+	sr_rows = frappe.db.sql(
+		"SELECT name, parent, stage_status FROM `tabStatement Staged Row` WHERE name = %s FOR UPDATE",
+		(row_name,),
+		as_dict=True,
+	)
+	sr = sr_rows[0] if sr_rows else None
 	if not sr:
 		frappe.throw(_("Staged row not found."), frappe.DoesNotExistError)
 	log_company = frappe.db.get_value("Email Statement Log", sr.parent, "company")
@@ -371,24 +447,29 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None):
 	if not acc_company or acc_company != company:
 		frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
 
-	raw = frappe.db.get_default(_cc_settings_key(company)) or "{}"
-	try:
-		data = json.loads(raw) if isinstance(raw, str) else {}
-	except Exception:
-		data = {}
-
 	entry = {}
 	if flt(limit) > 0:
 		entry["limit"] = round(flt(limit), 2)
-	if stmt_day not in (None, "") and 1 <= cint(stmt_day) <= 31:
-		entry["stmt_day"] = cint(stmt_day)
-	if due_day not in (None, "") and 1 <= cint(due_day) <= 31:
-		entry["due_day"] = cint(due_day)
-	if entry:
-		data[account] = entry
-	else:
-		data.pop(account, None)
-	frappe.db.set_default(_cc_settings_key(company), json.dumps(data))
+	if stmt_day not in (None, ""):
+		sd = cint(stmt_day)
+		if sd < 1 or sd > 31:
+			frappe.throw(_("Statement day must be between 1 and 31."), frappe.ValidationError)
+		entry["stmt_day"] = sd
+	if due_day not in (None, ""):
+		dd = cint(due_day)
+		if dd < 1 or dd > 31:
+			frappe.throw(_("Due day must be between 1 and 31."), frappe.ValidationError)
+		entry["due_day"] = dd
+
+	def _updater(cur):
+		data = cur if isinstance(cur, dict) else {}
+		if entry:
+			data[account] = entry
+		else:
+			data.pop(account, None)
+		return data
+
+	_locked_update_default_json(_cc_settings_key(company), _updater, default={})
 	return {"ok": True, "account": account, "setting": entry}
 
 
@@ -412,9 +493,23 @@ def dismiss_pending_match(row_name, je_name):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	dis = _read_dismissed_matches(company)
-	dis.add(f"{row_name}::{je_name}")
-	frappe.db.set_default(_dismissed_matches_key(company), json.dumps(sorted(dis)[-1000:]))
+	sr = frappe.db.get_value("Statement Staged Row", row_name, ["name", "parent"], as_dict=True)
+	if not sr:
+		frappe.throw(_("Staged row not found."), frappe.DoesNotExistError)
+	if frappe.db.get_value("Email Statement Log", sr.parent, "company") != company:
+		frappe.throw(_("Staged row belongs to another company."), frappe.PermissionError)
+	je_company = frappe.db.get_value("Journal Entry", je_name, "company")
+	if not je_company:
+		frappe.throw(_("Journal Entry not found."), frappe.DoesNotExistError)
+	if je_company != company:
+		frappe.throw(_("Journal Entry belongs to another company."), frappe.PermissionError)
+
+	def _updater(cur):
+		dis = set(cur) if isinstance(cur, list) else set()
+		dis.add(f"{row_name}::{je_name}")
+		return sorted(dis)[-1000:]
+
+	_locked_update_default_json(_dismissed_matches_key(company), _updater, default=[])
 	return {"ok": True}
 
 
@@ -433,9 +528,13 @@ def mark_all_jes_reviewed(voucher_nos):
 		filters={"name": ["in", [str(v) for v in voucher_nos if v]], "company": company, "docstatus": 1},
 		pluck="name",
 	)
-	rev_set = _read_reviewed_set(company)
-	rev_set.update(valid)
-	_write_reviewed_set(company, rev_set)
+	if valid:
+		def _updater(cur):
+			rev_set = set(cur) if isinstance(cur, list) else set()
+			rev_set.update(valid)
+			return sorted(rev_set)[-2000:]
+
+		_locked_update_default_json(_reviewed_key(company), _updater, default=[])
 	return {"ok": True, "count": len(valid)}
 
 
@@ -490,7 +589,9 @@ def add_tx_comment(voucher_no, comment):
 
 @frappe.whitelist(methods=["POST"])
 def link_all_safe_pending_matches(max_days_diff=2):
-	"""Bulk-link Pending Statement Staged Rows whose amount matches an existing JE within ±max_days_diff days."""
+	"""Bulk-link Pending Statement Staged Rows matching an existing JE with ref match or minimum narration similarity."""
+	import difflib
+
 	_company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -500,9 +601,21 @@ def link_all_safe_pending_matches(max_days_diff=2):
 	for m in res.get("matches") or []:
 		try:
 			dd = abs((getdate(m["tx_date"]) - getdate(m["je_date"])).days)
-			if dd <= diff_limit:
-				link_pending_row_to_je(m["row_name"], m["je_name"])
-				linked += 1
+			if dd > diff_limit:
+				continue
+			r_ref = (m.get("reference_no") or "").strip().lower()
+			j_ref = (m.get("je_ref") or "").strip().lower()
+			ref_match = bool(r_ref and j_ref and (r_ref == j_ref or r_ref in j_ref or j_ref in r_ref))
+			narr = " ".join((m.get("narration") or "").lower().split())
+			rem = " ".join((m.get("je_remark") or "").lower().split())
+			sim = difflib.SequenceMatcher(None, narr, rem).ratio() if (narr and rem) else 0.0
+			if not (ref_match or sim >= 0.55):
+				continue
+			link_pending_row_to_je(m["row_name"], m["je_name"])
+			linked += 1
 		except Exception:
-			continue
+			frappe.log_error(
+				title=f"Safe auto-link failed for {m.get('row_name')} -> {m.get('je_name')}",
+				message=frappe.get_traceback(),
+			)
 	return {"ok": True, "linked": linked}

@@ -11,9 +11,14 @@ import uuid
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate, today
+from frappe.utils import cint, flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+	validate_account_belongs_to as _validate_account_belongs_to,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -47,62 +52,91 @@ def get_consolidated_family_overview():
 		"fy_rent": 0.0,
 	}
 
-	for comp in companies:
-		gl_nw = frappe.db.sql(
-			"""SELECT acc.root_type, COALESCE(SUM(gle.debit - gle.credit), 0) AS net
+	nw_by_co = {}
+	liq_by_co = {}
+	cc_by_co = {}
+	ie_by_co = {}
+	rent_by_co = {}
+	if companies:
+		comp_tuple = tuple(companies)
+		for r in frappe.db.sql(
+			"""SELECT gle.company, acc.root_type, COALESCE(SUM(gle.debit - gle.credit), 0) AS net
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			   WHERE gle.company IN %s AND gle.is_cancelled = 0
 			     AND acc.root_type IN ('Asset', 'Liability')
-			   GROUP BY acc.root_type""",
-			(comp,),
+			   GROUP BY gle.company, acc.root_type""",
+			(comp_tuple,),
 			as_dict=True,
-		)
-		assets = sum(flt(r.net) for r in gl_nw if r.root_type == "Asset")
-		liabs = sum(-flt(r.net) for r in gl_nw if r.root_type == "Liability")
-		ledger_nw = round(assets - liabs, 2)
+		):
+			nw_by_co.setdefault(r.company, []).append(r)
 
-		liq = frappe.db.sql(
-			"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0) AS bal
+		for r in frappe.db.sql(
+			f"""SELECT gle.company, COALESCE(SUM(gle.debit - gle.credit), 0) AS bal
+			    FROM `tabGL Entry` gle
+			    INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			    WHERE gle.company IN %s AND gle.is_cancelled = 0
+			      AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0
+			      AND {LIQUID_ACCOUNT_NOT_CLEARING_SQL}
+			    GROUP BY gle.company""",
+			(comp_tuple,),
+			as_dict=True,
+		):
+			liq_by_co[r.company] = round(flt(r.bal), 2)
+
+		for r in frappe.db.sql(
+			"""SELECT gle.company, acc.name, COALESCE(SUM(gle.credit - gle.debit), 0) AS owed
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
-			     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
-			(comp,),
-			as_dict=True,
-		)
-		liquid_cash = round(flt(liq[0].bal if liq else 0), 2)
-
-		cc_rows = frappe.db.sql(
-			"""SELECT acc.name, COALESCE(SUM(gle.credit - gle.debit), 0) AS owed
-			   FROM `tabGL Entry` gle
-			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0 AND acc.is_group = 0
+			   WHERE gle.company IN %s AND gle.is_cancelled = 0 AND acc.is_group = 0
 			     AND (acc.account_type = 'Credit Card'
 			       OR (acc.root_type = 'Liability' AND (
 			         LOWER(acc.account_name) LIKE '%%credit card%%'
 			         OR LOWER(acc.account_name) LIKE '%%card%%'
 			         OR LOWER(COALESCE(acc.parent_account, '')) LIKE '%%credit card%%'
 			       )))
-			   GROUP BY acc.name""",
-			(comp,),
+			   GROUP BY gle.company, acc.name""",
+			(comp_tuple,),
 			as_dict=True,
-		)
-		cc_owed = round(sum(max(0.0, flt(r.owed)) for r in cc_rows), 2)
+		):
+			if flt(r.owed) > 0:
+				cc_by_co[r.company] = round(cc_by_co.get(r.company, 0.0) + flt(r.owed), 2)
 
-		ie = frappe.db.sql(
-			"""SELECT acc.root_type,
+		for r in frappe.db.sql(
+			"""SELECT gle.company, acc.root_type,
 			          SUM(gle.credit - gle.debit) AS cr_net,
 			          SUM(gle.debit - gle.credit) AS dr_net
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			   WHERE gle.company IN %s AND gle.is_cancelled = 0
 			     AND gle.posting_date >= %s
 			     AND acc.root_type IN ('Income', 'Expense')
-			   GROUP BY acc.root_type""",
-			(comp, m_start),
+			   GROUP BY gle.company, acc.root_type""",
+			(comp_tuple, m_start),
 			as_dict=True,
-		)
+		):
+			ie_by_co.setdefault(r.company, []).append(r)
+
+		for r in frappe.db.sql(
+			"""SELECT owner_company, COALESCE(SUM(rent_amount), 0) AS tot
+			   FROM `tabTenant Monthly Bill`
+			   WHERE owner_company IN %s AND docstatus = 1 AND posting_date >= %s
+			   GROUP BY owner_company""",
+			(comp_tuple, fy_start),
+			as_dict=True,
+		):
+			rent_by_co[r.owner_company] = round(flt(r.tot), 2)
+
+	for comp in companies:
+		gl_nw = nw_by_co.get(comp, [])
+		assets = sum(flt(r.net) for r in gl_nw if r.root_type == "Asset")
+		liabs = sum(-flt(r.net) for r in gl_nw if r.root_type == "Liability")
+		ledger_nw = round(assets - liabs, 2)
+
+		liquid_cash = liq_by_co.get(comp, 0.0)
+		cc_owed = cc_by_co.get(comp, 0.0)
+
+		ie = ie_by_co.get(comp, [])
 		m_inc = round(sum(flt(r.cr_net) for r in ie if r.root_type == "Income"), 2)
 		m_exp = round(sum(flt(r.dr_net) for r in ie if r.root_type == "Expense"), 2)
 
@@ -114,14 +148,7 @@ def get_consolidated_family_overview():
 		except Exception:
 			holdings_val = 0.0
 
-		rent_raw = frappe.db.sql(
-			"""SELECT COALESCE(SUM(rent_amount), 0) AS tot
-			   FROM `tabTenant Monthly Bill`
-			   WHERE owner_company = %s AND docstatus = 1 AND posting_date >= %s""",
-			(comp, fy_start),
-			as_dict=True,
-		)
-		fy_rent = round(flt(rent_raw[0].tot if rent_raw else 0), 2)
+		fy_rent = rent_by_co.get(comp, 0.0)
 
 		comb_nw = round(ledger_nw + holdings_val, 2)
 		row = {
@@ -184,14 +211,16 @@ def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months
 	bal = p
 	tot_int = 0.0
 	months = 0
+	negative_amortization = False
 	first_int = round(bal * r, 2) if bal > 0 else 0.0
 	first_prin = round(max(0.0, emi - first_int), 2)
 	while bal > 0.5 and months < 600:
 		interest = bal * r
 		prin = emi - interest
 		if prin <= 0:
-			months = 600
-			tot_int = 0.0
+			negative_amortization = True
+			months = None
+			tot_int = None
 			break
 		if prin >= bal:
 			tot_int += interest
@@ -205,9 +234,10 @@ def _calc_emi_metrics(principal, annual_rate_pct, emi_override, remaining_months
 	return {
 		"emi": round(emi, 2),
 		"months_left": months,
-		"total_interest_left": round(tot_int, 2),
+		"total_interest_left": round(tot_int, 2) if tot_int is not None else None,
 		"next_interest": first_int,
 		"next_principal": first_prin,
+		"negative_amortization": negative_amortization,
 	}
 
 
@@ -307,14 +337,18 @@ def _load_enriched_loans(company):
 
 		int_rows = frappe.db.sql(
 			"""
-			SELECT account, posting_date, ROUND(credit, 2) AS amt
-			FROM `tabGL Entry`
-			WHERE company = %(company)s
-				AND is_cancelled = 0
-				AND account IN %(accounts)s
-				AND credit > 0
-				AND (LOWER(IFNULL(against, '')) LIKE '%%interest%%' OR LOWER(IFNULL(remarks, '')) LIKE '%%interest%%')
-			ORDER BY posting_date DESC, creation DESC
+			SELECT gle.account, gle.posting_date, ROUND(gle.credit, 2) AS amt
+			FROM `tabGL Entry` gle
+			LEFT JOIN `tabAccount` ag ON ag.name = gle.against
+			WHERE gle.company = %(company)s
+				AND gle.is_cancelled = 0
+				AND gle.account IN %(accounts)s
+				AND gle.credit > 0
+				AND (
+					(ag.root_type = 'Expense' AND LOWER(IFNULL(ag.account_name, '')) LIKE '%%interest%%')
+					OR LOWER(IFNULL(gle.against, '')) LIKE '%%interest%%'
+				)
+			ORDER BY gle.posting_date DESC, gle.creation DESC
 			""",
 			{"company": company, "accounts": tuple(all_fetch_accts)},
 			as_dict=True,
@@ -333,24 +367,31 @@ def _load_enriched_loans(company):
 			if pdate_str >= fy_start:
 				info["fy_paid"] = round(info["fy_paid"] + flt(r.amt, 2), 2)
 
-		# Estimate annualized interest rate from latest posted monthly interest & balance as of that date
-		for acct, info in int_info_map.items():
-			if info["last_amount"] > 0 and info["last_date"]:
-				d_obj = getdate(info["last_date"])
+		# Batch-fetch balances as of each loan's latest posted interest date to estimate annualized rate
+		target_dates = {acct: info["last_date"] for acct, info in int_info_map.items() if info["last_amount"] > 0 and info["last_date"]}
+		if target_dates:
+			max_int_date = max(target_dates.values())
+			hist_rows = frappe.db.sql(
+				"""
+				SELECT account, posting_date, (credit - debit) AS delta
+				FROM `tabGL Entry`
+				WHERE company = %(company)s
+					AND is_cancelled = 0
+					AND account IN %(accounts)s
+					AND posting_date <= %(max_dt)s
+				""",
+				{"company": company, "accounts": tuple(target_dates.keys()), "max_dt": max_int_date},
+				as_dict=True,
+			)
+			bal_as_of = {}
+			for hr in hist_rows:
+				if str(hr.posting_date) <= target_dates[hr.account]:
+					bal_as_of[hr.account] = bal_as_of.get(hr.account, 0.0) + flt(hr.delta)
+			for acct, d_str in target_dates.items():
+				info = int_info_map[acct]
+				d_obj = getdate(d_str)
 				days_in_mo = calendar.monthrange(d_obj.year, d_obj.month)[1]
-				bal_at_row = frappe.db.sql(
-					"""
-					SELECT COALESCE(SUM(credit - debit), 0) AS bal
-					FROM `tabGL Entry`
-					WHERE company = %(company)s
-						AND is_cancelled = 0
-						AND account = %(account)s
-						AND posting_date <= %(pdate)s
-					""",
-					{"company": company, "account": acct, "pdate": info["last_date"]},
-					as_dict=True,
-				)
-				bal_val = flt(bal_at_row[0].bal) if bal_at_row else 0.0
+				bal_val = bal_as_of.get(acct, 0.0)
 				if bal_val > 0 and days_in_mo > 0:
 					info["implied_rate"] = round((info["last_amount"] / bal_val) * (365.0 / days_in_mo) * 100.0, 2)
 
@@ -401,7 +442,7 @@ def _load_enriched_loans(company):
 		total_emi += m["emi"]
 		total_fy_int += item["fy_interest_paid"]
 		if (ln.get("loan_type") or "").lower() == "home loan":
-			est_24b += m["next_interest"] * min(12, m["months_left"])
+			est_24b += m["next_interest"] * min(12, m["months_left"] if m["months_left"] is not None else 12)
 
 	# Auto-include unlinked Loan Liability accounts with a balance or matched EMI rule
 	for a in auto_loan_accts:
@@ -526,6 +567,18 @@ def save_loan(loan_json):
 	if not name:
 		frappe.throw(_("Loan Name is required."))
 	lid = str(data.get("id") or "").strip() or uuid.uuid4().hex[:10]
+	liab_acct = str(data.get("liability_account") or "").strip()
+	if liab_acct:
+		acct_row = _validate_account_belongs_to(liab_acct, company, "Liability Account")
+		if acct_row.root_type != "Liability":
+			frappe.throw(_("Linked loan account must be a Liability account."), frappe.ValidationError)
+	rec_rule = str(data.get("recurring_rule") or "").strip()
+	if rec_rule:
+		rec_company = frappe.db.get_value("Family Recurring Rule", rec_rule, "company")
+		if not rec_company:
+			frappe.throw(_("Recurring Rule '{0}' does not exist.").format(rec_rule), frappe.ValidationError)
+		if rec_company != company:
+			frappe.throw(_("Recurring Rule '{0}' belongs to another company.").format(rec_rule), frappe.PermissionError)
 	entry = {
 		"id": lid,
 		"name": name[:80],
@@ -535,19 +588,20 @@ def save_loan(loan_json):
 		"annual_rate": round(max(0.0, flt(data.get("annual_rate"))), 3),
 		"remaining_months": max(1, int(flt(data.get("remaining_months") or 12))),
 		"emi": round(max(0.0, flt(data.get("emi"))), 2),
-		"liability_account": str(data.get("liability_account") or "").strip(),
-		"recurring_rule": str(data.get("recurring_rule") or "").strip(),
+		"liability_account": liab_acct,
+		"recurring_rule": rec_rule,
 	}
-	items = _read_loans(company)
-	replaced = False
-	for i, ex in enumerate(items):
-		if ex.get("id") == lid:
-			items[i] = entry
-			replaced = True
-			break
-	if not replaced:
+
+	def _updater(cur):
+		items = cur if isinstance(cur, list) else []
+		for i, ex in enumerate(items):
+			if ex.get("id") == lid:
+				items[i] = entry
+				return items
 		items.append(entry)
-	_write_loans(company, items)
+		return items
+
+	_locked_update_default_json(_loans_key(company), _updater, default=[])
 	return {"ok": True, "loan": entry}
 
 
@@ -557,8 +611,12 @@ def delete_loan(loan_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	items = [x for x in _read_loans(company) if x.get("id") != str(loan_id or "").strip()]
-	_write_loans(company, items)
+	target = str(loan_id or "").strip()
+	_locked_update_default_json(
+		_loans_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != target],
+		default=[],
+	)
 	return {"ok": True}
 
 
@@ -582,16 +640,26 @@ def simulate_loan_prepayment(loan_id, prepay_amount):
 	base = _calc_emi_metrics(principal, annual_rate, emi_val, rem_months)
 	new_p = max(0.0, principal - prepay)
 	after = _calc_emi_metrics(new_p, annual_rate, base["emi"], rem_months)
+	neg_amort = bool(base["negative_amortization"] or after["negative_amortization"])
+	if base["months_left"] is not None and after["months_left"] is not None:
+		months_saved = max(0, base["months_left"] - after["months_left"])
+	else:
+		months_saved = None
+	if base["total_interest_left"] is not None and after["total_interest_left"] is not None:
+		interest_saved = round(max(0.0, base["total_interest_left"] - after["total_interest_left"]), 2)
+	else:
+		interest_saved = None
 	return {
 		"ok": True,
 		"loan_name": ln.get("name"),
 		"prepay_amount": round(prepay, 2),
+		"negative_amortization": neg_amort,
 		"base_months": base["months_left"],
 		"new_months": after["months_left"],
-		"months_saved": max(0, base["months_left"] - after["months_left"]),
+		"months_saved": months_saved,
 		"base_interest": base["total_interest_left"],
 		"new_interest": after["total_interest_left"],
-		"interest_saved": round(max(0.0, base["total_interest_left"] - after["total_interest_left"]), 2),
+		"interest_saved": interest_saved,
 	}
 
 
@@ -616,44 +684,75 @@ def search_mf_schemes(query):
 		return {"ok": False, "message": f"Could not reach api.mfapi.in: {e}", "results": []}
 
 
-@frappe.whitelist(methods=["POST"])
-def refresh_mf_navs():
-	"""Refresh current_value of all Mutual Fund holdings that have scheme_code and units."""
-	company, can_write = _resolve_portal_company()
-	if not can_write:
-		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+def _run_refresh_mf_navs(company):
+	"""Fetch latest AMFI NAVs outside the lock and merge atomically via locked_update_default_json."""
 	key = f"family_holdings::{company}"
 	raw = frappe.db.get_default(key) or "[]"
 	try:
 		items = json.loads(raw)
+		if not isinstance(items, list):
+			items = []
 	except Exception:
 		items = []
 
-	updated = 0
+	nav_updates = {}
 	errors = []
 	for h in items:
+		hid = h.get("id")
 		code = str(h.get("scheme_code") or "").strip()
 		units = flt(h.get("units"))
-		if not code or not code.isdigit() or units <= 0:
+		if not hid or not code or not code.isdigit() or units <= 0:
 			continue
 		try:
-			with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code, safe='')}/latest", timeout=6) as resp:
+			with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code, safe='')}/latest", timeout=4) as resp:
 				payload = json.loads(resp.read().decode("utf-8"))
 			nav_rows = payload.get("data") or []
 			if nav_rows:
 				nav = flt(nav_rows[0].get("nav"))
 				if nav > 0:
-					h["last_nav"] = round(nav, 4)
-					h["current_value"] = round(units * nav, 2)
-					h["updated_on"] = str(today())
-					updated += 1
+					nav_updates[hid] = round(nav, 4)
 		except Exception as e:
 			errors.append(f"{h.get('name')}: {e}")
 
-	if updated:
-		frappe.db.set_default(key, json.dumps(items))
+	updated = 0
+	if nav_updates:
+		today_str = str(today())
+
+		def _merge_navs(cur):
+			nonlocal updated
+			cur_list = cur if isinstance(cur, list) else []
+			cnt = 0
+			for h in cur_list:
+				hid = h.get("id")
+				if hid in nav_updates and flt(h.get("units")) > 0:
+					nav = nav_updates[hid]
+					h["last_nav"] = nav
+					h["current_value"] = round(flt(h.get("units")) * nav, 2)
+					h["updated_on"] = today_str
+					cnt += 1
+			updated = cnt
+			return cur_list
+
+		_locked_update_default_json(key, _merge_navs, default=[])
 		frappe.db.commit()
 	return {"ok": True, "updated": updated, "errors": errors}
+
+
+@frappe.whitelist(methods=["POST"])
+def refresh_mf_navs(run_async=0):
+	"""Refresh current_value of all Mutual Fund holdings that have scheme_code and units."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	if cint(run_async):
+		frappe.enqueue(
+			"family_erp.api.tier2._run_refresh_mf_navs",
+			company=company,
+			queue="short",
+			enqueue_after_commit=True,
+		)
+		return {"ok": True, "queued": True, "updated": 0, "errors": []}
+	return _run_refresh_mf_navs(company)
 
 
 # ---------- 4. Multi-Currency FX Rates & Converter ----------
@@ -677,18 +776,27 @@ def get_fx_rates(refresh=0):
 
 	live_error = ""
 	if int(flt(refresh)):
-		if not can_write:
-			frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+		if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
+			frappe.throw(_("Only System Managers can refresh global FX rates."), frappe.PermissionError)
 		try:
 			with urllib.request.urlopen("https://open.er-api.com/v6/latest/INR", timeout=6) as resp:
 				payload = json.loads(resp.read().decode("utf-8"))
 			inr_map = payload.get("rates") or {}
+			fetched = {}
 			for cur in ("USD", "AED", "EUR", "GBP", "SGD"):
 				val = flt(inr_map.get(cur))
 				if val > 0:
-					rates[cur] = round(1.0 / val, 4)
-			rates["INR"] = 1.0
-			frappe.db.set_default(key, json.dumps(rates))
+					fetched[cur] = round(1.0 / val, 4)
+			if fetched:
+				def _merge_fx(cur_data):
+					merged = dict(_DEFAULT_FX)
+					if isinstance(cur_data, dict):
+						merged.update({k: flt(v) for k, v in cur_data.items() if flt(v) > 0})
+					merged.update(fetched)
+					merged["INR"] = 1.0
+					return merged
+
+				rates = _locked_update_default_json(key, _merge_fx, default=_DEFAULT_FX)
 		except Exception as e:
 			live_error = str(e)
 
@@ -697,10 +805,10 @@ def get_fx_rates(refresh=0):
 
 @frappe.whitelist(methods=["POST"])
 def save_fx_rate(currency, rate):
-	"""Persist a manual INR exchange rate override for a currency."""
-	_company, can_write = _resolve_portal_company()
-	if not can_write:
-		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	"""Persist a manual INR exchange rate override for a currency (System Manager only)."""
+	_resolve_portal_company()
+	if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
+		frappe.throw(_("Only System Managers can modify global FX rates."), frappe.PermissionError)
 	cur = str(currency or "").strip().upper()
 	if cur not in ("USD", "AED", "EUR", "GBP", "SGD"):
 		frappe.throw(_("Unsupported currency."))
@@ -708,16 +816,14 @@ def save_fx_rate(currency, rate):
 	if val <= 0:
 		frappe.throw(_("Exchange rate must be greater than zero."))
 	key = "family_erp_fx_rates_inr"
-	raw = frappe.db.get_default(key)
-	rates = dict(_DEFAULT_FX)
-	if raw:
-		try:
-			parsed = json.loads(raw)
-			if isinstance(parsed, dict):
-				rates.update({k: flt(v) for k, v in parsed.items() if flt(v) > 0})
-		except Exception as exc:
-			frappe.logger("family_erp").warning(f"Failed to parse FX rates JSON: {exc}")
-	rates[cur] = val
-	rates["INR"] = 1.0
-	frappe.db.set_default(key, json.dumps(rates))
+
+	def _update_fx(cur_data):
+		merged = dict(_DEFAULT_FX)
+		if isinstance(cur_data, dict):
+			merged.update({k: flt(v) for k, v in cur_data.items() if flt(v) > 0})
+		merged[cur] = val
+		merged["INR"] = 1.0
+		return merged
+
+	rates = _locked_update_default_json(key, _update_fx, default=_DEFAULT_FX)
 	return {"ok": True, "currency": cur, "rate": val, "rates": rates}

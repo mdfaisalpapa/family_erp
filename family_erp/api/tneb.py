@@ -52,7 +52,10 @@ def ingest_tneb_readings(readings):
 		)
 
 	if isinstance(readings, str):
-		readings = json.loads(readings)
+		try:
+			readings = frappe.parse_json(readings)
+		except Exception:
+			frappe.throw(_("Invalid JSON in readings payload."), frappe.ValidationError)
 	if not isinstance(readings, list) or not readings:
 		frappe.throw(_("readings must be a non-empty list"))
 
@@ -85,13 +88,22 @@ def ingest_tneb_readings(readings):
 			}
 
 	added = 0
+	updated = 0
 	skipped = 0
 	unmatched = []
 
 	for item in readings:
+		if not isinstance(item, dict):
+			skipped += 1
+			continue
 		service_no = str(item.get("service_no") or "").strip()
-		assessment_date = str(item.get("assessment_date") or item.get("bill_date") or "").strip()
-		if not service_no or not assessment_date:
+		raw_assessment_date = str(item.get("assessment_date") or item.get("bill_date") or "").strip()
+		if not service_no or not raw_assessment_date:
+			skipped += 1
+			continue
+		try:
+			assessment_date = str(frappe.utils.getdate(raw_assessment_date))
+		except Exception:
 			skipped += 1
 			continue
 
@@ -99,14 +111,45 @@ def ingest_tneb_readings(readings):
 		if not info:
 			unmatched.append(service_no)
 
-		reading_key = f"{service_no}-{assessment_date}"
-		if frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key}):
-			skipped += 1
-			continue
-
 		amount_to_be_paid = flt(item.get("amount_to_be_paid") or item.get("amount") or 0)
 		amount_paid = flt(item.get("amount_paid") or 0)
-		payment_status = "Paid" if (amount_paid > 0 and amount_paid >= amount_to_be_paid) else "Unpaid"
+		receipt_no = str(item.get("receipt_no") or "").strip()
+		raw_payment_date = str(item.get("payment_date") or "").strip()
+		payment_date = None
+		if raw_payment_date:
+			try:
+				payment_date = str(frappe.utils.getdate(raw_payment_date))
+			except Exception:
+				payment_date = None
+		payment_status = "Paid" if (amount_to_be_paid <= 0 or (amount_paid > 0 and amount_paid >= amount_to_be_paid)) else "Unpaid"
+
+		reading_key = f"{service_no}-{assessment_date}"
+		existing_name = frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key})
+		if existing_name:
+			ex = frappe.db.get_value(
+				"TNEB Meter Reading",
+				existing_name,
+				["amount_paid", "payment_status", "receipt_no", "payment_date", "amount_to_be_paid"],
+				as_dict=True,
+			)
+			updates = {}
+			if ex:
+				eff_due = flt(ex.amount_to_be_paid) if amount_to_be_paid == 0 and flt(ex.amount_to_be_paid) > 0 else amount_to_be_paid
+				eff_status = "Paid" if (eff_due <= 0 or (amount_paid > 0 and amount_paid >= eff_due)) else "Unpaid"
+				if amount_paid != flt(ex.amount_paid):
+					updates["amount_paid"] = amount_paid
+				if eff_status != (ex.payment_status or ""):
+					updates["payment_status"] = eff_status
+				if receipt_no and receipt_no != (ex.receipt_no or ""):
+					updates["receipt_no"] = receipt_no
+				if payment_date and payment_date != (str(ex.payment_date) if ex.payment_date else ""):
+					updates["payment_date"] = payment_date
+			if updates:
+				frappe.db.set_value("TNEB Meter Reading", existing_name, updates)
+				updated += 1
+			else:
+				skipped += 1
+			continue
 
 		doc = frappe.get_doc(
 			{
@@ -131,17 +174,21 @@ def ingest_tneb_readings(readings):
 				"amount_to_be_paid": amount_to_be_paid,
 				"due_date": str(item.get("due_date") or "").strip() or None,
 				"amount_paid": amount_paid,
-				"receipt_no": str(item.get("receipt_no") or "").strip(),
-				"payment_date": str(item.get("payment_date") or "").strip() or None,
+				"receipt_no": receipt_no,
+				"payment_date": payment_date,
 				"payment_status": payment_status,
 			}
 		)
-		doc.insert()
-		added += 1
+		try:
+			doc.insert()
+			added += 1
+		except frappe.DuplicateEntryError:
+			skipped += 1
 
 	return {
 		"ok": True,
 		"added": added,
+		"updated": updated,
 		"skipped": skipped,
 		"unmatched_services": list(dict.fromkeys(unmatched)),
 	}

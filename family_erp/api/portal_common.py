@@ -1,9 +1,49 @@
 # Copyright (c) 2026, Mohammed Faisal and contributors
 # For license information, please see license.txt
 
+import json
+
 import frappe
 from frappe import _
 from family_erp.utils.tags import parse_tags
+
+
+LIQUID_ACCOUNT_NOT_CLEARING_SQL = (
+	"acc.account_name NOT LIKE 'Due from %%' AND acc.account_name NOT LIKE 'Due to %%'"
+)
+
+
+def is_clearing_account_name(account_name):
+	name = (account_name or "").strip()
+	return name.startswith("Due from") or name.startswith("Due to")
+
+
+def escape_like(value):
+	"""Escape SQL LIKE wildcards (\\, %, _) for use with ESCAPE '\\\\'."""
+	s = str(value or "")
+	return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def locked_update_default_json(key, updater, default=None, parent="__default"):
+	"""Atomically read-modify-write a JSON value in tabDefaultValue using SELECT ... FOR UPDATE."""
+	fallback = (lambda: default()) if callable(default) else (lambda: json.loads(json.dumps(default if default is not None else {})))
+	rows = frappe.db.sql(
+		"""SELECT defvalue FROM `tabDefaultValue`
+		   WHERE parent = %s AND defkey = %s
+		   ORDER BY creation DESC LIMIT 1 FOR UPDATE""",
+		(parent, key),
+		as_dict=True,
+	)
+	if rows and rows[0].get("defvalue"):
+		try:
+			current = json.loads(rows[0]["defvalue"])
+		except (ValueError, TypeError):
+			current = fallback()
+	else:
+		current = fallback()
+	updated = updater(current)
+	frappe.db.set_default(key, json.dumps(updated), parent=parent)
+	return updated
 
 
 def resolve_portal_company():
@@ -28,8 +68,13 @@ def resolve_portal_company():
 		order_by="is_default DESC, creation ASC",
 	)
 
+	try:
+		form_dict = frappe.form_dict or {}
+	except RuntimeError:
+		form_dict = {}
+
 	if is_system_manager and not user_allowed_companies:
-		company = frappe.form_dict.get("company")
+		company = form_dict.get("company")
 		if not company:
 			settings = frappe.get_single("Family Accounting Settings")
 			company = settings.primary_company
@@ -40,7 +85,11 @@ def resolve_portal_company():
 	else:
 		if not user_allowed_companies:
 			frappe.throw(_("No Company User Permission linked to your account."), frappe.PermissionError)
-		company = user_allowed_companies[0]
+		req_company = form_dict.get("company")
+		if req_company and req_company in user_allowed_companies:
+			company = req_company
+		else:
+			company = user_allowed_companies[0]
 
 	if not frappe.db.exists("Company", company):
 		frappe.throw(_("Company '{0}' does not exist.").format(company), frappe.ValidationError)
@@ -74,6 +123,23 @@ def require_system_manager(msg=None):
 	return company
 
 
+def require_rules_manager(msg=None):
+	"""Allows System Manager OR a write-enabled Family Portal User on the primary household company.
+	Blocks Guest, read-only Family Viewer, and non-primary family company users from global rules."""
+	company, can_write = resolve_portal_company()
+	roles = set(frappe.get_roles(frappe.session.user))
+	if "System Manager" in roles:
+		return company
+	settings = frappe.get_single("Family Accounting Settings")
+	primary_company = settings.primary_company or ""
+	if can_write and primary_company and company == primary_company:
+		return company
+	frappe.throw(
+		_(msg or "Only System Managers or the primary household administrator can access automation rules."),
+		frappe.PermissionError,
+	)
+
+
 def parse_csv_list(raw, split_newlines=False):
 	return parse_tags(raw, split_newlines=split_newlines)
 
@@ -95,12 +161,12 @@ def classify_account_group(acc):
 
 	if "Wallets & Vouchers" in parent_acc:
 		return "Wallet"
+	if is_clearing_account_name(acc_name):
+		return "Family Clearing"
 	if acc_type in ("Bank", "Cash"):
 		return acc_type
 	if "Credit Card" in acc_name or "Credit Card" in parent_acc:
 		return "Credit Card"
-	if acc_name.startswith("Due from") or acc_name.startswith("Due to"):
-		return "Family Clearing"
 	if root_type == "Asset" and ("Investment" in parent_acc or acc_name.startswith("Investment")):
 		return "Investment"
 	return root_type or "Other"
@@ -110,6 +176,8 @@ def is_liquid_account(row):
 	acc_type = row.get("account_type") or ""
 	acc_name = row.get("account_name") or ""
 	parent_acc = row.get("parent_account") or ""
+	if is_clearing_account_name(acc_name):
+		return False
 	return acc_type in ("Bank", "Cash") or "Credit Card" in acc_name or "Credit Card" in parent_acc
 
 

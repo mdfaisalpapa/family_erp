@@ -15,7 +15,10 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -57,7 +60,7 @@ _TAX_RULES = [
 		r"\b24b\b", r"\b24\(b\)\b", r"\bhome\s*loan\s*int", r"\bhousing\s*loan\s*int", r"\bmortgage\s*int",
 	]),
 	("80G", "Section 80G (Donations & Charity)", 0.0, [
-		r"\b80g\b", r"\bdonation\b", r"\bcharity\b", r"\bzakat\b", r"\btrust\b",
+		r"\b80g\b", r"\bdonation\b", r"\bcharity\b", r"\bzakat\b", r"\bcharitable\s+trust\b",
 	]),
 ]
 
@@ -67,8 +70,13 @@ def _classify_tax_bucket(text, root_type):
 	if root_type == "Income":
 		if re.search(r"\brent(?:al|s)?\b|\blease\b", low):
 			return "RENT_INCOME"
-		if re.search(r"\binterest\b|\bsavings\s*int\b|\bfd\s*int\b", low):
+		# 80TTA applies only to savings bank account interest (exclude FD / fixed deposit / term deposit interest)
+		if re.search(r"\binterest\b|\bsavings\s*int\b", low) and not re.search(r"\bfd\b|\bfixed\s*deposit\b|\bterm\s*deposit\b|\btdr\b", low):
 			return "80TTA"
+		return None
+	if root_type == "Liability":
+		if re.search(r"\bhome\s*loan\s*principal\b|\bhousing\s*loan\s*principal\b|\b80c\b", low):
+			return "80C"
 		return None
 	if re.search(r"\bproperty\s*tax\b|\bmunicipal\b|\bwater\s*tax\b|\bcmwssb\b|\bgcc\b", low):
 		return "MUNICIPAL_TAX"
@@ -90,16 +98,18 @@ def get_indian_tax_pack(fy=None):
 	fy_options = [f"FY {y}-{str(y + 1)[-2:]}" for y in range(cur_yr, cur_yr - 4, -1)]
 
 	rows = frappe.db.sql(
-		"""SELECT je.name AS voucher, je.posting_date, COALESCE(je.user_remark, '') AS remark,
+		"""SELECT gle.voucher_no AS voucher, gle.voucher_type, gle.posting_date,
+		          COALESCE(NULLIF(je.user_remark, ''), gle.remarks, '') AS remark,
 		          acc.name AS account, acc.account_name, acc.root_type,
-		          jea.debit_in_account_currency AS debit, jea.credit_in_account_currency AS credit
-		   FROM `tabJournal Entry` je
-		   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-		   INNER JOIN `tabAccount` acc ON acc.name = jea.account
-		   WHERE je.company = %s AND je.docstatus = 1
-		     AND je.posting_date BETWEEN %s AND %s
-		     AND acc.root_type IN ('Income', 'Expense')
-		   ORDER BY je.posting_date ASC""",
+		          gle.debit, gle.credit
+		   FROM `tabGL Entry` gle
+		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+		   LEFT JOIN `tabJournal Entry` je
+		     ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.posting_date BETWEEN %s AND %s
+		     AND acc.root_type IN ('Income', 'Expense', 'Liability')
+		   ORDER BY gle.posting_date ASC""",
 		(company, start_dt, end_dt),
 		as_dict=True,
 	)
@@ -128,6 +138,23 @@ def get_indian_tax_pack(fy=None):
 				rent_income += amt
 			elif tag == "80TTA":
 				interest_income += amt
+		elif r.root_type == "Liability":
+			# Home loan principal repayment debits the Liability account
+			amt = flt(r.debit) - flt(r.credit)
+			if amt <= 0:
+				continue
+			tag = _classify_tax_bucket(f"{r.account_name} {r.remark}", "Liability")
+			if tag in buckets:
+				buckets[tag]["amount"] += amt
+				buckets[tag]["count"] += 1
+				if len(buckets[tag]["items"]) < 30:
+					buckets[tag]["items"].append({
+						"date": str(r.posting_date),
+						"voucher": r.voucher,
+						"account": r.account_name,
+						"remark": r.remark[:80],
+						"amount": round(amt, 2),
+					})
 		else:
 			amt = flt(r.debit) - flt(r.credit)
 			if amt == 0:
@@ -234,16 +261,18 @@ def download_ca_export_zip(fy=None):
 	pack = get_indian_tax_pack(fy_label)
 	slug = f"{company.replace(' ', '_')}_{fy_label.replace(' ', '_')}"
 
-	# 1. Transactions
+	# 1. Transactions (from GL Entry so Sales Invoice rent & Payment Entry records reconcile with Balance Sheet)
 	tx_rows = frappe.db.sql(
-		"""SELECT je.posting_date, je.name, je.voucher_type, je.cheque_no,
-		          jea.account, jea.debit_in_account_currency, jea.credit_in_account_currency,
-		          je.user_remark
-		   FROM `tabJournal Entry` je
-		   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-		   WHERE je.company = %s AND je.docstatus = 1
-		     AND je.posting_date BETWEEN %s AND %s
-		   ORDER BY je.posting_date ASC, je.name ASC""",
+		"""SELECT gle.posting_date, gle.voucher_no, gle.voucher_type,
+		          COALESCE(je.cheque_no, '') AS cheque_no,
+		          gle.account, gle.debit, gle.credit,
+		          COALESCE(NULLIF(je.user_remark, ''), gle.remarks, '') AS remark
+		   FROM `tabGL Entry` gle
+		   LEFT JOIN `tabJournal Entry` je
+		     ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
+		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.posting_date BETWEEN %s AND %s
+		   ORDER BY gle.posting_date ASC, gle.voucher_no ASC""",
 		(company, start_dt, end_dt),
 		as_list=True,
 	)
@@ -271,10 +300,8 @@ def download_ca_export_zip(fy=None):
 		as_list=True,
 	)
 
-	# 4. Rent Ledger (scoped by role)
-	bill_filters = {"posting_date": ["between", [start_dt, end_dt]], "docstatus": ["!=", 2]}
-	if not has_cross_company_property_access():
-		bill_filters["owner_company"] = company
+	# 4. Rent Ledger (always scoped to the requested company to prevent cross-company leaks in CA export)
+	bill_filters = {"posting_date": ["between", [start_dt, end_dt]], "docstatus": ["!=", 2], "owner_company": company}
 	bills = frappe.get_list(
 		"Tenant Monthly Bill",
 		filters=bill_filters,
@@ -416,16 +443,16 @@ def save_manual_holding(holding_json):
 		"scheme_code": str(data.get("scheme_code") or "")[:20],
 		"units": round(max(0.0, flt(data.get("units"))), 4),
 	}
-	items = _read_holdings(company)
-	replaced = False
-	for i, existing in enumerate(items):
-		if existing.get("id") == hid:
-			items[i] = entry
-			replaced = True
-			break
-	if not replaced:
+	def _updater(cur):
+		items = cur if isinstance(cur, list) else []
+		for i, existing in enumerate(items):
+			if existing.get("id") == hid:
+				items[i] = entry
+				return items
 		items.append(entry)
-	_write_holdings(company, items)
+		return items
+
+	_locked_update_default_json(_holdings_key(company), _updater, default=[])
 	return {"ok": True, "holding": entry}
 
 
@@ -437,6 +464,9 @@ def delete_manual_holding(holding_id):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	hid = str(holding_id or "").strip()
-	items = [x for x in _read_holdings(company) if x.get("id") != hid]
-	_write_holdings(company, items)
+	_locked_update_default_json(
+		_holdings_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != hid],
+		default=[],
+	)
 	return {"ok": True}

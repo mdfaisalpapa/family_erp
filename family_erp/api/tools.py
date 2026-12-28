@@ -10,9 +10,12 @@ import io
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, flt, getdate, now_datetime, today
+from frappe.utils import add_days, cint, flt, getdate, now_datetime, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	escape_like as _escape_like,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -50,43 +53,72 @@ def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=N
 		joiner = " AND " if str(search_mode or "or").strip().lower() == "and" else " OR "
 		term_clauses = []
 		for term in search_terms:
-			like = f"%{term}%"
+			like = f"%{_escape_like(term)}%"
 			term_clauses.append(
-				"(COALESCE(je.user_remark, '') LIKE %s OR COALESCE(je.remark, '') LIKE %s OR je.name LIKE %s OR COALESCE(je._user_tags, '') LIKE %s OR jea.account LIKE %s)"
+				"(COALESCE(je.user_remark, '') LIKE %s ESCAPE '\\\\' OR COALESCE(je.remark, '') LIKE %s ESCAPE '\\\\' OR je.name LIKE %s ESCAPE '\\\\' OR COALESCE(je._user_tags, '') LIKE %s ESCAPE '\\\\' OR jea.account LIKE %s ESCAPE '\\\\')"
 			)
 			params.extend([like, like, like, like, like])
 		where.append("(" + joiner.join(term_clauses) + ")")
 
-	rows = frappe.db.sql(
-		f"""SELECT je.posting_date, je.name, je.voucher_type, je.cheque_no,
-		           jea.account, jea.debit_in_account_currency, jea.credit_in_account_currency,
-		           je.user_remark
-		    FROM `tabJournal Entry` je
-		    INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-		    WHERE {' AND '.join(where)}
-		    ORDER BY je.posting_date DESC, je.name DESC
-		    LIMIT 10000""",
-		tuple(params),
-		as_list=True,
-	)
 	tx_type_filter = str(tx_type or "").strip()
-	if tx_type_filter and tx_type_filter.lower() != "all" and rows:
+	if tx_type_filter and tx_type_filter.lower() != "all":
 		from family_erp.api.portal import _hydrate_je_list
 
-		voucher_names = list(dict.fromkeys(r[1] for r in rows))
+		# Filter at JE level first so line-level LIMIT never drops matching JEs or splits a JE in half
 		je_rows = frappe.db.sql(
-			"""SELECT name, posting_date, user_remark, remark, _user_tags
-			   FROM `tabJournal Entry`
-			   WHERE name IN %(names)s""",
-			{"names": tuple(voucher_names)},
+			f"""SELECT DISTINCT je.name, je.posting_date, je.user_remark, je.remark, je._user_tags
+			    FROM `tabJournal Entry` je
+			    INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			    WHERE {' AND '.join(where)}
+			    ORDER BY je.posting_date DESC, je.name DESC
+			    LIMIT 5000""",
+			tuple(params),
 			as_dict=True,
 		)
-		allowed_vouchers = {
+		allowed_vouchers = [
 			h["name"]
 			for h in _hydrate_je_list(je_rows)
 			if (h.get("tx_type") or "").lower() == tx_type_filter.lower()
-		}
-		rows = [r for r in rows if r[1] in allowed_vouchers]
+		]
+		rows = []
+		if allowed_vouchers:
+			rows = frappe.db.sql(
+				"""SELECT je.posting_date, je.name, je.voucher_type, je.cheque_no,
+				          jea.account, jea.debit_in_account_currency, jea.credit_in_account_currency,
+				          je.user_remark
+				   FROM `tabJournal Entry` je
+				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+				   WHERE je.company = %s AND je.name IN %s
+				   ORDER BY je.posting_date DESC, je.name DESC""",
+				(company, tuple(allowed_vouchers)),
+				as_list=True,
+			)
+	else:
+		# Fetch up to 5000 complete JEs so lines of a single JE are never truncated mid-voucher
+		je_names = frappe.db.sql(
+			f"""SELECT je.name
+			    FROM `tabJournal Entry` je
+			    INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			    WHERE {' AND '.join(where)}
+			    GROUP BY je.name, je.posting_date
+			    ORDER BY je.posting_date DESC, je.name DESC
+			    LIMIT 5000""",
+			tuple(params),
+			pluck=True,
+		)
+		rows = []
+		if je_names:
+			rows = frappe.db.sql(
+				"""SELECT je.posting_date, je.name, je.voucher_type, je.cheque_no,
+				          jea.account, jea.debit_in_account_currency, jea.credit_in_account_currency,
+				          je.user_remark
+				   FROM `tabJournal Entry` je
+				   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+				   WHERE je.company = %s AND je.name IN %s
+				   ORDER BY je.posting_date DESC, je.name DESC""",
+				(company, tuple(je_names)),
+				as_list=True,
+			)
 	_csv_response(
 		f"transactions_{company.replace(' ', '_')}_{today()}.csv",
 		["Date", "Voucher", "Type", "Ref/Cheque", "Account", "Debit", "Credit", "Description"],
@@ -217,7 +249,9 @@ def get_fy_tax_summary(fy_start_year=None):
 	company, _can_write = _resolve_portal_company()
 	t_dt = getdate(today())
 	default_fy = t_dt.year if t_dt.month >= 4 else t_dt.year - 1
-	fy = int(fy_start_year or default_fy)
+	fy = cint(fy_start_year) if fy_start_year not in (None, "") else default_fy
+	if fy < 2000 or fy > 2100:
+		frappe.throw(_("Invalid financial year: {0}").format(fy_start_year), frappe.ValidationError)
 	s_date = f"{fy}-04-01"
 	e_date = f"{fy + 1}-03-31"
 
@@ -236,9 +270,19 @@ def get_fy_tax_summary(fy_start_year=None):
 	)
 
 	tag_rows = frappe.db.sql(
-		"""SELECT tl.tag, COUNT(DISTINCT je.name) AS tx_count, COALESCE(SUM(je.total_debit), 0) AS total_amount
+		"""SELECT tl.tag,
+		          COUNT(DISTINCT je.name) AS tx_count,
+		          COALESCE(SUM(
+		            CASE
+		              WHEN a.root_type = 'Expense' THEN (jea.debit - jea.credit)
+		              WHEN a.root_type = 'Income' THEN (jea.credit - jea.debit)
+		              ELSE 0
+		            END
+		          ), 0) AS total_amount
 		   FROM `tabTag Link` tl
 		   INNER JOIN `tabJournal Entry` je ON je.name = tl.document_name
+		   LEFT JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+		   LEFT JOIN `tabAccount` a ON a.name = jea.account
 		   WHERE tl.document_type = 'Journal Entry'
 		     AND je.company = %s AND je.docstatus = 1
 		     AND je.posting_date BETWEEN %s AND %s
@@ -251,15 +295,15 @@ def get_fy_tax_summary(fy_start_year=None):
 	income_items = [
 		{"account": r.account, "account_name": r.account_name, "amount": round(-flt(r.net_dr), 2)}
 		for r in cat_rows
-		if r.root_type == "Income" and flt(r.net_dr) < 0
+		if r.root_type == "Income" and abs(flt(r.net_dr)) > 0.005
 	]
 	expense_items = [
 		{"account": r.account, "account_name": r.account_name, "amount": round(flt(r.net_dr), 2)}
 		for r in cat_rows
-		if r.root_type == "Expense" and flt(r.net_dr) > 0
+		if r.root_type == "Expense" and abs(flt(r.net_dr)) > 0.005
 	]
-	total_inc = round(sum(i["amount"] for i in income_items), 2)
-	total_exp = round(sum(e["amount"] for e in expense_items), 2)
+	total_inc = round(sum(-flt(r.net_dr) for r in cat_rows if r.root_type == "Income"), 2)
+	total_exp = round(sum(flt(r.net_dr) for r in cat_rows if r.root_type == "Expense"), 2)
 	return {
 		"ok": True,
 		"company": company,
@@ -283,23 +327,41 @@ def get_family_dues_summary():
 	"""Return live inter-family clearing account balances for one-click settlement."""
 	company, can_write = _resolve_portal_company()
 	settings = frappe.get_single("Family Accounting Settings")
-	out = []
+	candidates = []
 	for m in (settings.company_mappings or []):
 		acct = (m.primary_clearing_account or "").strip()
-		if not acct or not frappe.db.exists("Account", acct):
+		if acct:
+			candidates.append((m.family_company, acct))
+	valid_accts = set()
+	bal_map = {}
+	if candidates:
+		acct_names = tuple({a for _, a in candidates})
+		valid_accts = set(
+			frappe.get_all(
+				"Account",
+				filters={"name": ["in", list(acct_names)], "company": company},
+				pluck="name",
+			)
+		)
+		if valid_accts:
+			for r in frappe.db.sql(
+				"""SELECT account, COALESCE(SUM(debit - credit), 0) AS bal
+				   FROM `tabGL Entry`
+				   WHERE company = %s AND account IN %s AND is_cancelled = 0
+				   GROUP BY account""",
+				(company, tuple(valid_accts)),
+				as_dict=True,
+			):
+				bal_map[r.account] = round(flt(r.bal or 0), 2)
+
+	out = []
+	for fam_co, acct in candidates:
+		if acct not in valid_accts:
 			continue
-		if frappe.db.get_value("Account", acct, "company") != company:
-			continue
-		bal = frappe.db.sql(
-			"""SELECT COALESCE(SUM(debit - credit), 0)
-			   FROM `tabGL Entry`
-			   WHERE company = %s AND account = %s AND is_cancelled = 0""",
-			(company, acct),
-		)[0][0]
-		bal = round(flt(bal or 0), 2)
+		bal = bal_map.get(acct, 0.0)
 		out.append(
 			{
-				"family_company": m.family_company,
+				"family_company": fam_co,
 				"clearing_account": acct,
 				"balance": bal,
 				"direction": "They owe you" if bal > 0 else ("You owe them" if bal < 0 else "Settled"),
@@ -312,7 +374,8 @@ def get_family_dues_summary():
 def scan_duplicate_journal_entries(days=90):
 	"""Detect possible duplicate submitted Journal Entries (same account, side, amount within +/- 1 day)."""
 	company, can_write = _resolve_portal_company()
-	since = add_days(today(), -max(7, min(int(days or 90), 365)))
+	days_i = max(7, min(cint(days or 90), 365))
+	since = add_days(today(), -days_i)
 
 	rows = frappe.db.sql(
 		"""SELECT je.name, je.posting_date, je.user_remark, jea.account,
@@ -363,7 +426,7 @@ def scan_duplicate_journal_entries(days=90):
 				}
 			)
 
-	return {"ok": True, "can_write": can_write, "days": int(days or 90), "duplicates": dups[:50]}
+	return {"ok": True, "can_write": can_write, "days": days_i, "duplicates": dups[:50]}
 
 
 @frappe.whitelist()
@@ -373,7 +436,7 @@ def get_tneb_anomalies(threshold_pct=40, company=None):
 	pct_limit = max(10.0, flt(threshold_pct or 40))
 	filters = {}
 	if company and company != portal_company:
-		if frappe.session.user == "Administrator" or "System Manager" in frappe.get_roles():
+		if has_cross_company_property_access():
 			filters["owner_company"] = company
 		else:
 			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
@@ -445,7 +508,7 @@ def upload_statement_file(filename, content_b64, statement_rule):
 	ext = os.path.splitext(clean_name)[1].lower()
 	if ext not in (".pdf", ".csv", ".xls", ".xlsx"):
 		frappe.throw(_("Unsupported statement file type: {0}. Allowed: .pdf, .csv, .xls, .xlsx").format(ext or "(none)"))
-	if "," in (content_b64 or "") and content_b64.startswith("data:"):
+	if "," in (content_b64 or "") and (content_b64 or "").lstrip().lower().startswith("data:"):
 		content_b64 = content_b64.split(",", 1)[1]
 	try:
 		raw_bytes = base64.b64decode(content_b64 or "", validate=True)
@@ -496,7 +559,10 @@ def bulk_tag_journal_entries(voucher_nos, tag):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	if isinstance(voucher_nos, str):
-		voucher_nos = json.loads(voucher_nos)
+		try:
+			voucher_nos = frappe.parse_json(voucher_nos)
+		except Exception:
+			frappe.throw(_("Invalid JSON in voucher_nos."), frappe.ValidationError)
 	if not isinstance(voucher_nos, list) or not voucher_nos:
 		frappe.throw(_("Select at least one transaction."))
 
@@ -505,6 +571,8 @@ def bulk_tag_journal_entries(voucher_nos, tag):
 		frappe.throw(_("Enter at least one tag."))
 
 	clean_names = list(dict.fromkeys(str(v).strip() for v in voucher_nos if str(v).strip()))
+	if len(clean_names) > 500:
+		frappe.throw(_("Cannot tag more than 500 transactions at once."), frappe.ValidationError)
 	jes = frappe.get_all(
 		"Journal Entry",
 		filters={"name": ["in", clean_names], "company": company, "docstatus": 1},
@@ -527,11 +595,16 @@ def bulk_apply_rules_to_jes(voucher_nos):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	if isinstance(voucher_nos, str):
-		voucher_nos = json.loads(voucher_nos)
+		try:
+			voucher_nos = frappe.parse_json(voucher_nos)
+		except Exception:
+			frappe.throw(_("Invalid JSON in voucher_nos."), frappe.ValidationError)
 	if not isinstance(voucher_nos, list) or not voucher_nos:
 		frappe.throw(_("Select at least one transaction."))
 
 	clean_names = list(dict.fromkeys(str(v).strip() for v in voucher_nos if str(v).strip()))
+	if len(clean_names) > 500:
+		frappe.throw(_("Cannot apply rules to more than 500 transactions at once."), frappe.ValidationError)
 	jes = frappe.get_all(
 		"Journal Entry",
 		filters={"name": ["in", clean_names], "company": company, "docstatus": 1},
@@ -708,6 +781,19 @@ def move_budget_amount(from_budget, to_budget, amount):
 	if not from_budget or not to_budget or from_budget == to_budget:
 		frappe.throw(_("Select two different budgets."))
 
+	# Lock both Family Budget Limit rows in sorted name order to prevent lost-update race conditions
+	locked_rows = frappe.db.sql(
+		"""SELECT name, company, is_active, period_type, limit_amount
+		   FROM `tabFamily Budget Limit`
+		   WHERE name IN %s
+		   ORDER BY name ASC FOR UPDATE""",
+		(tuple(sorted([from_budget, to_budget])),),
+		as_dict=True,
+	)
+	row_map = {r.name: r for r in locked_rows}
+	if from_budget not in row_map or to_budget not in row_map:
+		frappe.throw(_("One or both budgets were not found."), frappe.DoesNotExistError)
+
 	src = frappe.get_doc("Family Budget Limit", from_budget)
 	dst = frappe.get_doc("Family Budget Limit", to_budget)
 	if src.company != company or dst.company != company:
@@ -761,12 +847,12 @@ def get_statement_balance_check(log_name, closing_balance=None):
 	as_of_date = max(dates) if dates else today()
 
 	acc_root = frappe.db.get_value("Account", target_account, "root_type")
-	# Use the current account balance in family.local (all active GL entries) as the base for projected closing
 	gl_res = frappe.db.sql(
 		"""SELECT COALESCE(SUM(debit - credit), 0) AS net
 		   FROM `tabGL Entry`
-		   WHERE company = %s AND account = %s AND is_cancelled = 0""",
-		(company, target_account),
+		   WHERE company = %s AND account = %s AND is_cancelled = 0
+		     AND posting_date <= %s""",
+		(company, target_account, as_of_date),
 		as_dict=True,
 	)
 	raw_net = flt(gl_res[0].net) if gl_res else 0.0
@@ -777,13 +863,16 @@ def get_statement_balance_check(log_name, closing_balance=None):
 	def _signed_delta(r):
 		amt = flt(r.amount)
 		eff = (getattr(r, "orig_tx_type", None) or r.tx_type or "Expense")
+		is_inflow = eff in ("Income", "Deposit")
 		if is_liability:
-			return -amt if eff == "Income" else amt
-		return amt if eff == "Income" else -amt
+			return -amt if is_inflow else amt
+		return amt if is_inflow else -amt
 
 	imported_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Imported"), 2)
-	pending_net = round(sum(_signed_delta(r) for r in rows if r.stage_status == "Pending"), 2)
+	pending_net = round(sum(_signed_delta(r) for r in rows if r.stage_status in ("Pending", "Error")), 2)
 	pending_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Pending"), 2)
+	error_total = round(sum(flt(r.amount) for r in rows if r.stage_status == "Error"), 2)
+	error_count = sum(1 for r in rows if r.stage_status == "Error")
 	skipped_total = round(sum(flt(r.amount) for r in rows if r.stage_status in ("Skipped", "Duplicate")), 2)
 	projected_closing = round(book_balance + pending_net, 2)
 
@@ -803,6 +892,8 @@ def get_statement_balance_check(log_name, closing_balance=None):
 		"book_diff": book_diff,
 		"imported_total": imported_total,
 		"pending_total": pending_total,
+		"error_total": error_total,
+		"error_count": error_count,
 		"skipped_total": skipped_total,
 	}
 

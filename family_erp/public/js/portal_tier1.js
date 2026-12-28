@@ -27,19 +27,28 @@
   }
 
   // ---------- 1. Home: Safe to Spend Strip + Since Last Run Due Banner ----------
-  window.openNeedsReviewTransactions = function () {
+  window.openNeedsReviewTransactions = async function () {
+    await _refreshReviewedCache();
+    if (typeof window.applyHomeDrilldownFilters === 'function') {
+      window.applyHomeDrilldownFilters({ needsReview: true });
+      _syncNeedsReviewFilterBtn();
+      return;
+    }
     window._txNeedsReviewOnly = true;
     if (typeof window.showTab === 'function') window.showTab('transactions');
-    setTimeout(() => {
-      _syncNeedsReviewFilterBtn();
-      applyNeedsReviewDomFilter();
-    }, 220);
+    _syncNeedsReviewFilterBtn();
+    if (typeof window.loadTransactions === 'function') {
+      try { await window.loadTransactions(false); } catch (_) {}
+    }
+    _syncNeedsReviewFilterBtn();
   };
 
-  window.toggleNeedsReviewFilter = function () {
+  window.toggleNeedsReviewFilter = async function () {
     window._txNeedsReviewOnly = !window._txNeedsReviewOnly;
     _syncNeedsReviewFilterBtn();
-    applyNeedsReviewDomFilter();
+    if (typeof window.loadTransactions === 'function') {
+      try { await window.loadTransactions(false); } catch (_) {}
+    }
   };
 
   function _syncNeedsReviewFilterBtn() {
@@ -57,13 +66,7 @@
   }
 
   window.applyNeedsReviewDomFilter = function () {
-    const on = Boolean(window._txNeedsReviewOnly);
-    const rows = document.querySelectorAll('#tab-transactions .clickable-tx-row, #tx-list-container [data-voucher]');
-    rows.forEach((row) => {
-      const v = row.dataset.voucher || (row.getAttribute('onclick') || '').match(/openTxDetailModal\('([^']+)'\)/)?.[1] || '';
-      if (!v) return;
-      row.style.display = (on && _reviewedSet.has(v)) ? 'none' : '';
-    });
+    // Needs Review filtering is now performed server-side via needs_review=1 in get_transactions.
   };
 
   window.markVisibleTxAllReviewed = async function () {
@@ -154,7 +157,8 @@
           credentials: 'same-origin',
           body: JSON.stringify({ name: nm }),
         });
-        if (r.ok) ok++;
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && !j.exc) ok++;
       } catch (_) {}
     }
     const m = document.getElementById('due-review-modal');
@@ -167,7 +171,7 @@
   window.loadHomeTier1Widgets = async function () {
     const stsEl = document.getElementById('home-safe-to-spend-strip');
     const dueEl = document.getElementById('home-due-review-banner');
-    _refreshReviewedCache();
+    await _refreshReviewedCache();
 
     if (stsEl) {
       try {
@@ -283,7 +287,8 @@
         credentials: 'same-origin',
         body: JSON.stringify({ voucher_no: voucherNo, comment: text }),
       });
-      if (r.ok) {
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && !j.exc) {
         inp.value = '';
         window.loadTxComments(voucherNo);
         toast('Note added', 'success');
@@ -372,9 +377,12 @@
         credentials: 'same-origin',
         body: JSON.stringify({ row_name: rowName, je_name: jeName }),
       });
-      if (r.ok) {
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && !j.exc) {
         toast('Match dismissed', 'info');
         window.loadPendingPossibleMatches();
+      } else {
+        toast('Failed to dismiss match', 'error');
       }
     } catch (_) {}
   };
@@ -496,12 +504,19 @@
   window.payCreditCardUI = async function (acct, owed) {
     if (typeof window.openTxModal !== 'function') return;
     await window.openTxModal();
-    setTimeout(() => {
+    let tries = 0;
+    const applyFields = () => {
+      const toEl = document.getElementById('tx-to-account');
+      if (!toEl && tries < 20) {
+        tries++;
+        requestAnimationFrame(applyFields);
+        return;
+      }
       const trBtn = document.querySelector('#modal-tx-type-pills .pill-btn[data-type="Transfer"]');
       if (trBtn && typeof window.setModalTxType === 'function') window.setModalTxType('Transfer', trBtn);
       if (typeof window.setModalAccountValue === 'function') {
         // Auto-select default bank account if available
-        const defBank = (typeof portalPrefsCache !== 'undefined' && portalPrefsCache && portalPrefsCache.default_from_account)
+        const defBank = (typeof preferencesCache !== 'undefined' && preferencesCache && preferencesCache.default_from_account)
           || ((typeof formOptionsCache !== 'undefined' && formOptionsCache && formOptionsCache.bank_cash && formOptionsCache.bank_cash[0]) ? formOptionsCache.bank_cash[0].name : '');
         if (defBank) window.setModalAccountValue('tx-from-account', defBank, true);
         window.setModalAccountValue('tx-to-account', acct, true);
@@ -510,7 +525,8 @@
       if (amtEl && owed > 0) { amtEl.value = String(Math.round(owed * 100) / 100); if (typeof updateAmountPreview === 'function') updateAmountPreview(); }
       const descEl = document.getElementById('tx-description');
       if (descEl) descEl.value = `Credit card bill payment - ${acct.split(' - ')[0]}`;
-    }, 180);
+    };
+    requestAnimationFrame(applyFields);
   };
 
   window.loadCreditCardCycles = async function () {

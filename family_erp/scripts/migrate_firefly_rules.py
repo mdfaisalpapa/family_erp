@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import json
+import os
 import re
 from collections import defaultdict
 import frappe
@@ -9,7 +10,10 @@ from frappe.utils import cint
 from family_erp.utils.rules_engine import clear_rules_cache
 
 DEFAULT_COMPANY = "Faisal Household"
-DEFAULT_EXPORT_PATH = "/tmp/ff_rules_export.json"
+DEFAULT_EXPORT_PATH = os.environ.get(
+	"FF_RULES_EXPORT_PATH",
+	os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data", "ff_rules_export.json")),
+)
 
 STREAMLINED_GROUPS = [
 	("Skip / Duplicate Deduplication", 10, "Skips already-recorded salary, rent, EMI, CC, and duplicate UPI/NEFT entries."),
@@ -73,7 +77,14 @@ def _norm_ws(s):
 	return re.sub(r"\s+", " ", (s or "").strip())
 
 
+def _apply_company_abbr(acct_name, abbr):
+	if not acct_name or abbr == "FH":
+		return acct_name
+	return re.sub(r" - FH$", f" - {abbr}", acct_name)
+
+
 def _build_account_resolver(company=DEFAULT_COMPANY):
+	abbr = (frappe.get_cached_value("Company", company, "abbr") or "FH").strip()
 	accounts = frappe.get_all(
 		"Account",
 		filters={"company": company, "is_group": 0},
@@ -85,23 +96,24 @@ def _build_account_resolver(company=DEFAULT_COMPANY):
 		lookup[_norm_ws(a.name).lower()] = a.name
 
 	unmapped = set()
+	suffix = f" - {abbr}"
 
 	def resolve(raw_name):
 		if not raw_name or raw_name == "(no name)":
 			return None
 		if raw_name in EXPLICIT_ACCOUNT_MAP:
-			mapped = EXPLICIT_ACCOUNT_MAP[raw_name]
+			mapped = _apply_company_abbr(EXPLICIT_ACCOUNT_MAP[raw_name], abbr)
 			if mapped.lower() in lookup:
 				return lookup[mapped.lower()]
 			unmapped.add(f"{raw_name} -> {mapped}")
 			return mapped
 
-		# Direct exact or normalized " : " -> " - " + " - FH"
+		# Direct exact or normalized " : " -> " - " + " - {abbr}"
 		candidates = [
 			raw_name,
-			f"{raw_name} - FH",
+			f"{raw_name}{suffix}",
 			re.sub(r"\s*:\s*", " - ", raw_name),
-			re.sub(r"\s*:\s*", " - ", raw_name) + " - FH",
+			re.sub(r"\s*:\s*", " - ", raw_name) + suffix,
 		]
 		for cand in candidates:
 			key = _norm_ws(cand).lower()
@@ -110,27 +122,32 @@ def _build_account_resolver(company=DEFAULT_COMPANY):
 
 		unmapped.add(raw_name)
 		cleaned = _norm_ws(re.sub(r"\s*:\s*", " - ", raw_name))
-		return f"{cleaned} - FH"
+		return f"{cleaned}{suffix}"
 
-	return resolve, unmapped
+	return resolve, unmapped, abbr
 
 
-def _classify_target_group(orig_gid, ff_rule, actions):
+def _classify_target_group(orig_gid, ff_rule, actions, abbr="FH"):
 	"""Maps Firefly rule group / rule semantics into one of the 7 streamlined groups."""
 	act_types = {a["action_type"] for a in actions}
 	act_vals = {a["action_value"] for a in actions}
 
 	if "skip_transaction" in act_types or orig_gid in (4, 16):
-		# Note: Cancelled Transactions (#101 in G16) -> convert_transfer Cancelled Transactions - FH sits cleanly in Skip / Self; keep in Skip / Duplicate Deduplication!
 		return "Skip / Duplicate Deduplication"
 
-	if any("Tax" in v or v in ("zakaath - FH", "sadaqa - FH") for v in act_vals) or orig_gid in (13, 15):
+	if any("Tax" in v or v in (f"zakaath - {abbr}", f"sadaqa - {abbr}") for v in act_vals) or orig_gid in (13, 15):
 		return "Taxes & Charity"
 
 	if any(v.startswith("Due from ") for v in act_vals) or orig_gid in (9, 12, 14):
 		return "Family Receivables & TNEB"
 
-	if orig_gid in (3, 7) or any(v in ("Refunds and Cashbacks - FH", "Interest - FH", "Dividend Income - FH", "Purchase Refunds - FH") for v in act_vals):
+	income_heads = {
+		f"Refunds and Cashbacks - {abbr}",
+		f"Interest - {abbr}",
+		f"Dividend Income - {abbr}",
+		f"Purchase Refunds - {abbr}",
+	}
+	if orig_gid in (3, 7) or any(v in income_heads for v in act_vals):
 		return "Income, Cashbacks & Dividends"
 
 	if orig_gid == 10 or any(v.startswith("Investment - ") or v.startswith("Loan - ") for v in act_vals):
@@ -142,7 +159,7 @@ def _classify_target_group(orig_gid, ff_rule, actions):
 	return "Day-to-Day Expenses & Subscriptions"
 
 
-def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct):
+def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct, abbr="FH"):
 	actions = []
 	for a in orig_actions:
 		at = (a.get("action_type") or "").strip()
@@ -177,7 +194,7 @@ def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct):
 			# Trim trailing decimal noise like 279.000000000000 -> 279
 			try:
 				fval = float(tv)
-				tv = str(int(fval)) if fval == int(fval) else f"{fval:g}"
+				tv = str(int(fval)) if fval == int(fval) else f"{fval:.2f}".rstrip("0").rstrip(".")
 			except Exception:
 				pass
 
@@ -186,7 +203,8 @@ def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct):
 			tt = "description_contains"
 			tv = "Zepto"
 
-		triggers.append({"trigger_type": tt, "trigger_value": tv, "negated": 0})
+		negated = cint(t.get("negated") or t.get("inverted") or 0)
+		triggers.append({"trigger_type": tt, "trigger_value": tv, "negated": negated})
 
 	# Deduplicate identical triggers within the rule
 	seen_t = set()
@@ -200,16 +218,20 @@ def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct):
 	if not dedup_triggers:
 		return None
 
-	target_group = _classify_target_group(cint(ff_rule["rule_group_id"]), ff_rule, actions)
+	target_group = _classify_target_group(cint(ff_rule["rule_group_id"]), ff_rule, actions, abbr=abbr)
 	is_skip = any(a["action_type"] == "skip_transaction" for a in actions)
+	match_all = cint(ff_rule.get("strict", 1))
+	is_active = cint(ff_rule.get("active", 1))
+	stop_processing = 1 if (is_skip or cint(ff_rule.get("stop_processing", 0))) else 0
 
 	return {
 		"orig_id": ff_rule["id"],
 		"title": (ff_rule.get("title") or "").strip()[:140],
 		"rule_group": target_group,
 		"sort_order": 50 + cint(ff_rule.get("order")) * 10,
-		"match_all": 1,
-		"stop_processing": 1 if is_skip else 0,
+		"is_active": is_active,
+		"match_all": match_all,
+		"stop_processing": stop_processing,
 		"triggers": dedup_triggers,
 		"actions": actions,
 	}
@@ -217,35 +239,45 @@ def _transform_rule(ff_rule, orig_triggers, orig_actions, resolve_acct):
 
 def _extract_mergeable_keyword(rule_dict):
 	"""
-	If rule has only optional context triggers (transaction_type, source_account_is, destination_account_is)
-	plus exactly 1 text trigger in (description_contains, description_is, notes_contains),
-	returns (compat_sig, text_trigger_field, keyword).
+	If rule has only optional non-negated context triggers (transaction_type, source_account_is, destination_account_is)
+	plus exactly 1 non-negated substring trigger in (description_contains, notes_contains),
+	and is strict/active without '&' or '|' in the keyword, returns merge metadata.
 	"""
+	if not cint(rule_dict.get("match_all", 1)) or not cint(rule_dict.get("is_active", 1)):
+		return None
 	text_trigs = []
 	ctx_trigs = []
 	for t in rule_dict["triggers"]:
+		if cint(t.get("negated", 0)):
+			return None
 		if t["trigger_type"] in ("transaction_type", "source_account_is", "destination_account_is"):
 			ctx_trigs.append((t["trigger_type"], t["trigger_value"]))
-		elif t["trigger_type"] in ("description_contains", "description_is", "notes_contains"):
+		elif t["trigger_type"] in ("description_contains", "notes_contains"):
 			text_trigs.append(t)
 		else:
+			# Never merge exact description_is or other trigger types into substring contains
 			return None
 
 	if len(text_trigs) != 1:
 		return None
 
 	txt = text_trigs[0]
-	merge_field = "notes_contains" if txt["trigger_type"] == "notes_contains" else "description_contains"
+	kw = txt["trigger_value"]
+	if "&" in kw or "|" in kw:
+		return None
+	merge_field = txt["trigger_type"]
 	act_sig = tuple(sorted((a["action_type"], a["action_value"]) for a in rule_dict["actions"]))
 	ctx_sig = tuple(sorted(ctx_trigs))
-	return ((rule_dict["rule_group"], act_sig, ctx_sig, merge_field), rule_dict["actions"], ctx_trigs, merge_field, txt["trigger_value"])
+	stop_sig = cint(rule_dict.get("stop_processing", 0))
+	return ((rule_dict["rule_group"], act_sig, ctx_sig, merge_field, stop_sig), rule_dict["actions"], ctx_trigs, merge_field, kw, stop_sig)
 
 
 def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY):
 	with open(export_path, "r", encoding="utf-8") as f:
 		data = json.load(f)
 
-	resolve_acct, unmapped = _build_account_resolver(company)
+	resolve_acct, unmapped, abbr = _build_account_resolver(company)
+	suffix = f" - {abbr}"
 	trig_by_rule = defaultdict(list)
 	for t in data["rule_triggers"]:
 		trig_by_rule[t["rule_id"]].append(t)
@@ -257,18 +289,18 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 	for r in data["rules"]:
 		if r["id"] in EXCLUDED_FIREFLY_IDS:
 			continue
-		tr = _transform_rule(r, trig_by_rule[r["id"]], act_by_rule[r["id"]], resolve_acct)
+		tr = _transform_rule(r, trig_by_rule[r["id"]], act_by_rule[r["id"]], resolve_acct, abbr=abbr)
 		if tr:
 			transformed.append(tr)
 
-	# Group mergeable rules by (rule_group, action_sig, ctx_sig, merge_field)
+	# Group mergeable rules by (rule_group, action_sig, ctx_sig, merge_field, stop_sig)
 	merge_buckets = defaultdict(list)
 	standalone = []
 	for tr in transformed:
 		info = _extract_mergeable_keyword(tr)
 		if info:
-			key, actions, ctx_trigs, merge_field, kw = info
-			merge_buckets[key].append((tr, actions, ctx_trigs, merge_field, kw))
+			key, actions, ctx_trigs, merge_field, kw, stop_sig = info
+			merge_buckets[key].append((tr, actions, ctx_trigs, merge_field, kw, stop_sig))
 		else:
 			standalone.append(tr)
 
@@ -279,6 +311,7 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 		"title": "Farida Begum - LPG & Jio 9940225510 (Before Sakina)",
 		"rule_group": "Family Receivables & TNEB",
 		"sort_order": 5,
+		"is_active": 1,
 		"match_all": 1,
 		"stop_processing": 1,
 		"triggers": [
@@ -294,6 +327,7 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 		"title": "Charity - Najima / Buxuniisa",
 		"rule_group": "Taxes & Charity",
 		"sort_order": 10,
+		"is_active": 1,
 		"match_all": 1,
 		"stop_processing": 1,
 		"triggers": [
@@ -308,19 +342,19 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 
 	# 2. Emit merged pipe-separated rules
 	for key, members in merge_buckets.items():
-		rule_group, _act_sig, _ctx_sig, merge_field = key
+		rule_group, _act_sig, _ctx_sig, merge_field, stop_sig = key
 		actions = members[0][1]
 		ctx_trigs = members[0][2]
 		is_skip = any(a["action_type"] == "skip_transaction" for a in actions)
 
 		if len(members) == 1:
 			tr = members[0][0]
-			# Preserve original standalone title cleanly
 			final_rules.append({
 				"title": tr["title"],
 				"rule_group": rule_group,
 				"sort_order": tr["sort_order"],
-				"match_all": 1,
+				"is_active": tr["is_active"],
+				"match_all": tr["match_all"],
 				"stop_processing": tr["stop_processing"],
 				"triggers": tr["triggers"],
 				"actions": actions,
@@ -330,28 +364,28 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 		# Deduplicate keywords preserving order
 		kws = []
 		kw_seen = set()
-		for _, _, _, _, kw in members:
+		for _, _, _, _, kw, _ in members:
 			if kw.lower() not in kw_seen:
 				kw_seen.add(kw.lower())
 				kws.append(kw)
 
 		# Summarize title nicely from action target
 		target_lbl = ", ".join(
-			a["action_value"].replace(" - FH", "") if a["action_value"] else a["action_type"]
+			a["action_value"].removesuffix(suffix) if a["action_value"] else a["action_type"]
 			for a in actions
 		)
 		tx_lbl = next((v for k, v in ctx_trigs if k == "transaction_type"), "Any")
-		src_lbl = next((v.replace(" - FH", "") for k, v in ctx_trigs if k == "source_account_is"), "")
-		dst_lbl = next((v.replace(" - FH", "") for k, v in ctx_trigs if k == "destination_account_is"), "")
+		src_lbl = next((v.removesuffix(suffix) for k, v in ctx_trigs if k == "source_account_is"), "")
+		dst_lbl = next((v.removesuffix(suffix) for k, v in ctx_trigs if k == "destination_account_is"), "")
 		extra_ctx = " / ".join(x for x in (tx_lbl, src_lbl, dst_lbl) if x)
 		merged_title = f"{target_lbl} ({extra_ctx}) [{len(kws)} patterns]"[:140]
 
 		# Keep SmartBuy/TNEB/Skip priority ordering clean
 		base_sort = min(m[0]["sort_order"] for m in members)
 		# Put Farida general rule after 9940225510 rule (sort_order >= 20)
-		if "Due from Farida Begum - FH" in str(actions):
+		if f"Due from Farida Begum{suffix}" in str(actions):
 			base_sort = max(base_sort, 25)
-		if "Due from Sakina Sadiqa - FH" in str(actions):
+		if f"Due from Sakina Sadiqa{suffix}" in str(actions):
 			base_sort = max(base_sort, 35)
 
 		trigs = [{"trigger_type": tt, "trigger_value": tv, "negated": 0} for tt, tv in ctx_trigs]
@@ -361,15 +395,15 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 			"title": merged_title,
 			"rule_group": rule_group,
 			"sort_order": base_sort,
+			"is_active": 1,
 			"match_all": 1,
-			"stop_processing": 1 if is_skip else 0,
+			"stop_processing": 1 if (is_skip or stop_sig) else 0,
 			"triggers": trigs,
 			"actions": actions,
 		})
 
 	# 3. Emit standalone non-mergeable rules
 	for tr in standalone:
-		# Ensure specific SmartBuy exact amount rule (#114) runs before generic GYFTR rules
 		sort_ord = tr["sort_order"]
 		if tr.get("orig_id") == 114:
 			sort_ord = 5
@@ -379,6 +413,7 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 			"title": tr["title"],
 			"rule_group": tr["rule_group"],
 			"sort_order": sort_ord,
+			"is_active": tr["is_active"],
 			"match_all": tr["match_all"],
 			"stop_processing": tr["stop_processing"],
 			"triggers": tr["triggers"],
@@ -396,12 +431,17 @@ def _build_consolidated_rules(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_C
 	return final_rules, sorted(unmapped)
 
 
-def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
+def _migrated_rules_manifest_key(company):
+	return f"family_migrated_firefly_rules::{company}"
+
+
+def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0, prune_stale=0):
 	"""
 	Idempotently migrates simplified 7-group Firefly III automation rules into
 	Family Rule Group and Family Automation Rule DocTypes.
 	"""
 	dry_run = cint(dry_run)
+	prune_stale = cint(prune_stale)
 	final_rules, unmapped = _build_consolidated_rules(export_path=export_path, company=company)
 	total_triggers = sum(len(r["triggers"]) for r in final_rules)
 	total_actions = sum(len(r["actions"]) for r in final_rules)
@@ -423,8 +463,7 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
 			"unmapped": unmapped,
 		}
 
-	# 1. Upsert the 7 streamlined groups cleanly
-	target_group_titles = {g[0] for g in STREAMLINED_GROUPS}
+	# 1. Upsert the 7 streamlined groups cleanly (never delete hand-created custom groups)
 	for title, sort_order, desc in STREAMLINED_GROUPS:
 		if frappe.db.exists("Family Rule Group", title):
 			gdoc = frappe.get_doc("Family Rule Group", title)
@@ -444,7 +483,7 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
 			gdoc.flags.ignore_permissions = True
 			gdoc.insert()
 
-	# 2. Upsert rules idempotently by (rule_group, title) and remove stale migrated rules not in target set
+	# 2. Upsert rules idempotently by (rule_group, title); only prune stale rules explicitly owned by prior migration
 	desired_keys = {(r["rule_group"], r["title"]) for r in final_rules}
 	existing_rules = frappe.get_all(
 		"Family Automation Rule",
@@ -452,22 +491,27 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
 	)
 	existing_by_key = {(r.rule_group, r.title): r.name for r in existing_rules}
 
-	created, updated, deleted = 0, 0, 0
-	for er in existing_rules:
-		if (er.rule_group, er.title) not in desired_keys:
-			frappe.delete_doc("Family Automation Rule", er.name, ignore_permissions=True)
-			deleted += 1
+	manifest_key = _migrated_rules_manifest_key(company)
+	try:
+		prev_manifest_raw = json.loads(frappe.db.get_default(manifest_key) or "[]")
+		prev_owned_keys = {tuple(item) for item in prev_manifest_raw if isinstance(item, list) and len(item) == 2}
+	except (ValueError, TypeError):
+		prev_owned_keys = set()
 
-	for er_grp in frappe.get_all("Family Rule Group", pluck="name"):
-		if er_grp not in target_group_titles:
-			frappe.delete_doc("Family Rule Group", er_grp, ignore_permissions=True)
+	created, updated, deleted = 0, 0, 0
+	if prune_stale and prev_owned_keys:
+		for er in existing_rules:
+			ek = (er.rule_group, er.title)
+			if ek in prev_owned_keys and ek not in desired_keys:
+				frappe.delete_doc("Family Automation Rule", er.name, ignore_permissions=True)
+				deleted += 1
 
 	for r in final_rules:
 		key = (r["rule_group"], r["title"])
 		if key in existing_by_key:
 			doc = frappe.get_doc("Family Automation Rule", existing_by_key[key])
 			doc.sort_order = r["sort_order"]
-			doc.is_active = 1
+			doc.is_active = cint(r.get("is_active", 1))
 			doc.match_all = r["match_all"]
 			doc.stop_processing = r["stop_processing"]
 			doc.set("triggers", r["triggers"])
@@ -481,7 +525,7 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
 				"title": r["title"],
 				"rule_group": r["rule_group"],
 				"sort_order": r["sort_order"],
-				"is_active": 1,
+				"is_active": cint(r.get("is_active", 1)),
 				"match_all": r["match_all"],
 				"stop_processing": r["stop_processing"],
 				"triggers": r["triggers"],
@@ -491,6 +535,7 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0):
 			doc.insert()
 			created += 1
 
+	frappe.db.set_default(manifest_key, json.dumps(sorted([list(k) for k in desired_keys])))
 	frappe.db.commit()
 	clear_rules_cache()
 

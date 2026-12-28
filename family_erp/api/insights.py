@@ -3,10 +3,11 @@
 
 import calendar
 import datetime
+import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, add_months, flt, get_first_day, get_last_day, getdate, today
+from frappe.utils import add_days, add_months, cint, flt, get_first_day, get_last_day, getdate, today
 
 from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
 
@@ -23,12 +24,17 @@ def get_upcoming_due(days_ahead=30, company=None):
 		else:
 			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
 	company = resolved_company
-	horizon = max(7, min(int(days_ahead or 30), 90))
+	horizon = max(7, min(cint(days_ahead or 30), 90))
 	start_dt = getdate(today())
 	end_dt = getdate(add_days(start_dt, horizon))
 	items = []
 
-	# 1. Active Family Recurring Rules
+	try:
+		fo_set = set(json.loads(frappe.db.get_default(f"family_forecast_only_rules::{company}") or "[]"))
+	except Exception:
+		fo_set = set()
+
+	# 1. Active Family Recurring Rules (excluding Forecast-Only rules)
 	for r in frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "next_run_date": ["between", [add_days(start_dt, -7), end_dt]]},
@@ -36,6 +42,8 @@ def get_upcoming_due(days_ahead=30, company=None):
 		order_by="next_run_date asc",
 		limit_page_length=50,
 	):
+		if r.name in fo_set:
+			continue
 		items.append(
 			{
 				"kind": "Recurring",
@@ -50,17 +58,48 @@ def get_upcoming_due(days_ahead=30, company=None):
 		)
 
 	# 2. Unpaid TNEB Meter Readings (scoped via Frappe User Permissions!)
-	tneb_filters = {"payment_status": "Unpaid", "amount_to_be_paid": [">", 0]}
+	tneb_filters = {
+		"payment_status": "Unpaid",
+		"amount_to_be_paid": [">", 0],
+		"due_date": ["<=", str(end_dt)],
+	}
 	if not has_cross_company_property_access():
 		tneb_filters["owner_company"] = company
-	for t in frappe.get_list(
+	tneb_rows = frappe.get_list(
 		"TNEB Meter Reading",
 		filters=tneb_filters,
-		fields=["name", "property", "meter_label", "service_no", "owner_company", "due_date", "amount_to_be_paid"],
+		fields=["name", "property", "meter_label", "service_no", "owner_company", "due_date", "amount_to_be_paid", "receipt_no"],
 		order_by="due_date asc",
 		limit_page_length=50,
-	):
-		if not t.due_date or getdate(t.due_date) > end_dt:
+	)
+	# Exclude historical DCRC/IRDC slip placeholder rows when a newer bill on the same service is already Paid
+	slip_svcs = {
+		t.service_no
+		for t in tneb_rows
+		if t.service_no and str(t.receipt_no or "").upper().startswith("TO_") and str(t.receipt_no or "").upper().endswith("_SLIP")
+	}
+	latest_paid_by_svc = {}
+	if slip_svcs:
+		for p in frappe.get_all(
+			"TNEB Meter Reading",
+			filters={"service_no": ["in", list(slip_svcs)], "payment_status": "Paid"},
+			fields=["service_no", "due_date"],
+			ignore_permissions=True,
+		):
+			if p.due_date:
+				cur = latest_paid_by_svc.get(p.service_no)
+				if not cur or getdate(p.due_date) > getdate(cur):
+					latest_paid_by_svc[p.service_no] = getdate(p.due_date)
+	for t in tneb_rows:
+		if not t.due_date:
+			continue
+		rcpt_up = str(t.receipt_no or "").upper()
+		if (
+			rcpt_up.startswith("TO_")
+			and rcpt_up.endswith("_SLIP")
+			and latest_paid_by_svc.get(t.service_no)
+			and getdate(t.due_date) < latest_paid_by_svc[t.service_no]
+		):
 			continue
 		items.append(
 			{
@@ -74,6 +113,62 @@ def get_upcoming_due(days_ahead=30, company=None):
 				"tab": "tneb",
 			}
 		)
+
+	# 2b. Credit Card Dues (from live ledger balance via get_credit_card_cycles)
+	try:
+		from family_erp.api.planning import get_credit_card_cycles
+
+		cc_data = get_credit_card_cycles(company=company) or {}
+		try:
+			cc_cfg = json.loads(frappe.db.get_default(f"family_cc_settings::{company}") or "{}")
+		except Exception:
+			cc_cfg = {}
+		for card in cc_data.get("cards") or []:
+			owed = round(flt(card.get("current_owed") or 0), 2)
+			if owed < 1.0:
+				continue
+			acct = card.get("account") or ""
+			cfg = cc_cfg.get(acct) or {}
+			due_day = cint(cfg.get("due_day") or 0)
+			last_stmt = card.get("last_stmt_date")
+			due_dt = None
+			if 1 <= due_day <= 31:
+				def _clamp_day(y, m, d):
+					return datetime.date(y, m, min(d, calendar.monthrange(y, m)[1]))
+				cand = _clamp_day(start_dt.year, start_dt.month, due_day)
+				if cand < start_dt:
+					nxt = add_months(start_dt.replace(day=1), 1)
+					cand = _clamp_day(nxt.year, nxt.month, due_day)
+				due_dt = cand
+			elif last_stmt:
+				try:
+					due_dt = getdate(add_days(getdate(last_stmt), 20))
+				except Exception:
+					due_dt = start_dt
+			else:
+				due_dt = start_dt
+			if due_dt > end_dt and due_dt >= start_dt:
+				continue
+			sub_parts = []
+			if last_stmt:
+				sub_parts.append(f"Last stmt {last_stmt}")
+			if not (1 <= due_day <= 31):
+				sub_parts.append("Est. due date")
+			items.append(
+				{
+					"kind": "Credit Card",
+					"title": card.get("account_name") or acct,
+					"subtitle": " · ".join(sub_parts) or "Outstanding card balance",
+					"due_date": str(due_dt),
+					"amount": owed,
+					"overdue": due_dt < start_dt,
+					"ref": acct,
+					"tab": "accounts",
+					"subtab": "accounts-cards",
+				}
+			)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "Upcoming Dues Credit Card load error")
 
 	# 3. Active Lease Agreements not yet billed for the current month + Expiring within 60 days
 	cur_month = str(start_dt)[:7]
@@ -134,6 +229,7 @@ def get_upcoming_due(days_ahead=30, company=None):
 			"total": len(items),
 			"overdue": sum(1 for i in items if i["overdue"]),
 			"tneb_total": round(sum(i["amount"] for i in items if i["kind"] == "TNEB"), 2),
+			"cc_total": round(sum(i["amount"] for i in items if i["kind"] == "Credit Card"), 2),
 			"recurring_total": round(sum(i["amount"] for i in items if i["kind"] == "Recurring"), 2),
 			"rent_total": round(sum(i["amount"] for i in items if i["kind"] == "Rent Due"), 2),
 		},
@@ -150,7 +246,7 @@ def get_net_worth_and_savings_trend(months=12, company=None):
 		else:
 			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
 	company = resolved_company
-	n = max(3, min(int(months or 12), 24))
+	n = max(3, min(cint(months or 12), 24))
 	end_ref = getdate(today())
 	first_month = get_first_day(add_months(end_ref, -(n - 1)))
 
@@ -198,8 +294,8 @@ def get_net_worth_and_savings_trend(months=12, company=None):
 		b = bucket.get(ym, {})
 		cum_assets += flt(b.get("Asset", 0.0))
 		cum_liab += -flt(b.get("Liability", 0.0))
-		inc = round(max(0.0, -flt(b.get("Income", 0.0))), 2)
-		exp = round(max(0.0, flt(b.get("Expense", 0.0))), 2)
+		inc = round(-flt(b.get("Income", 0.0)), 2)
+		exp = round(flt(b.get("Expense", 0.0)), 2)
 		savings = round(inc - exp, 2)
 		rate = round((savings / inc) * 100.0, 1) if inc > 0 else 0.0
 		series.append(
@@ -223,7 +319,7 @@ def get_net_worth_and_savings_trend(months=12, company=None):
 def suggest_budget_limits(months=3):
 	"""Suggest monthly Family Budget Limit amounts from trailing N-month average expenses."""
 	company, can_write = _resolve_portal_company()
-	n = max(1, min(int(months or 3), 12))
+	n = max(1, min(cint(months or 3), 12))
 	end_ref = get_last_day(add_months(getdate(today()), -1))
 	start_ref = get_first_day(add_months(end_ref, -(n - 1)))
 

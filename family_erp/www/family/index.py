@@ -74,7 +74,7 @@ def get_context(context):
 		elif all_mapped_companies:
 			company = all_mapped_companies[0]
 		else:
-			company = "Farida Begum"
+			company = "Faisal Household"
 	else:
 		# Family user: strictly locked to user permission company.
 		# Ignore any ?company= query param to prevent IDOR!
@@ -100,10 +100,22 @@ def get_context(context):
 	# Date filters (default to_date to today() so future-dated entries are excluded)
 	_today_dt = getdate(today())
 	_cur_fy_start = f"{_today_dt.year if _today_dt.month >= 4 else _today_dt.year - 1}-04-01"
-	from_date = frappe.form_dict.get("from_date") or _cur_fy_start
-	explicit_to = frappe.form_dict.get("to_date")
+	raw_from = frappe.form_dict.get("from_date")
+	raw_to = frappe.form_dict.get("to_date")
+	raw_as_on = frappe.form_dict.get("as_on_date")
+
+	def _safe_date(val, default_val):
+		if not val:
+			return default_val
+		try:
+			return str(getdate(val))
+		except Exception:
+			return default_val
+
+	from_date = _safe_date(raw_from, _cur_fy_start)
+	explicit_to = _safe_date(raw_to, None) if raw_to else None
 	to_date = explicit_to or today()
-	as_on_date = frappe.form_dict.get("as_on_date")
+	as_on_date = _safe_date(raw_as_on, None) if raw_as_on else None
 	context["from_date"] = from_date
 	context["to_date"] = to_date
 	context["from_date_display"] = fmt_date(from_date)
@@ -121,16 +133,24 @@ def get_context(context):
 	context["selected_account"] = "ALL_BANK_CASH"
 	context["gl_truncated_note"] = ""
 
+	has_clearing_account = any(
+		m.family_company == company and m.counterparty_clearing_account
+		for m in (settings.company_mappings or [])
+	) or bool(
+		frappe.db.get_value(
+			"Account",
+			{"company": company, "account_name": "Due to Faisal Household"},
+			"name",
+		)
+	)
+
 	raw_data = []
-	use_gl_mode = False
-	try:
-		columns, raw_data = family_dues_statement.execute(filters)
-	except Exception as e:
-		err_msg = str(e)
-		if "No clearing account found" in err_msg:
-			use_gl_mode = True
-		else:
-			context["statement_error"] = err_msg
+	use_gl_mode = not has_clearing_account
+	if not use_gl_mode:
+		try:
+			columns, raw_data = family_dues_statement.execute(filters)
+		except Exception as e:
+			context["statement_error"] = str(e)
 
 	if use_gl_mode:
 		_populate_gl_statement(context, company, from_date, to_date)
@@ -165,19 +185,28 @@ def get_context(context):
 	)
 
 	total_active_meters = 0
-	for prop in properties:
-		services = frappe.get_all(
+	prop_names = [prop["name"] for prop in properties]
+	services_by_prop = {}
+	portions_by_prop = {}
+	if prop_names:
+		for srv in frappe.get_all(
 			"Property EB Service",
-			filters={"parent": prop["name"], "is_active": 1},
-			fields=["service_no", "consumer_name", "meter_label"],
+			filters={"parent": ["in", prop_names], "is_active": 1},
+			fields=["parent", "service_no", "consumer_name", "meter_label"],
 			order_by="idx asc, creation asc",
-		)
-		portions = frappe.get_all(
+		):
+			services_by_prop.setdefault(srv.parent, []).append(srv)
+		for port in frappe.get_all(
 			"Property Portion",
-			filters={"parent": prop["name"], "is_active": 1},
-			fields=["portion_label", "portion_type", "eb_service_no", "eb_split_mode", "eb_share_pct"],
+			filters={"parent": ["in", prop_names], "is_active": 1},
+			fields=["parent", "portion_label", "portion_type", "eb_service_no", "eb_split_mode", "eb_share_pct"],
 			order_by="idx asc, creation asc",
-		)
+		):
+			portions_by_prop.setdefault(port.parent, []).append(port)
+
+	for prop in properties:
+		services = services_by_prop.get(prop["name"], [])
+		portions = portions_by_prop.get(prop["name"], [])
 		prop["eb_services"] = services
 		prop["portions"] = portions
 		total_active_meters += len(services)
@@ -256,6 +285,7 @@ def _populate_gl_statement(context, company, from_date, to_date):
 			acc.name,
 			acc.account_name,
 			acc.account_type,
+			acc.parent_account,
 			acc.root_type
 		FROM `tabAccount` acc
 		INNER JOIN `tabGL Entry` gle ON gle.account = acc.name
@@ -284,7 +314,14 @@ def _populate_gl_statement(context, company, from_date, to_date):
 	}
 
 	if selected_account == "ALL_BANK_CASH":
-		bank_cash_names = [a["name"] for a in gl_accounts if a.get("account_type") in ("Bank", "Cash")]
+		bank_cash_names = [
+			a["name"]
+			for a in gl_accounts
+			if a.get("account_type") in ("Bank", "Cash")
+			and "Wallets & Vouchers" not in (a.get("parent_account") or "")
+			and not (a.get("account_name") or "").startswith("Due from ")
+			and not (a.get("account_name") or "").startswith("Due to ")
+		]
 		if not bank_cash_names:
 			_set_empty_gl_context(context, "Bank & Cash Balance", to_date)
 			return

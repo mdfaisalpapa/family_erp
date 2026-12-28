@@ -20,15 +20,18 @@ def sync_child_eb_services(doc, eb_services_list):
 
 		if s_no in existing_rows_by_no:
 			row = existing_rows_by_no[s_no]
-			row.consumer_name = s.get("consumer_name", row.consumer_name)
-			row.meter_label = s.get("meter_label", row.meter_label)
-			row.is_active = s.get("is_active", 1)
+			if s.get("consumer_name") is not None:
+				row.consumer_name = s.get("consumer_name")
+			if s.get("meter_label") is not None:
+				row.meter_label = s.get("meter_label")
+			if s.get("is_active") is not None:
+				row.is_active = s.get("is_active")
 		else:
 			doc.append("eb_services", {
 				"service_no": s_no,
 				"consumer_name": s.get("consumer_name"),
 				"meter_label": s.get("meter_label"),
-				"is_active": s.get("is_active", 1),
+				"is_active": 1 if s.get("is_active") is None else s.get("is_active"),
 			})
 
 
@@ -71,7 +74,6 @@ def run(json_path=None):
 					doc.set(field, item[field])
 
 			sync_child_eb_services(doc, item.get("eb_services"))
-			doc.before_save()
 			doc.save(ignore_permissions=True)
 			updated_count += 1
 		else:
@@ -87,7 +89,6 @@ def run(json_path=None):
 			doc.is_active = item.get("is_active", 1)
 
 			sync_child_eb_services(doc, item.get("eb_services"))
-			doc.before_save()
 			doc.insert(ignore_permissions=True)
 			created_count += 1
 

@@ -25,8 +25,12 @@ class FamilyRecurringRule(Document):
 		if self.end_date and getdate(self.end_date) < getdate(self.start_date):
 			frappe.throw(_("End Date cannot be before Start Date."))
 
-		from_company = frappe.db.get_value("Account", self.from_account, "company")
-		if from_company != self.company:
+		from_meta = frappe.db.get_value("Account", self.from_account, ["company", "is_group"], as_dict=True)
+		if not from_meta:
+			frappe.throw(_("From Account '{0}' does not exist.").format(self.from_account))
+		if from_meta.is_group:
+			frappe.throw(_("From Account '{0}' cannot be a group account.").format(self.from_account))
+		if from_meta.company != self.company:
 			frappe.throw(
 				_("From Account '{0}' does not belong to Company '{1}'.").format(
 					self.from_account, self.company
@@ -39,8 +43,12 @@ class FamilyRecurringRule(Document):
 			if self.family_company == self.company:
 				frappe.throw(_("Company and Family Company cannot be the same."))
 			if self.to_account:
-				to_company = frappe.db.get_value("Account", self.to_account, "company")
-				if to_company != self.family_company:
+				to_meta = frappe.db.get_value("Account", self.to_account, ["company", "is_group"], as_dict=True)
+				if not to_meta:
+					frappe.throw(_("To Account '{0}' does not exist.").format(self.to_account))
+				if to_meta.is_group:
+					frappe.throw(_("To Account '{0}' cannot be a group account.").format(self.to_account))
+				if to_meta.company != self.family_company:
 					frappe.throw(
 						_("To Account '{0}' does not belong to Family Company '{1}'.").format(
 							self.to_account, self.family_company
@@ -51,8 +59,12 @@ class FamilyRecurringRule(Document):
 				frappe.throw(_("To Account is required."))
 			if self.to_account == self.from_account:
 				frappe.throw(_("From Account and To Account cannot be the same."))
-			to_company = frappe.db.get_value("Account", self.to_account, "company")
-			if to_company != self.company:
+			to_meta = frappe.db.get_value("Account", self.to_account, ["company", "is_group"], as_dict=True)
+			if not to_meta:
+				frappe.throw(_("To Account '{0}' does not exist.").format(self.to_account))
+			if to_meta.is_group:
+				frappe.throw(_("To Account '{0}' cannot be a group account.").format(self.to_account))
+			if to_meta.company != self.company:
 				frappe.throw(
 					_("To Account '{0}' does not belong to Company '{1}'.").format(
 						self.to_account, self.company

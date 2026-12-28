@@ -1,6 +1,8 @@
 # Copyright (c) 2026, Mohammed Faisal and contributors
 # For license information, please see license.txt
 
+import calendar
+import re
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, today
@@ -154,13 +156,25 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		limit_page_length=150,
 	)
 
-	# Map latest EB current reading per lease to auto-fill next bill's prev reading
+	# Map latest EB current reading per lease from unbounded query (not the 150-row display slice)
 	last_eb_by_lease = {}
-	for b in bills:
-		if b.docstatus == 2:
-			continue
-		if b.lease_agreement not in last_eb_by_lease and b.eb_curr_reading is not None:
-			last_eb_by_lease[b.lease_agreement] = flt(b.eb_curr_reading)
+	lease_names = [l["name"] for l in leases]
+	if lease_names:
+		eb_rows = frappe.db.sql(
+			"""SELECT b.lease_agreement, b.eb_curr_reading
+			   FROM `tabTenant Monthly Bill` b
+			   INNER JOIN (
+			     SELECT lease_agreement, MAX(CONCAT(billing_month, '|', posting_date, '|', creation)) AS max_k
+			     FROM `tabTenant Monthly Bill`
+			     WHERE docstatus != 2 AND lease_agreement IN %s AND eb_curr_reading IS NOT NULL
+			     GROUP BY lease_agreement
+			   ) m ON m.lease_agreement = b.lease_agreement
+			      AND CONCAT(b.billing_month, '|', b.posting_date, '|', b.creation) = m.max_k""",
+			(tuple(lease_names),),
+			as_dict=True,
+		)
+		for er in eb_rows:
+			last_eb_by_lease[er.lease_agreement] = flt(er.eb_curr_reading)
 
 	# Fetch live Sales Invoice status/outstanding for submitted bills
 	si_names = list({b.sales_invoice for b in bills if b.sales_invoice})
@@ -194,8 +208,17 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 
 	target_month = (month or str(today())[:7]).strip()
 	active_leases = [l for l in leases if l.get("status") == "Active"]
-	month_bills = [b for b in bills if b.get("billing_month") == target_month and b.get("docstatus") != 2]
-	tenants = frappe.get_all("Customer", filters={"disabled": 0}, pluck="name", order_by="name asc", limit_page_length=200)
+	month_summary_filters = {**bill_filters, "billing_month": target_month, "docstatus": ["!=", 2]}
+	month_summary_bills = frappe.get_list(
+		"Tenant Monthly Bill",
+		filters=month_summary_filters,
+		fields=["total_amount"],
+		limit_page_length=0,
+	)
+	if can_manage:
+		tenants = frappe.get_all("Customer", filters={"disabled": 0}, pluck="name", order_by="name asc", limit_page_length=200)
+	else:
+		tenants = sorted({l.get("tenant") for l in leases if l.get("tenant")})
 	companies = sorted({p["owner_company"] for p in properties if p.get("owner_company")})
 
 	return {
@@ -213,8 +236,8 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		"summary": {
 			"active_leases": len(active_leases),
 			"expected_monthly_rent": round(sum(flt(l["monthly_rent"]) for l in active_leases), 2),
-			"billed_this_month": round(sum(flt(b["total_amount"]) for b in month_bills), 2),
-			"bills_this_month": len(month_bills),
+			"billed_this_month": round(sum(flt(b.get("total_amount") or 0) for b in month_summary_bills), 2),
+			"bills_this_month": len(month_summary_bills),
 		},
 	}
 
@@ -294,8 +317,11 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 	billing_month = (data.get("billing_month") or "").strip()
 	if not lease_name or not frappe.db.exists("Lease Agreement", lease_name):
 		frappe.throw(_("Please select a valid Lease Agreement."))
-	if not billing_month:
-		frappe.throw(_("Billing Month (YYYY-MM) is required."))
+	if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", billing_month):
+		frappe.throw(_("Billing Month must be in YYYY-MM format (e.g. 2026-04)."), frappe.ValidationError)
+
+	# Lock parent Lease Agreement row to prevent concurrent duplicate bill creation
+	frappe.db.sql("SELECT name FROM `tabLease Agreement` WHERE name = %s FOR UPDATE", (lease_name,))
 
 	if bill_name:
 		if not frappe.db.exists("Tenant Monthly Bill", bill_name):
@@ -320,12 +346,15 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 	doc.tenant = lease.tenant
 	doc.posting_date = (data.get("posting_date") or str(today())).strip()
 	doc.billing_month = billing_month
-	doc.rent_amount = flt(data.get("rent_amount") if data.get("rent_amount") is not None else lease.monthly_rent)
+	rent_raw = data.get("rent_amount")
+	eb_rate_raw = data.get("eb_rate")
+	water_raw = data.get("water_amount")
+	doc.rent_amount = flt(rent_raw if rent_raw not in (None, "") else lease.monthly_rent)
 	doc.eb_prev_reading = flt(data.get("eb_prev_reading") or 0)
 	doc.eb_curr_reading = flt(data.get("eb_curr_reading") or 0)
-	doc.eb_rate = flt(data.get("eb_rate") if data.get("eb_rate") is not None else lease.eb_rate_per_unit)
+	doc.eb_rate = flt(eb_rate_raw if eb_rate_raw not in (None, "") else lease.eb_rate_per_unit)
 	doc.eb_amount = flt(data.get("eb_amount") or 0)
-	doc.water_amount = flt(data.get("water_amount") if data.get("water_amount") is not None else lease.fixed_water_charge)
+	doc.water_amount = flt(water_raw if water_raw not in (None, "") else lease.fixed_water_charge)
 	doc.other_charges = flt(data.get("other_charges") or 0)
 	doc.other_charges_note = (data.get("other_charges_note") or "").strip()
 
@@ -446,9 +475,11 @@ def get_tneb_share_for_lease(lease_name):
 	warning = ""
 	share_units = main_units
 	share_amount = main_amount
-	if mode == "Equal Split" and len(sharing_peers) > 1:
-		share_units = round(main_units / len(sharing_peers), 2)
-		share_amount = round(main_amount / len(sharing_peers), 2)
+	if mode == "Equal Split":
+		eq_peers = [p for p in sharing_peers if (p.eb_split_mode or "Individual").strip() == "Equal Split"]
+		if len(eq_peers) > 1:
+			share_units = round(main_units / len(eq_peers), 2)
+			share_amount = round(main_amount / len(eq_peers), 2)
 	elif mode == "Percentage":
 		pct = flt(lease.eb_share_pct or 0)
 		total_pct = round(sum(flt(p.eb_share_pct or 0) for p in sharing_peers if p.eb_split_mode == "Percentage"), 2)
@@ -507,6 +538,7 @@ def _ensure_intercompany_clearing_accounts(owner_company, manager_company):
 			"root_type": "Asset",
 			"report_type": "Balance Sheet",
 			"is_group": 0,
+			# Kept as 'Bank' so ERPNext Payment Entry accepts it as paid_to; liquid-cash queries exclude clearing accounts via LIQUID_ACCOUNT_NOT_CLEARING_SQL.
 			"account_type": "Bank",
 		})
 		acc.flags.ignore_permissions = True
@@ -572,9 +604,12 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 	try:
 		frappe.set_user("Administrator")
 		frappe.db.savepoint(sp_name)
-		si_status = frappe.db.get_value(
-			"Sales Invoice", bill.sales_invoice, ["docstatus", "status", "outstanding_amount"], as_dict=True
+		si_rows = frappe.db.sql(
+			"SELECT docstatus, status, outstanding_amount FROM `tabSales Invoice` WHERE name = %s FOR UPDATE",
+			(bill.sales_invoice,),
+			as_dict=True,
 		)
+		si_status = si_rows[0] if si_rows else None
 		if not si_status or cint(si_status.docstatus) != 1:
 			frappe.throw(_("Linked Sales Invoice '{0}' is not submitted.").format(bill.sales_invoice))
 		if flt(si_status.outstanding_amount) <= 0:
@@ -730,14 +765,15 @@ def save_property_details(property_data):
 			frappe.throw(_("Invalid TNEB Payer Company: {0}").format(eb_co))
 		doc.tneb_payer_company = eb_co
 
-	prop_type = (data.get("property_type") or "").strip()
-	if prop_type in ("Flat", "Independent House", "Commercial", "Plot", ""):
-		doc.property_type = prop_type
-	doc.is_active = 1 if cint(data.get("is_active", 1)) else 0
-	doc.water_consumer_no = (data.get("water_consumer_no") or "").strip()
-	doc.property_tax_assessment_no = (data.get("property_tax_assessment_no") or "").strip()
-	doc.water_tax_assessment_no = (data.get("water_tax_assessment_no") or "").strip()
-	doc.address = (data.get("address") or "").strip()
+	if "property_type" in data:
+		prop_type = (data.get("property_type") or "").strip()
+		if prop_type in ("Flat", "Independent House", "Commercial", "Plot", ""):
+			doc.property_type = prop_type
+	if "is_active" in data or not clean_name:
+		doc.is_active = 1 if cint(data.get("is_active", 1)) else 0
+	for field in ("water_consumer_no", "property_tax_assessment_no", "water_tax_assessment_no", "address"):
+		if field in data:
+			doc.set(field, (data.get(field) or "").strip())
 
 	if isinstance(data.get("eb_services"), list):
 		doc.set("eb_services", [])
@@ -806,16 +842,29 @@ def bulk_generate_monthly_rent_bills(billing_month, submit=0):
 	bm = (billing_month or "").strip()
 	if not bm:
 		bm = str(today())[:7]
+	if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", bm):
+		frappe.throw(_("Billing Month must be in YYYY-MM format (e.g. 2026-04)."), frappe.ValidationError)
+
+	yr, mo = int(bm[:4]), int(bm[5:7])
+	month_start = f"{yr:04d}-{mo:02d}-01"
+	month_end = f"{yr:04d}-{mo:02d}-{calendar.monthrange(yr, mo)[1]:02d}"
 
 	active_leases = frappe.get_list(
 		"Lease Agreement",
 		filters={"status": "Active"},
-		fields=["name", "property", "tenant", "monthly_rent", "fixed_water_charge", "eb_rate_per_unit"],
+		fields=["name", "property", "tenant", "start_date", "end_date", "monthly_rent", "fixed_water_charge", "eb_rate_per_unit"],
 		limit_page_length=200,
 	)
 	created = []
 	skipped = 0
+	errors = []
 	for l in active_leases:
+		if l.start_date and str(l.start_date) > month_end:
+			skipped += 1
+			continue
+		if l.end_date and str(l.end_date) < month_start:
+			skipped += 1
+			continue
 		exists = frappe.db.get_value(
 			"Tenant Monthly Bill",
 			{"lease_agreement": l.name, "billing_month": bm, "docstatus": ["!=", 2]},
@@ -824,20 +873,38 @@ def bulk_generate_monthly_rent_bills(billing_month, submit=0):
 		if exists:
 			skipped += 1
 			continue
-		res = create_tenant_monthly_bill(
-			{
-				"lease_agreement": l.name,
-				"billing_month": bm,
-				"posting_date": str(today()),
-				"rent_amount": flt(l.monthly_rent or 0),
-				"water_amount": flt(l.fixed_water_charge or 0),
-				"eb_rate": flt(l.eb_rate_per_unit or 0),
-			},
-			submit=cint(submit),
-		)
-		created.append(res["name"])
+		sp_name = f"bulk_rent_{frappe.scrub(l.name)[:24]}"
+		try:
+			frappe.db.savepoint(sp_name)
+			res = create_tenant_monthly_bill(
+				{
+					"lease_agreement": l.name,
+					"billing_month": bm,
+					"posting_date": str(today()),
+					"rent_amount": flt(l.monthly_rent or 0),
+					"water_amount": flt(l.fixed_water_charge or 0),
+					"eb_rate": flt(l.eb_rate_per_unit or 0),
+				},
+				submit=cint(submit),
+			)
+			created.append(res["name"])
+		except Exception as exc:
+			frappe.db.rollback(save_point=sp_name)
+			errors.append({"lease": l.name, "error": str(exc)[:300]})
+			frappe.log_error(
+				title=f"Bulk rent bill failed for {l.name} ({bm})",
+				message=frappe.get_traceback(),
+			)
 
-	return {"ok": True, "billing_month": bm, "created_count": len(created), "created": created, "skipped": skipped}
+	return {
+		"ok": True,
+		"billing_month": bm,
+		"created_count": len(created),
+		"created": created,
+		"skipped": skipped,
+		"error_count": len(errors),
+		"errors": errors,
+	}
 
 
 @frappe.whitelist()

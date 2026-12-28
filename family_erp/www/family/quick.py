@@ -1,5 +1,5 @@
 import frappe
-from family_erp.api.portal_common import resolve_portal_company
+from family_erp.api.portal_common import is_liquid_account, resolve_portal_company
 
 
 def get_context(context):
@@ -18,10 +18,15 @@ def get_context(context):
 		order_by="account_name asc",
 		limit_page_length=200,
 	)
-	context.bank_accounts = frappe.get_all(
+	all_accounts = frappe.get_all(
 		"Account",
-		filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-		fields=["name", "account_name"],
+		filters={"company": company, "is_group": 0, "disabled": 0},
+		fields=["name", "account_name", "account_type", "parent_account"],
 		order_by="account_name asc",
-		limit_page_length=100,
+		limit_page_length=300,
 	)
+	context.bank_accounts = [
+		{"name": a.name, "account_name": a.account_name}
+		for a in all_accounts
+		if is_liquid_account(a)
+	][:100]

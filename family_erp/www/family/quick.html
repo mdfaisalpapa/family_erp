@@ -135,7 +135,7 @@
         const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
         const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': '{{ csrf_token }}' },
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': {{ csrf_token | tojson }} },
           credentials: 'same-origin',
           body: JSON.stringify({
             tx_type: 'Expense',
@@ -153,7 +153,20 @@
           document.getElementById('q-amt').value = ''; document.getElementById('q-desc').value = '';
           document.getElementById('q-amt').focus();
         } else {
-          msg.style.color = '#f43f5e'; msg.textContent = 'Failed to save.';
+          let errMsg = 'Failed to save.';
+          if (j && j._server_messages) {
+            try {
+              const msgs = JSON.parse(j._server_messages);
+              if (Array.isArray(msgs) && msgs.length) {
+                const first = typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : msgs[0];
+                if (first && first.message) {
+                  const stripped = String(first.message).replace(/<[^>]*>/g, '').trim();
+                  if (stripped) errMsg = stripped;
+                }
+              }
+            } catch (_) {}
+          }
+          msg.style.color = '#f43f5e'; msg.textContent = errMsg;
         }
       } catch (e) {
         msg.style.color = '#f43f5e'; msg.textContent = 'Network error.';

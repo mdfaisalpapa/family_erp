@@ -93,10 +93,15 @@
     if (!_famConsCache || !(_famConsCache.companies || []).length) { toast('Load All Family data first.', 'warning'); return; }
     const hideNeg = Boolean((document.getElementById('fam-cons-hide-neg') || {}).checked);
     const rows = (_famConsCache.companies || []).filter((c) => !hideNeg || Number(c.liquid_cash || 0) >= 0);
+    const neutralize = (typeof _core.neutralizeCsvCell === 'function')
+      ? _core.neutralizeCsvCell
+      : (v) => { const s = v == null ? '' : String(v); return /^[=+\-@\t\r]/.test(s) ? "'" + s : s; };
+    const csvCell = (v) => `"${neutralize(v).replace(/"/g, '""')}"`;
     const headers = ['Company', 'Liquid Cash', 'CC Dues', 'Ledger NW', 'Holdings', 'Combined NW', 'Month Income', 'Month Expense', 'FY Rent'];
     const lines = [headers.join(',')].concat(rows.map((c) => [
-      `"${String(c.company || '').replace(/"/g, '""')}"`,
-      c.liquid_cash, c.cc_owed, c.ledger_nw, c.holdings_val, c.combined_nw, c.month_income, c.month_expense, c.fy_rent,
+      csvCell(c.company || ''),
+      neutralize(c.liquid_cash), neutralize(c.cc_owed), neutralize(c.ledger_nw), neutralize(c.holdings_val),
+      neutralize(c.combined_nw), neutralize(c.month_income), neutralize(c.month_expense), neutralize(c.fy_rent),
     ].join(',')));
     const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
@@ -347,6 +352,7 @@
 
   window.submitLoanForm = async function (ev, id) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       id: id || '',
       name: document.getElementById('ln-name').value,
@@ -359,6 +365,7 @@
       liability_account: (document.getElementById('ln-acct') || {}).value || '',
       recurring_rule: (document.getElementById('ln-rec') || {}).value || '',
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_loan'), {
         method: 'POST',
@@ -376,6 +383,8 @@
       }
     } catch (_) {
       toast('Network error saving loan', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 

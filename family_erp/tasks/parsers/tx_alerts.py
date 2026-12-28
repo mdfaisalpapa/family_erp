@@ -18,7 +18,12 @@ _ALERT_HINT_RE = re.compile(
 	re.I,
 )
 _IGNORE_BODY_RE = re.compile(
-	r"\b(is\s+the\s+otp\s+for\s+the\s+transaction|one[\s-]?time\s+password|available\s+balance\s+in\s+your\s+account\s+ending)\b",
+	r"\b(is\s+the\s+otp\s+for\s+the\s+transaction|one[\s-]?time\s+password)\b",
+	re.I,
+)
+_BALANCE_ONLY_RE = re.compile(r"\bavailable\s+balance\s+in\s+your\s+account\s+ending\b", re.I)
+_TX_VERB_RE = re.compile(
+	r"\b(debited|credited|spent|withdrawn|deposited|charged|paid\s+to|sent\s+(?:rs|inr|₹)|refund(?:ed)?|purchase)\b",
 	re.I,
 )
 _ALERT_SPLIT_RE = re.compile(r"(?=Dear\s+Customer\b)", re.I)
@@ -32,14 +37,26 @@ _SUFFIX_RE = re.compile(
 	r"(?:ending\s*(?:with|in)?|a/c|account|card|xx|\*{2,})\s*[:\-]?\s*(?:x|\*)*(\d{4})\b",
 	re.I,
 )
+_SPENT_AT_RE = re.compile(
+	r"\bspent\b.{0,40}?\bat\s+([A-Za-z0-9@._&*\- ]{2,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you)\b|\s*[.,]|$)",
+	re.I,
+)
 _MERCHANT_RE = re.compile(
-	r"(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&*\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you|\.|,|$))",
+	r"\b(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&*\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you)\b|\s*[.,]|$)",
 	re.I,
 )
 _DATE_DMY_RE = re.compile(r"\b(\d{1,2})[-/](\d{1,2})[-/](20\d{2}|\d{2})\b")
 _DATE_ISO_RE = re.compile(r"\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\b")
 _DATE_TEXT_RE = re.compile(
 	r"\b(\d{1,2})[\s\-]*(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s,\-]*(20\d{2}|\d{2})\b",
+	re.I,
+)
+_DATE_MDY_TEXT_RE = re.compile(
+	r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-]+(\d{1,2})[,\s\-]+(20\d{2}|\d{2})\b",
+	re.I,
+)
+_NON_TX_DATE_RE = re.compile(
+	r"\b(?:customer|member|account\s+open(?:ed)?|valid\s+(?:till|thru|upto|from)|expires?(?:\s+on)?|dob|date\s+of\s+birth|since)\s*(?:on|since|:)?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}[\s\-]*[A-Za-z]{3,9}[\s,\-]*\d{2,4}|[A-Za-z]{3,9}[\s\-]+\d{1,2}[,\s\-]+\d{2,4})",
 	re.I,
 )
 _MONTHS = {
@@ -81,7 +98,7 @@ def _strip_html(text):
 	return re.sub(r"\s+", " ", clean).strip()
 
 
-def _parse_alert_date(text, fallback=""):
+def _extract_first_date(text):
 	for m_iso in _DATE_ISO_RE.finditer(text or ""):
 		try:
 			return datetime.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).isoformat()
@@ -96,6 +113,15 @@ def _parse_alert_date(text, fallback=""):
 			return datetime.date(yr, mon, int(m_txt.group(1))).isoformat()
 		except ValueError:
 			continue
+	for m_mdy in _DATE_MDY_TEXT_RE.finditer(text or ""):
+		yr = int(m_mdy.group(3))
+		if yr < 100:
+			yr += 2000
+		mon = _MONTHS[m_mdy.group(1)[:3].lower()]
+		try:
+			return datetime.date(yr, mon, int(m_mdy.group(2))).isoformat()
+		except ValueError:
+			continue
 	for m_dmy in _DATE_DMY_RE.finditer(text or ""):
 		yr = int(m_dmy.group(3))
 		if yr < 100:
@@ -104,6 +130,22 @@ def _parse_alert_date(text, fallback=""):
 			return datetime.date(yr, int(m_dmy.group(2)), int(m_dmy.group(1))).isoformat()
 		except ValueError:
 			continue
+	return ""
+
+
+def _parse_alert_date(text, fallback=""):
+	cleaned = _NON_TX_DATE_RE.sub(" ", text or "")
+	for m_ctx in re.finditer(
+		r"\b(?:on|dated|date\s*:|as\s+on)\s+([^\n.,;]{6,28})",
+		cleaned,
+		re.I,
+	):
+		hit = _extract_first_date(m_ctx.group(1))
+		if hit:
+			return hit
+	hit = _extract_first_date(cleaned)
+	if hit:
+		return hit
 	return str(fallback or "")[:10]
 
 
@@ -162,12 +204,21 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		return None
 	if _IGNORE_RE.search(subj) or _IGNORE_BODY_RE.search(clean_body):
 		return None
+	if _BALANCE_ONLY_RE.search(clean_body) and not _TX_VERB_RE.search(clean_body):
+		return None
 	if not _ALERT_HINT_RE.search(combined):
 		return None
 
 	# Determine direction — prefer strong transaction-verb phrases over generic footer/body words
+	is_card_bill_from_acct = bool(
+		re.search(
+			r"\breceived\s+from\s+(?:your\s+)?(?:a/c|account)\b.{0,60}\btowards\s+(?:your\s+)?(?:credit\s+)?card\b",
+			combined,
+			re.I,
+		)
+	)
 	strong_cr = re.search(
-		r"\b(credited\s+(?:to|into|back|in)|has\s+been\s+credited|was\s+credited|is\s+credited|refund\s+of|refunded\s+(?:to|into|back)|cashback\s+(?:credited|of)|received\s+(?:from|in|into)|deposited\s+(?:in|to|into))\b",
+		r"\b(credited\s+(?:to|into|back|in)|has\s+been\s+credited|was\s+credited|is\s+credited|refund\s+of|refunded\s+(?:to|into|back)|cashback\s+(?:credited|of)|received\s+(?:from(?!\s+(?:your\s+)?(?:a/c|account)\b.{0,60}\btowards\s+(?:your\s+)?(?:credit\s+)?card\b)|in|into)|deposited\s+(?:in|to|into))\b",
 		combined,
 		re.I,
 	)
@@ -176,14 +227,16 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		combined,
 		re.I,
 	)
-	if strong_cr and not strong_dr:
+	if is_card_bill_from_acct and not re.search(r"\bcredited\s+(?:to|into)\s+(?:your\s+)?(?:credit\s+)?card\b", combined, re.I):
+		tx_type = "Expense"
+	elif strong_cr and not strong_dr:
 		tx_type = "Income"
 	elif strong_dr and not strong_cr:
 		tx_type = "Expense"
 	elif strong_cr and strong_dr:
 		tx_type = "Income" if strong_cr.start() < strong_dr.start() else "Expense"
 	else:
-		is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I))
+		is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I)) and not is_card_bill_from_acct
 		is_debit = bool(re.search(r"\b(debited|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
 		if not is_credit and not is_debit:
 			return None
@@ -191,7 +244,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 
 	# Extract amount (skip "Avl Bal / Available limit" figures)
 	scrubbed = re.sub(
-		r"(?:avl\.?|avail(?:able)?|closing|total)?\s*(?:bal(?:ance)?|limit)\s*(?:is|:)?\s*(?:₹|Rs\.?|INR)?\s*[\d,]+(?:\.\d{1,2})?",
+		r"(?:avl\.?|avail(?:able)?|closing|total|current|credit)?\s*(?:bal(?:ance)?|limit)\b(?:\s+(?:on|for|in|of)\s+(?:your\s+)?(?:a/c|account|card)(?:\s+ending(?:\s+(?:with|in))?)?(?:\s*(?:x|\*)*\d{2,6})?)?\s*(?:is|:|-)?\s*(?:₹|Rs\.?|INR)?\s*[\d,]+(?:\.\d{1,2})?",
 		" ",
 		combined,
 		flags=re.I,
@@ -214,6 +267,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		_UPI_SENDER_RE if tx_type == "Income" else None,
 		_UPI_TOWARDS_VPA_RE,
 		_UPI_PAID_TO_RE,
+		_SPENT_AT_RE,
 		_NACH_TOWARDS_RE,
 		_MERCHANT_RE,
 	):

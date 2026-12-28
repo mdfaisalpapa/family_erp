@@ -11,8 +11,7 @@ class Property(Document):
 	def sync_eb_consumer_no(self):
 		if self.get("eb_services"):
 			active_nos = [r.service_no for r in self.eb_services if r.service_no and r.is_active]
-			if active_nos:
-				self.eb_consumer_no = ", ".join(active_nos)
+			self.eb_consumer_no = ", ".join(active_nos) if active_nos else ""
 
 	def ensure_cost_center(self):
 		if self.cost_center or not self.owner_company:

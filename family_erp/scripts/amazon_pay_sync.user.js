@@ -11,6 +11,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
 // @run-at       document-start
 // @connect      family.local
@@ -20,10 +21,40 @@
 (function () {
   "use strict";
 
-  const DEFAULT_URL = "http://family.local:8000";
+  const DEFAULT_URL = "https://family.kiteindia.org.in";
+
+  function isAllowedServerUrl(rawUrl) {
+    try {
+      const parsed = new URL(String(rawUrl || "").trim());
+      if (parsed.protocol === "https:") return true;
+      if (parsed.protocol === "http:") {
+        const h = parsed.hostname.toLowerCase();
+        return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local");
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function localTodayIso() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function safeDecodeURIComponent(val) {
+    try {
+      return decodeURIComponent(val);
+    } catch (e) {
+      return String(val || "");
+    }
+  }
 
   function getConfig() {
     let baseUrl = GM_getValue("family_erp_url", DEFAULT_URL);
+    if (!isAllowedServerUrl(baseUrl)) {
+      baseUrl = DEFAULT_URL;
+    }
     let apiToken = GM_getValue("family_erp_token", "");
     if (!apiToken) {
       apiToken = prompt(
@@ -34,6 +65,32 @@
       }
     }
     return { baseUrl: baseUrl.replace(/\/+$/, ""), apiToken };
+  }
+
+  if (typeof GM_registerMenuCommand === "function") {
+    GM_registerMenuCommand("Set Family ERP Server URL", () => {
+      const current = GM_getValue("family_erp_url", DEFAULT_URL);
+      const next = prompt(
+        "Enter Family ERP Server URL (https:// required for remote hosts; http:// allowed only for localhost/127.0.0.1/.local):",
+        current
+      );
+      if (next === null) return;
+      const trimmed = next.trim().replace(/\/+$/, "");
+      if (!isAllowedServerUrl(trimmed)) {
+        alert("Invalid URL. Use https:// for remote hosts (http:// is only allowed for loopback or .local).");
+        return;
+      }
+      GM_setValue("family_erp_url", trimmed);
+      alert("Family ERP Server URL saved: " + trimmed);
+    });
+    GM_registerMenuCommand("Set Family ERP API Token", () => {
+      const next = prompt("Enter Family ERP API Token (format: api_key:api_secret):", "");
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) return;
+      GM_setValue("family_erp_token", trimmed);
+      alert("Family ERP API Token updated.");
+    });
   }
 
   function parseDate(raw) {
@@ -92,7 +149,7 @@
       ordersMap[idMatch] = {
         items: items || "Amazon Order",
         ship_to,
-        updated_at: new Date().toISOString().slice(0, 10),
+        updated_at: localTodayIso(),
       };
       added++;
     }
@@ -133,35 +190,52 @@
       } catch (e) {}
       return res;
     };
+    const _hookedXhrs = new WeakSet();
     const origOpen = pageWin.XMLHttpRequest.prototype.open;
     pageWin.XMLHttpRequest.prototype.open = function (...args) {
-      this.addEventListener("load", function () {
-        try {
-          captureFromPayload(JSON.parse(this.responseText));
-        } catch (e) {}
-      });
+      if (!_hookedXhrs.has(this)) {
+        _hookedXhrs.add(this);
+        this.addEventListener("load", function () {
+          try {
+            captureFromPayload(JSON.parse(this.responseText));
+          } catch (e) {}
+        });
+      }
       return origOpen.apply(this, args);
     };
   } catch (e) {}
 
+  let _lastWrapperRaw = null;
   function seedFromWrapper() {
     const pageWin = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
     const w = pageWin.document.querySelector("payui-transaction-history-wrapper");
-    if (!w) return;
+    if (!w) return false;
     let raw = null;
     try {
       raw = w.transactions;
     } catch (e) {}
     if (!raw) raw = w.getAttribute("transactions");
-    if (!raw) return;
+    if (!raw || raw === _lastWrapperRaw) return _capturedTxMap.size > 0;
+    _lastWrapperRaw = raw;
     try {
       captureFromPayload(typeof raw === "string" ? JSON.parse(raw) : raw);
     } catch (e) {}
+    return _capturedTxMap.size > 0;
   }
 
   document.addEventListener("DOMContentLoaded", () => {
-    seedFromWrapper();
-    new MutationObserver(seedFromWrapper).observe(document.documentElement, {
+    if (seedFromWrapper()) return;
+    let seedTimer = null;
+    const mo = new MutationObserver(() => {
+      if (seedTimer) return;
+      seedTimer = setTimeout(() => {
+        seedTimer = null;
+        if (seedFromWrapper()) {
+          mo.disconnect();
+        }
+      }, 200);
+    });
+    mo.observe(document.documentElement, {
       subtree: true,
       childList: true,
       attributes: true,
@@ -245,7 +319,7 @@
     if (oidMatch) {
       const ids = [];
       const seen = new Set();
-      for (const part of decodeURIComponent(oidMatch[1]).split(",")) {
+      for (const part of safeDecodeURIComponent(oidMatch[1]).split(",")) {
         const id = part.trim();
         if (id && !seen.has(id)) {
           seen.add(id);
@@ -265,7 +339,7 @@
     // 2. idempotencyId (APV_CLAIM_6014..., GC_CLAIM_6014..., GC_REFUND_6014..., REWARD_1213...)
     const idempMatch = url.match(/[?&]idempotencyId=([^&]+)/i);
     if (idempMatch) {
-      const idemp = decodeURIComponent(idempMatch[1]).trim();
+      const idemp = safeDecodeURIComponent(idempMatch[1]).trim();
       const claimM = idemp.match(/(?:APV|GC|APG|GV|EGV)?_?CLAIM_(\d{10,24})/i);
       if (claimM) return claimM[1];
       const refundM = idemp.match(/REFUND_(\d{10,24})/i);
@@ -456,23 +530,11 @@
     const clean = String(holderName || "").trim();
     if (!customerId || !clean) return;
     GM_setValue("amazon_holder_" + customerId, clean);
-    try {
-      localStorage.setItem("family_erp_amazon_holder_" + customerId, clean);
-    } catch (e) {}
   }
 
   function loadAccountHolderMapping(customerId) {
     if (!customerId) return "";
-    const gmVal = GM_getValue("amazon_holder_" + customerId, "");
-    if (gmVal) return gmVal;
-    try {
-      const lsVal = localStorage.getItem("family_erp_amazon_holder_" + customerId) || "";
-      if (lsVal) {
-        GM_setValue("amazon_holder_" + customerId, lsVal);
-        return lsVal;
-      }
-    } catch (e) {}
-    return "";
+    return GM_getValue("amazon_holder_" + customerId, "") || "";
   }
 
   function holderLabelFromAccountName(acctName) {
@@ -658,8 +720,9 @@
         done++;
         btn.textContent = `Fetching details (${done}/${allTargets.length})...`;
         try {
-          const absUrl = new URL(tx.detail_url, window.location.origin).href;
-          const resp = await fetch(absUrl, { credentials: "include" });
+          const parsedUrl = new URL(tx.detail_url, window.location.origin);
+          if (parsedUrl.origin !== window.location.origin) continue;
+          const resp = await fetch(parsedUrl.href, { credentials: "include" });
           if (resp.ok) {
             const html = await resp.text();
             if (!tx.reference_no) {
@@ -748,7 +811,8 @@
           });
         },
         onerror: function () {
-          finishPaySync(transactions, "");
+          btn.disabled = false;
+          btn.textContent = "Error reaching Family ERP (sync aborted)";
         },
       });
     };
@@ -809,7 +873,6 @@
           btn.textContent = `Cached ${res.total} orders (oldest ${res.oldestOrderDate || "..."}). Next page...`;
           setTimeout(() => nextLink.click(), 1200);
         } else {
-          GM_setValue("amazon_auto_order_sync", null);
           const pendingTxs = GM_getValue("amazon_pending_pay_txs", []);
           const ordersMap = GM_getValue("amazon_orders_cache", {});
           const linked = pendingTxs.map((tx) => {
@@ -831,7 +894,6 @@
             }
             return cleanTx;
           });
-          GM_setValue("amazon_pending_pay_txs", []);
           const { baseUrl, apiToken } = getConfig();
         btn.textContent = `Fetching live balances...`;
         const parseClaimBalancesFromHtml = (html) => {
@@ -902,8 +964,13 @@
               try {
                 const d = JSON.parse(r.responseText);
                 const m = d.message || {};
-                btn.textContent = m.ok ? `Synced: ${m.added} new, ${m.skipped} skipped` : "Sync Failed";
-                if (m.ok && m.skipped_details && m.skipped_details.length) {
+                const ok = r.status >= 200 && r.status < 300 && Boolean(m.ok);
+                if (ok) {
+                  GM_setValue("amazon_auto_order_sync", null);
+                  GM_setValue("amazon_pending_pay_txs", []);
+                }
+                btn.textContent = ok ? `Synced: ${m.added} new, ${m.skipped} skipped` : "Sync Failed (pending data kept)";
+                if (ok && m.skipped_details && m.skipped_details.length) {
                   let box = document.getElementById("family-erp-skipped-box");
                   if (box) box.remove();
                   box = document.createElement("div");

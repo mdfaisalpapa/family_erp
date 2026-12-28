@@ -4,6 +4,7 @@
 import ipaddress
 import json
 import re
+import socket
 import frappe
 from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
@@ -17,10 +18,12 @@ from family_erp.utils.rules_engine import (
 )
 from family_erp.api.portal_common import (
 	classify_account_group as _classify_account_group,
+	escape_like as _escape_like,
 	is_liquid_account as _is_liquid_account,
 	normalize_tx_type as _normalize_tx_type,
 	parse_csv_list as _parse_csv_list,
 	resolve_portal_company as _resolve_portal_company,
+	validate_account_belongs_to as _validate_account_belongs_to,
 )
 
 
@@ -161,6 +164,7 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 		{
 			"account": r.account,
 			"account_name": r.account_name or r.account,
+			"root_type": r.root_type or "",
 			"debit": round(flt(r.debit), 2),
 			"credit": round(flt(r.credit), 2),
 			"tx_type": split_type_by_acct.get(r.account, inferred_type),
@@ -296,12 +300,23 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 	month_end = str(get_last_day(month_anchor))
 
 	# 1. Summary totals
+	# Exclude Wallets & Vouchers (classified as "Wallet") and inter-company clearing accounts
+	# so Home "Bank & Cash" reconciles with Balance Sheet (Bank Accounts + Cash In Hand).
 	bs_rows = frappe.db.sql(
 		"""
 		SELECT
 			acc.root_type,
 			COALESCE(SUM(gle.debit - gle.credit), 0) AS net_dr,
-			COALESCE(SUM(CASE WHEN acc.account_type IN ('Bank', 'Cash') THEN gle.debit - gle.credit ELSE 0 END), 0) AS bank_cash_bal
+			COALESCE(SUM(
+				CASE
+					WHEN acc.account_type IN ('Bank', 'Cash')
+						AND COALESCE(acc.parent_account, '') NOT LIKE '%%Wallets & Vouchers%%'
+						AND acc.account_name NOT LIKE 'Due from %%'
+						AND acc.account_name NOT LIKE 'Due to %%'
+					THEN gle.debit - gle.credit
+					ELSE 0
+				END
+			), 0) AS bank_cash_bal
 		FROM `tabGL Entry` gle
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
 		WHERE gle.company = %(company)s
@@ -350,9 +365,12 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		elif r.root_type == "Expense":
 			period_expense = flt(-r.net_cr, 2)
 
-	# FY-to-date (from Indian FY start Apr 1 up to to_date / selected month end)
-	fy_start_year = month_anchor.year if month_anchor.month >= 4 else (month_anchor.year - 1)
+	# FY-to-date (from Indian FY start Apr 1 within a single FY up to fy_to)
+	fy_anchor = min(month_anchor, getdate(to_date))
+	fy_start_year = fy_anchor.year if fy_anchor.month >= 4 else (fy_anchor.year - 1)
 	fy_start = f"{fy_start_year}-04-01"
+	fy_end = f"{fy_start_year + 1}-03-31"
+	fy_to = str(min(getdate(to_date), getdate(fy_end)))
 	ytd_ie_rows = frappe.db.sql(
 		"""
 		SELECT
@@ -363,11 +381,11 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
 			AND gle.voucher_type != 'Period Closing Voucher'
-			AND gle.posting_date BETWEEN %(fy_start)s AND %(to_date)s
+			AND gle.posting_date BETWEEN %(fy_start)s AND %(fy_to)s
 			AND acc.root_type IN ('Income', 'Expense')
 		GROUP BY acc.root_type
 		""",
-		{"company": company, "fy_start": fy_start, "to_date": to_date},
+		{"company": company, "fy_start": fy_start, "fy_to": fy_to},
 		as_dict=True,
 	)
 	fy_income = 0.0
@@ -570,8 +588,10 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 		todo_params = {"company": company, "to_date": to_date}
 		for idx, t_name in enumerate(todo_tag_names):
 			key = f"t{idx}"
-			like_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({key})s, ',%%')")
-			todo_params[key] = t_name
+			like_clauses.append(
+				f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({key})s, ',%%') ESCAPE '\\\\'"
+			)
+			todo_params[key] = _escape_like(t_name)
 		todo_je_rows = frappe.db.sql(
 			f"""
 			SELECT je.name, je.posting_date, je.user_remark, je.remark, je._user_tags
@@ -674,7 +694,7 @@ def _parse_multi_param(raw_value, fallback=""):
 
 
 @frappe.whitelist()
-def get_transactions(search="", search_mode="or", account="", accounts="", tx_type="", tx_types="", tag="", tags="", from_date=None, to_date=None, limit=50, offset=0):
+def get_transactions(search="", search_mode="or", account="", accounts="", tx_type="", tx_types="", tag="", tags="", tag_mode="or", needs_review=0, from_date=None, to_date=None, limit=50, offset=0):
 	"""
 	Queries non-cancelled Journal Entries for the locked company and returns structured transactions with tags.
 	"""
@@ -707,6 +727,26 @@ def get_transactions(search="", search_mode="or", account="", accounts="", tx_ty
 		params["from_date"] = str(getdate(from_date))
 	conds.append("je.posting_date <= %(to_date)s")
 	params["to_date"] = str(getdate(to_date)) if to_date else today()
+	if cint(needs_review):
+		conds.append(
+			"""(
+				CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE '%%,Needs Categorization,%%'
+				OR EXISTS (
+					SELECT 1 FROM `tabJournal Entry Account` j_nr
+					INNER JOIN `tabAccount` a_nr ON a_nr.name = j_nr.account
+					WHERE j_nr.parent = je.name
+						AND a_nr.account_name IN ('Uncategorized Expense', 'Uncategorized Income')
+				)
+			)"""
+		)
+		try:
+			from family_erp.api.tier1 import _read_reviewed_set
+			rev_list = sorted(_read_reviewed_set(company))
+			if rev_list:
+				params["nr_reviewed"] = tuple(rev_list)
+				conds.append("je.name NOT IN %(nr_reviewed)s")
+		except Exception:
+			pass
 	if selected_accounts:
 		acct_placeholders = []
 		for idx, acct_name in enumerate(selected_accounts):
@@ -721,10 +761,16 @@ def get_transactions(search="", search_mode="or", account="", accounts="", tx_ty
 	if selected_tags:
 		tag_clauses = []
 		for idx, t_name in enumerate(selected_tags):
-			t_key = f"filter_tag_{idx}"
-			tag_clauses.append(f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({t_key})s, ',%%')")
-			params[t_key] = t_name
-		conds.append("(" + " OR ".join(tag_clauses) + ")")
+			if t_name == "__untagged__":
+				tag_clauses.append("TRIM(COALESCE(je._user_tags, '')) = ''")
+			else:
+				t_key = f"filter_tag_{idx}"
+				tag_clauses.append(
+					f"CONCAT(',', COALESCE(je._user_tags, ''), ',') LIKE CONCAT('%%,', %({t_key})s, ',%%') ESCAPE '\\\\'"
+				)
+				params[t_key] = _escape_like(t_name)
+		tag_joiner = " AND " if (tag_mode or "").strip().lower() == "and" else " OR "
+		conds.append("(" + tag_joiner.join(tag_clauses) + ")")
 	search_terms = [t.strip() for t in search.split(",") if t.strip()]
 	if search_terms:
 		joiner = " AND " if str(search_mode or "or").strip().lower() == "and" else " OR "
@@ -750,18 +796,39 @@ def get_transactions(search="", search_mode="or", account="", accounts="", tx_ty
 
 	if selected_tx_types:
 		tx_type_set = set(selected_tx_types)
+		selected_acct_set = set(selected_accounts)
+		scan_limit = min(max(offset + limit + 500, 2000), 10000)
+		params_scan = dict(params, scan_limit=scan_limit)
 		je_rows = frappe.db.sql(
 			f"""
 			SELECT je.name, je.posting_date, je.user_remark, je.remark, je._user_tags
 			FROM `tabJournal Entry` je
 			WHERE {where_sql}
 			ORDER BY je.posting_date DESC, je.creation DESC
+			LIMIT %(scan_limit)s
 			""",
-			params,
+			params_scan,
 			as_dict=True,
 		)
 		hydrated = _hydrate_je_list(je_rows)
-		filtered = [item for item in hydrated if item["tx_type"] in tx_type_set]
+
+		def _matches_tx_types(item):
+			want_roots = {t for t in tx_type_set if t in ("Expense", "Income")}
+			if want_roots:
+				for ln in item.get("je_lines") or []:
+					if ln.get("root_type") in want_roots and (
+						not selected_acct_set or ln.get("account") in selected_acct_set
+					):
+						return True
+			if item["tx_type"] in tx_type_set:
+				# When a specific account + Income/Expense filter are both set, avoid pulling in
+				# unrelated legs (e.g. a Bank/Transfer line sharing a JE with an Income/Expense leg).
+				if want_roots and selected_acct_set and not (tx_type_set - want_roots):
+					return False
+				return True
+			return False
+
+		filtered = [item for item in hydrated if _matches_tx_types(item)]
 		total_count = len(filtered)
 		items = filtered[offset : offset + limit]
 	else:
@@ -790,6 +857,215 @@ def get_transactions(search="", search_mode="or", account="", accounts="", tx_ty
 		"offset": offset,
 		"can_write": can_write,
 	}
+
+
+@frappe.whitelist()
+def get_category_tag_breakdown(account="", accounts="", tx_type="Expense", from_date=None, to_date=None):
+	"""
+	Returns tag-wise breakdown of GL Income/Expense totals for one or more category accounts
+	within [from_date, to_date]. Multi-tagged Journal Entries contribute to each of their tags;
+	the response also reports true category GL total and whether multi-tag overlap occurred.
+	"""
+	company, _can_write = _resolve_portal_company()
+	selected_accounts = _parse_multi_param(accounts, (account or "").strip())
+	if account and account.strip() not in selected_accounts:
+		selected_accounts.insert(0, account.strip())
+	if not selected_accounts:
+		return {"total": 0.0, "allocated_total": 0.0, "has_multi_tag_overlap": False, "items": []}
+
+	norm_type = _normalize_tx_type(tx_type)
+	root_type = "Income" if norm_type == "Income" else "Expense"
+	params = {
+		"company": company,
+		"root_type": root_type,
+		"accounts": tuple(selected_accounts),
+		"to_date": str(getdate(to_date)) if to_date else today(),
+	}
+	date_sql = "AND gle.posting_date <= %(to_date)s"
+	if from_date:
+		params["from_date"] = str(getdate(from_date))
+		date_sql = "AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s"
+
+	amt_expr = "gle.credit - gle.debit" if root_type == "Income" else "gle.debit - gle.credit"
+	rows = frappe.db.sql(
+		f"""
+		SELECT
+			gle.voucher_no,
+			COALESCE(je._user_tags, '') AS user_tags,
+			SUM({amt_expr}) AS net_amt
+		FROM `tabGL Entry` gle
+		INNER JOIN `tabAccount` acc ON gle.account = acc.name
+		LEFT JOIN `tabJournal Entry` je ON je.name = gle.voucher_no AND gle.voucher_type = 'Journal Entry'
+		WHERE gle.company = %(company)s
+			AND gle.is_cancelled = 0
+			AND gle.voucher_type != 'Period Closing Voucher'
+			AND acc.root_type = %(root_type)s
+			AND gle.account IN %(accounts)s
+			{date_sql}
+		GROUP BY gle.voucher_no, je._user_tags
+		""",
+		params,
+		as_dict=True,
+	)
+
+	true_total = 0.0
+	combo_totals = {}
+	combo_counts = {}
+	combo_labels = {}
+	combo_tags = {}
+	tag_totals = {}
+	tag_counts = {}
+	tag_labels = {}
+	has_multi = False
+
+	for r in rows:
+		amt = flt(r.net_amt)
+		true_total += amt
+		raw_tags = [t for t in _parse_csv_list(r.user_tags) if t]
+		# Deduplicate case-insensitively within a single voucher
+		dedup = []
+		seen_lower = set()
+		for t in raw_tags:
+			kl = t.lower()
+			if kl in seen_lower:
+				continue
+			seen_lower.add(kl)
+			tag_labels.setdefault(kl, t)
+			dedup.append((kl, tag_labels[kl]))
+
+		if not dedup:
+			ck = ("__untagged__",)
+			combo_labels.setdefault(ck, "Untagged")
+			combo_tags.setdefault(ck, ["__untagged__"])
+			combo_totals[ck] = combo_totals.get(ck, 0.0) + amt
+			combo_counts[ck] = combo_counts.get(ck, 0) + 1
+
+			tag_labels.setdefault("__untagged__", "Untagged")
+			tag_totals["__untagged__"] = tag_totals.get("__untagged__", 0.0) + amt
+			tag_counts["__untagged__"] = tag_counts.get("__untagged__", 0) + 1
+		else:
+			if len(dedup) > 1:
+				has_multi = True
+			sorted_pair = sorted(dedup, key=lambda pair: pair[0])
+			ck = tuple(k for k, _ in sorted_pair)
+			combo_labels.setdefault(ck, " + ".join(lbl for _, lbl in sorted_pair))
+			combo_tags.setdefault(ck, [lbl for _, lbl in sorted_pair])
+			combo_totals[ck] = combo_totals.get(ck, 0.0) + amt
+			combo_counts[ck] = combo_counts.get(ck, 0) + 1
+
+			for kl, _lbl in dedup:
+				tag_totals[kl] = tag_totals.get(kl, 0.0) + amt
+				tag_counts[kl] = tag_counts.get(kl, 0) + 1
+
+	true_total = round(true_total, 2)
+	true_denom = true_total if true_total > 0 else 1.0
+
+	# Mutually-exclusive exact tag-combination slices (sum to 100% of true_total — never double-counts)
+	pos_combos = [(ck, round(v, 2)) for ck, v in combo_totals.items() if v > 0.005]
+	pos_combos.sort(key=lambda kv: (-kv[1], 1 if kv[0] == ("__untagged__",) else 0, combo_labels[kv[0]].lower()))
+	combo_sum = round(sum(v for _, v in pos_combos), 2)
+	combo_denom = combo_sum if combo_sum > 0 else 1.0
+
+	items = [
+		{
+			"tag": combo_tags[ck][0],
+			"tags": combo_tags[ck],
+			"label": combo_labels[ck],
+			"amount": v,
+			"pct": round((v / combo_denom) * 100.0, 1),
+			"count": combo_counts.get(ck, 0),
+			"is_untagged": ck == ("__untagged__",),
+			"is_combo": len(ck) > 1,
+		}
+		for ck, v in pos_combos
+	]
+
+	# Individual per-tag totals (for horizontal bar view — % of true category total)
+	pos_ind = [(k, round(v, 2)) for k, v in tag_totals.items() if v > 0.005]
+	pos_ind.sort(key=lambda kv: (-kv[1], 1 if kv[0] == "__untagged__" else 0, tag_labels[kv[0]].lower()))
+	individual_items = [
+		{
+			"tag": "__untagged__" if k == "__untagged__" else tag_labels[k],
+			"tags": ["__untagged__" if k == "__untagged__" else tag_labels[k]],
+			"label": tag_labels[k],
+			"amount": v,
+			"pct": round((v / true_denom) * 100.0, 1),
+			"count": tag_counts.get(k, 0),
+			"is_untagged": k == "__untagged__",
+		}
+		for k, v in pos_ind
+	]
+
+	return {
+		"total": true_total,
+		"allocated_total": combo_sum,
+		"has_multi_tag_overlap": has_multi,
+		"items": items,
+		"individual_items": individual_items,
+	}
+
+
+@frappe.whitelist()
+def get_auto_import_settings():
+	"""Returns Hybrid Auto-Import configuration for the caller's locked company."""
+	from family_erp.tasks.email_statements import get_auto_import_settings_for_company
+
+	company, can_write = _resolve_portal_company()
+	cfg = get_auto_import_settings_for_company(company)
+	return {"ok": True, "can_write": can_write, "settings": cfg}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_auto_import_settings(
+	enabled=0,
+	fallback_uncategorized=1,
+	hold_transfers=1,
+	hold_possible_matches=1,
+	uncategorized_expense="",
+	uncategorized_income="",
+):
+	"""Save per-company Hybrid Auto-Import settings."""
+	from family_erp.api.portal_common import locked_update_default_json
+	from family_erp.tasks.email_statements import _auto_import_key, _ensure_uncategorized_account
+
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	exp_acc = (uncategorized_expense or "").strip()
+	inc_acc = (uncategorized_income or "").strip()
+	if exp_acc:
+		_validate_account_belongs_to(exp_acc, company, "Uncategorized Expense Account")
+	if inc_acc:
+		_validate_account_belongs_to(inc_acc, company, "Uncategorized Income Account")
+
+	if cint(fallback_uncategorized):
+		if not exp_acc:
+			exp_acc = _ensure_uncategorized_account(company, "Expense") or ""
+		if not inc_acc:
+			inc_acc = _ensure_uncategorized_account(company, "Income") or ""
+
+	payload = {
+		"enabled": bool(cint(enabled)),
+		"fallback_uncategorized": bool(cint(fallback_uncategorized)),
+		"hold_transfers": bool(cint(hold_transfers)),
+		"hold_possible_matches": bool(cint(hold_possible_matches)),
+		"uncategorized_expense": exp_acc,
+		"uncategorized_income": inc_acc,
+	}
+	locked_update_default_json(_auto_import_key(company), lambda _cur: payload, default={})
+	return {"ok": True, "settings": payload}
+
+
+@frappe.whitelist(methods=["POST"])
+def run_hybrid_auto_import_now(dry_run=0):
+	"""Run Hybrid Auto-Import sweep on currently Pending statement rows (or preview when dry_run=1)."""
+	from family_erp.tasks.email_statements import run_hybrid_auto_import
+
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	return run_hybrid_auto_import(company, dry_run=bool(cint(dry_run)), force=True)
 
 
 @frappe.whitelist()
@@ -880,8 +1156,10 @@ def _normalize_split_rows(split_rows, main_side, main_amt, company=None):
 	default_side = "Cr" if main_side == "Dr" else "Dr"
 	clean_splits = []
 	for s in split_rows:
+		if not isinstance(s, dict):
+			frappe.throw(_("Each split row must be an object."), frappe.ValidationError)
 		s_acc = (s.get("account") or "").strip()
-		s_amt = flt(s.get("amount"))
+		s_amt = flt(s.get("amount"), 2)
 		raw_side = str(s.get("dr_cr") or s.get("side") or "").strip().lower()
 		if raw_side in ("dr", "debit"):
 			s_side = "Dr"
@@ -1048,25 +1326,36 @@ def _cancel_mirrored_split_entries(primary_voucher):
 	return cancelled
 
 
-def _validate_account_belongs_to(account, expected_company, label):
-	if not account:
-		frappe.throw(_("{0} is required.").format(label))
-	row = frappe.db.get_value(
-		"Account",
-		account,
-		["name", "company", "is_group", "root_type"],
-		as_dict=True,
+def _parse_splits_payload(splits):
+	if not splits:
+		return None
+	if isinstance(splits, str):
+		try:
+			split_rows = frappe.parse_json(splits)
+		except (ValueError, TypeError):
+			frappe.throw(_("Invalid splits JSON payload."), frappe.ValidationError)
+	else:
+		split_rows = splits
+	if split_rows is None:
+		return None
+	if not isinstance(split_rows, list):
+		frappe.throw(_("Splits must be a JSON array."), frappe.ValidationError)
+	for row in split_rows:
+		if not isinstance(row, dict):
+			frappe.throw(_("Each split row must be an object."), frappe.ValidationError)
+	return split_rows
+
+
+def _relink_je_attachments(old_voucher, new_voucher):
+	if not old_voucher or not new_voucher or old_voucher == new_voucher:
+		return
+	frappe.db.sql(
+		"""UPDATE `tabFile`
+		   SET attached_to_name = %s
+		   WHERE attached_to_doctype = 'Journal Entry'
+		     AND attached_to_name = %s""",
+		(new_voucher, old_voucher),
 	)
-	if not row:
-		frappe.throw(_("{0} '{1}' does not exist.").format(label, account))
-	if row.is_group:
-		frappe.throw(_("{0} '{1}' cannot be a group account.").format(label, account))
-	if row.company != expected_company:
-		frappe.throw(
-			_("{0} '{1}' does not belong to Company '{2}'.").format(label, account, expected_company),
-			frappe.PermissionError,
-		)
-	return row
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1103,9 +1392,8 @@ def create_transaction(
 	tags_list = _parse_csv_list(tags)
 
 	if splits:
-		import json
-		split_rows = json.loads(splits) if isinstance(splits, str) else splits
-		if isinstance(split_rows, list) and len(split_rows) > 0:
+		split_rows = _parse_splits_payload(splits)
+		if split_rows and len(split_rows) > 0:
 			main_side = "Dr" if tx_type == "Income" else "Cr"
 			clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
 			if tx_type == "Income":
@@ -1147,6 +1435,12 @@ def create_transaction(
 	if tx_type != "Family":
 		from_fam = _resolve_family_mapping_for_account(company, from_account)
 		to_fam = _resolve_family_mapping_for_account(company, to_account)
+		if from_fam and to_fam and from_fam.family_company != to_fam.family_company:
+			frappe.throw(
+				_("Direct transfers between two family clearing accounts ({0} and {1}) are not supported. Record each family company transaction separately.").format(
+					from_fam.family_company, to_fam.family_company
+				)
+			)
 		if to_fam:
 			tx_type = "Family"
 			family_company = to_fam.family_company
@@ -1401,32 +1695,205 @@ def update_transaction(
 	if ft_existing and ft_existing.primary_journal_entry != voucher:
 		frappe.throw(_("Family Transactions can only be edited from the primary company."))
 
-	if splits:
-		import json
-		split_rows = json.loads(splits) if isinstance(splits, str) else splits
-		if isinstance(split_rows, list) and len(split_rows) > 0:
-			amt = flt(amount) if amount is not None else flt(old_je.total_debit)
-			if amt <= 0:
-				frappe.throw(_("Amount must be greater than zero."))
-			post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
-			desc_val = (description if description is not None else old_je.user_remark) or ""
-			eff_type = _normalize_tx_type(tx_type) if tx_type else "Expense"
-			main_side = "Dr" if eff_type == "Income" else "Cr"
-			clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
-			if eff_type == "Income":
-				dep_acc = (destination_account or "").strip()
-				_validate_account_belongs_to(dep_acc, company, _("Deposit To Account"))
-			else:
-				src_acc = (source_account or "").strip()
-				_validate_account_belongs_to(src_acc, company, _("Paid From Account"))
-			planned_mirrors = _plan_mirrored_split_entries(company, eff_type, clean_splits)
-			qe_name = None
+	prev_skip_rules = getattr(frappe.flags, "skip_family_automation_rules", False)
+	frappe.flags.skip_family_automation_rules = True
+	try:
+		if splits:
+			split_rows = _parse_splits_payload(splits)
+			if split_rows and len(split_rows) > 0:
+				hydrated_for_split = _hydrate_je_list([old_je])[0]
+				amt = flt(amount) if amount is not None else flt(old_je.total_debit)
+				if amt <= 0:
+					frappe.throw(_("Amount must be greater than zero."))
+				post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
+				desc_val = (description if description is not None else old_je.user_remark) or ""
+				inferred_old_type = _normalize_tx_type(hydrated_for_split.get("tx_type") or "Expense")
+				eff_type = _normalize_tx_type(tx_type) if tx_type else (inferred_old_type or "Expense")
+				main_side = "Dr" if eff_type == "Income" else "Cr"
+				clean_splits = _normalize_split_rows(split_rows, main_side, amt, company=company)
+				if eff_type == "Income":
+					dep_acc = (destination_account or "").strip()
+					_validate_account_belongs_to(dep_acc, company, _("Deposit To Account"))
+				else:
+					src_acc = (source_account or "").strip()
+					_validate_account_belongs_to(src_acc, company, _("Paid From Account"))
+				planned_mirrors = _plan_mirrored_split_entries(company, eff_type, clean_splits)
+				qe_name = None
+				if ft_existing:
+					old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+					old_ft.flags.ignore_permissions = True
+					old_ft.cancel()
+				else:
+					_cancel_mirrored_split_entries(voucher)
+					qe_name = frappe.db.get_value(
+						"Quick Expense",
+						{"journal_entry": voucher, "docstatus": 1, "company": company},
+						"name",
+					)
+					if qe_name:
+						qe = frappe.get_doc("Quick Expense", qe_name)
+						qe.flags.ignore_permissions = True
+						qe.cancel()
+					else:
+						old_je.ignore_linked_doctypes = ("Journal Entry",)
+						old_je.flags.ignore_permissions = True
+						old_je.cancel()
+				new_je = frappe.new_doc("Journal Entry")
+				new_je.voucher_type = "Journal Entry"
+				new_je.company = company
+				new_je.posting_date = post_dt
+				new_je.user_remark = desc_val
+				if not qe_name and not ft_existing:
+					new_je.amended_from = old_je.name
+				if main_side == "Dr":
+					new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
+				else:
+					new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
+				for s in clean_splits:
+					if s["dr_cr"] == "Dr":
+						new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
+					else:
+						new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
+				new_je.flags.ignore_permissions = True
+				new_je.insert()
+				new_je.submit()
+				_relink_je_attachments(old_je.name, new_je.name)
+				mirrored_entries = _create_mirrored_split_entries(
+					new_je, planned_mirrors, post_dt, desc_val
+				)
+				if tags is not None:
+					_apply_tags_to_je(new_je.name, _parse_csv_list(tags))
+				else:
+					existing_tags = _parse_csv_list(DocTags("Journal Entry").get_tags(old_je.name))
+					if existing_tags:
+						_apply_tags_to_je(new_je.name, existing_tags)
+				updated_tx = _hydrate_je_list([new_je])[0]
+				return {
+					"ok": True,
+					"old_voucher": voucher,
+					"voucher": new_je.name,
+					"transaction": updated_tx,
+					"mirrored_entries": mirrored_entries,
+				}
+
+		hydrated_old = _hydrate_je_list([old_je])[0]
+		new_date = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
+		new_amt = flt(amount) if amount is not None and str(amount).strip() != "" else flt(hydrated_old.get("amount"))
+		if new_amt <= 0:
+			frappe.throw(_("Amount must be greater than zero."))
+
+		new_desc = (old_je.user_remark or old_je.remark or "") if description is None else str(description).strip()
+		tags_list = hydrated_old.get("tags", []) if tags is None else _parse_csv_list(tags)
+
+		refund_flag = cint(is_refund)
+		refund_ref = (refund_of_voucher or "").strip()
+		if refund_flag:
+			if refund_ref:
+				if refund_ref == voucher:
+					frappe.throw(_("A transaction cannot be marked as a refund of itself."))
+				if not frappe.db.exists("Journal Entry", {"name": refund_ref, "company": company, "docstatus": 1}):
+					frappe.throw(_("Linked Expense Journal Entry '{0}' was not found in '{1}'.").format(refund_ref, company))
+				new_desc = _strip_refund_of_marker(new_desc)
+				new_desc = f"{new_desc} [Refund of: {refund_ref}]".strip()
+			if not any(t.lower() == "refund" for t in tags_list):
+				tags_list.append("Refund")
+		elif refund_of_voucher is not None:
+			new_desc = _strip_refund_of_marker(new_desc)
+
+		# Preserve multi-leg split accounts when editing metadata without passing replacement splits
+		if not splits and hydrated_old.get("is_split") and not ft_existing:
+			old_je.ignore_linked_doctypes = ("Journal Entry",)
+			old_je.flags.ignore_permissions = True
+			old_je.cancel()
+			new_je = frappe.new_doc("Journal Entry")
+			new_je.voucher_type = old_je.voucher_type or "Journal Entry"
+			new_je.company = company
+			new_je.posting_date = new_date
+			new_je.user_remark = new_desc
+			new_je.amended_from = old_je.name
+			for ln in (old_je.accounts or []):
+				new_je.append(
+					"accounts",
+					{
+						"account": ln.account,
+						"debit_in_account_currency": flt(ln.debit_in_account_currency),
+						"credit_in_account_currency": flt(ln.credit_in_account_currency),
+						"party_type": ln.party_type,
+						"party": ln.party,
+						"cost_center": ln.cost_center,
+						"user_remark": ln.user_remark,
+					},
+				)
+			new_je.flags.ignore_permissions = True
+			new_je.insert()
+			new_je.submit()
+			_relink_je_attachments(old_je.name, new_je.name)
+			_apply_tags_to_je(new_je.name, tags_list)
+			updated_tx = _hydrate_je_list([new_je])[0]
+			return {
+				"ok": True,
+				"old_voucher": voucher,
+				"voucher": new_je.name,
+				"transaction": updated_tx,
+			}
+
+		raw_tx_type = (tx_type or "").strip()
+		if raw_tx_type.lower() == "regular":
+			norm_type = "Regular"
+		elif raw_tx_type:
+			norm_type = _normalize_tx_type(raw_tx_type)
+		else:
+			norm_type = "Family" if ft_existing else ""
+		family_company = (family_company or "").strip()
+		family_tx_type = (family_tx_type or "").strip()
+
+		if norm_type not in ("Family", "Regular"):
+			chk_src = (source_account or hydrated_old.get("from_account") or "").strip()
+			chk_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
+			src_fam = _resolve_family_mapping_for_account(company, chk_src)
+			dst_fam = _resolve_family_mapping_for_account(company, chk_dst)
+			if src_fam and dst_fam and src_fam.family_company != dst_fam.family_company:
+				frappe.throw(
+					_("Direct transfers between two family clearing accounts ({0} and {1}) are not supported. Record each family company transaction separately.").format(
+						src_fam.family_company, dst_fam.family_company
+					)
+				)
+			if dst_fam:
+				norm_type = "Family"
+				family_company = dst_fam.family_company
+				family_tx_type = family_tx_type or "Expense Paid on Behalf"
+				source_account = chk_src
+			elif src_fam:
+				norm_type = "Family"
+				family_company = src_fam.family_company
+				family_tx_type = family_tx_type or "Settlement Received"
+				source_account = chk_dst
+
+		if norm_type == "Family":
+			settings = frappe.get_single("Family Accounting Settings")
+			if company != settings.primary_company:
+				frappe.throw(
+					_("Inter-company Family Transactions can only be created from {0}.").format(
+						settings.primary_company
+					),
+					frappe.PermissionError,
+				)
+			mapped = [m.family_company for m in settings.company_mappings if m.family_company]
+			if not family_company or family_company not in mapped:
+				frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
+			new_src = (source_account or hydrated_old.get("family_funding_account") or hydrated_old.get("from_account") or "").strip()
+			_validate_account_belongs_to(new_src, company, "Funding Account")
+
+			old_ft_tx_type = None
+			old_ft_counterparty = None
 			if ft_existing:
 				old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
+				if family_company == old_ft.family_company:
+					old_ft_tx_type = old_ft.transaction_type
+					old_ft_counterparty = old_ft.counterparty_account
 				old_ft.flags.ignore_permissions = True
 				old_ft.cancel()
 			else:
-				_cancel_mirrored_split_entries(voucher)
 				qe_name = frappe.db.get_value(
 					"Quick Expense",
 					{"journal_entry": voucher, "docstatus": 1, "company": company},
@@ -1437,115 +1904,52 @@ def update_transaction(
 					qe.flags.ignore_permissions = True
 					qe.cancel()
 				else:
+					_cancel_mirrored_split_entries(voucher)
 					old_je.ignore_linked_doctypes = ("Journal Entry",)
 					old_je.flags.ignore_permissions = True
 					old_je.cancel()
-			new_je = frappe.new_doc("Journal Entry")
-			new_je.voucher_type = "Journal Entry"
-			new_je.company = company
-			new_je.posting_date = post_dt
-			new_je.user_remark = desc_val
-			if not qe_name and not ft_existing:
-				new_je.amended_from = old_je.name
-			if main_side == "Dr":
-				new_je.append("accounts", {"account": dep_acc, "debit_in_account_currency": amt})
-			else:
-				new_je.append("accounts", {"account": src_acc, "credit_in_account_currency": amt})
-			for s in clean_splits:
-				if s["dr_cr"] == "Dr":
-					new_je.append("accounts", {"account": s["account"], "debit_in_account_currency": s["amount"]})
-				else:
-					new_je.append("accounts", {"account": s["account"], "credit_in_account_currency": s["amount"]})
-			new_je.flags.ignore_permissions = True
-			new_je.insert()
-			new_je.submit()
-			mirrored_entries = _create_mirrored_split_entries(
-				new_je, planned_mirrors, post_dt, desc_val
-			)
-			if tags is not None:
-				_apply_tags_to_je(new_je.name, _parse_csv_list(tags))
-			else:
-				existing_tags = _parse_csv_list(DocTags("Journal Entry").get_tags(old_je.name))
-				if existing_tags:
-					_apply_tags_to_je(new_je.name, existing_tags)
+
+			new_dst_fam = (destination_account or "").strip()
+			if new_dst_fam and frappe.db.get_value("Account", new_dst_fam, "company") != family_company:
+				new_dst_fam = ""
+
+			new_ft = frappe.new_doc("Family Transaction")
+			new_ft.posting_date = new_date
+			effective_ft_type = family_tx_type or old_ft_tx_type or "Expense Paid on Behalf"
+			new_ft.transaction_type = effective_ft_type
+			new_ft.primary_company = company
+			new_ft.funding_account = new_src
+			new_ft.family_company = family_company
+			preserve_cp = old_ft_counterparty if (old_ft_tx_type and effective_ft_type == old_ft_tx_type) else None
+			new_ft.counterparty_account = new_dst_fam or preserve_cp or None
+			new_ft.amount = new_amt
+			new_ft.description = new_desc
+			new_ft.flags.ignore_permissions = True
+			new_ft.insert()
+			new_ft.submit()
+
+			_relink_je_attachments(old_je.name, new_ft.primary_journal_entry)
+			_apply_tags_to_je(new_ft.primary_journal_entry, tags_list)
+
+			new_je = frappe.get_doc("Journal Entry", new_ft.primary_journal_entry)
 			updated_tx = _hydrate_je_list([new_je])[0]
 			return {
 				"ok": True,
 				"old_voucher": voucher,
 				"voucher": new_je.name,
 				"transaction": updated_tx,
-				"mirrored_entries": mirrored_entries,
 			}
 
-	hydrated_old = _hydrate_je_list([old_je])[0]
-	new_date = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
-	new_amt = flt(amount) if amount is not None and str(amount).strip() != "" else flt(hydrated_old.get("amount"))
-	if new_amt <= 0:
-		frappe.throw(_("Amount must be greater than zero."))
+		new_src = (source_account or hydrated_old.get("from_account") or "").strip()
+		new_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
+		_validate_account_belongs_to(new_src, company, "Source Account")
+		_validate_account_belongs_to(new_dst, company, "Destination Account")
+		if new_src == new_dst:
+			frappe.throw(_("Source Account and Destination Account cannot be the same."))
 
-	new_desc = (old_je.user_remark or old_je.remark or "") if description is None else str(description).strip()
-	tags_list = hydrated_old.get("tags", []) if tags is None else _parse_csv_list(tags)
-
-	refund_flag = cint(is_refund)
-	refund_ref = (refund_of_voucher or "").strip()
-	if refund_flag:
-		if refund_ref:
-			if not frappe.db.exists("Journal Entry", {"name": refund_ref, "company": company, "docstatus": 1}):
-				frappe.throw(_("Linked Expense Journal Entry '{0}' was not found in '{1}'.").format(refund_ref, company))
-			new_desc = _strip_refund_of_marker(new_desc)
-			new_desc = f"{new_desc} [Refund of: {refund_ref}]".strip()
-		if not any(t.lower() == "refund" for t in tags_list):
-			tags_list.append("Refund")
-	elif refund_of_voucher is not None:
-		new_desc = _strip_refund_of_marker(new_desc)
-	raw_tx_type = (tx_type or "").strip()
-	if raw_tx_type.lower() == "regular":
-		norm_type = "Regular"
-	elif raw_tx_type:
-		norm_type = _normalize_tx_type(raw_tx_type)
-	else:
-		norm_type = "Family" if ft_existing else ""
-	family_company = (family_company or "").strip()
-	family_tx_type = (family_tx_type or "").strip()
-
-	if norm_type != "Family":
-		chk_src = (source_account or hydrated_old.get("from_account") or "").strip()
-		chk_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
-		src_fam = _resolve_family_mapping_for_account(company, chk_src)
-		dst_fam = _resolve_family_mapping_for_account(company, chk_dst)
-		if dst_fam:
-			norm_type = "Family"
-			family_company = dst_fam.family_company
-			family_tx_type = family_tx_type or "Expense Paid on Behalf"
-			source_account = chk_src
-		elif src_fam:
-			norm_type = "Family"
-			family_company = src_fam.family_company
-			family_tx_type = family_tx_type or "Settlement Received"
-			source_account = chk_dst
-
-	if norm_type == "Family":
-		settings = frappe.get_single("Family Accounting Settings")
-		if company != settings.primary_company:
-			frappe.throw(
-				_("Inter-company Family Transactions can only be created from {0}.").format(
-					settings.primary_company
-				),
-				frappe.PermissionError,
-			)
-		mapped = [m.family_company for m in settings.company_mappings if m.family_company]
-		if not family_company or family_company not in mapped:
-			frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
-		new_src = (source_account or hydrated_old.get("family_funding_account") or hydrated_old.get("from_account") or "").strip()
-		_validate_account_belongs_to(new_src, company, "Funding Account")
-
-		old_ft_tx_type = None
-		old_ft_counterparty = None
+		qe_name = None
 		if ft_existing:
 			old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
-			if family_company == old_ft.family_company:
-				old_ft_tx_type = old_ft.transaction_type
-				old_ft_counterparty = old_ft.counterparty_account
 			old_ft.flags.ignore_permissions = True
 			old_ft.cancel()
 		else:
@@ -1564,28 +1968,47 @@ def update_transaction(
 				old_je.flags.ignore_permissions = True
 				old_je.cancel()
 
-		new_dst_fam = (destination_account or "").strip()
-		if new_dst_fam and frappe.db.get_value("Account", new_dst_fam, "company") != family_company:
-			new_dst_fam = ""
+		new_je = frappe.new_doc("Journal Entry")
+		new_je.voucher_type = old_je.voucher_type or "Journal Entry"
+		new_je.company = company
+		new_je.posting_date = new_date
+		new_je.user_remark = new_desc or f"{new_src} -> {new_dst}"
+		if not qe_name and not ft_existing:
+			new_je.amended_from = old_je.name
+		new_je.append(
+			"accounts",
+			{
+				"account": new_dst,
+				"debit_in_account_currency": new_amt,
+				"credit_in_account_currency": 0,
+			},
+		)
+		new_je.append(
+			"accounts",
+			{
+				"account": new_src,
+				"debit_in_account_currency": 0,
+				"credit_in_account_currency": new_amt,
+			},
+		)
+		new_je.flags.ignore_permissions = True
+		new_je.insert()
+		new_je.submit()
 
-		new_ft = frappe.new_doc("Family Transaction")
-		new_ft.posting_date = new_date
-		effective_ft_type = family_tx_type or old_ft_tx_type or "Expense Paid on Behalf"
-		new_ft.transaction_type = effective_ft_type
-		new_ft.primary_company = company
-		new_ft.funding_account = new_src
-		new_ft.family_company = family_company
-		preserve_cp = old_ft_counterparty if (old_ft_tx_type and effective_ft_type == old_ft_tx_type) else None
-		new_ft.counterparty_account = new_dst_fam or preserve_cp or None
-		new_ft.amount = new_amt
-		new_ft.description = new_desc
-		new_ft.flags.ignore_permissions = True
-		new_ft.insert()
-		new_ft.submit()
+		_relink_je_attachments(old_je.name, new_je.name)
+		# Auto-clear 'Needs Categorization' once recategorized away from Uncategorized accounts
+		_final_tags = list(tags_list or [])
+		if any(t.lower() == "needs categorization" for t in _final_tags):
+			_is_still_uncat = any(
+				(frappe.db.get_value("Account", acc_name, "account_name") or "")
+				in ("Uncategorized Expense", "Uncategorized Income")
+				for acc_name in (new_src, new_dst)
+				if acc_name
+			)
+			if not _is_still_uncat:
+				_final_tags = [t for t in _final_tags if t.lower() != "needs categorization"]
+		_apply_tags_to_je(new_je.name, _final_tags)
 
-		_apply_tags_to_je(new_ft.primary_journal_entry, tags_list)
-
-		new_je = frappe.get_doc("Journal Entry", new_ft.primary_journal_entry)
 		updated_tx = _hydrate_je_list([new_je])[0]
 		return {
 			"ok": True,
@@ -1593,71 +2016,8 @@ def update_transaction(
 			"voucher": new_je.name,
 			"transaction": updated_tx,
 		}
-
-	new_src = (source_account or hydrated_old.get("from_account") or "").strip()
-	new_dst = (destination_account or hydrated_old.get("to_account") or "").strip()
-	_validate_account_belongs_to(new_src, company, "Source Account")
-	_validate_account_belongs_to(new_dst, company, "Destination Account")
-	if new_src == new_dst:
-		frappe.throw(_("Source Account and Destination Account cannot be the same."))
-
-	qe_name = None
-	if ft_existing:
-		old_ft = frappe.get_doc("Family Transaction", ft_existing.name)
-		old_ft.flags.ignore_permissions = True
-		old_ft.cancel()
-	else:
-		qe_name = frappe.db.get_value(
-			"Quick Expense",
-			{"journal_entry": voucher, "docstatus": 1, "company": company},
-			"name",
-		)
-		if qe_name:
-			qe = frappe.get_doc("Quick Expense", qe_name)
-			qe.flags.ignore_permissions = True
-			qe.cancel()
-		else:
-			_cancel_mirrored_split_entries(voucher)
-			old_je.ignore_linked_doctypes = ("Journal Entry",)
-			old_je.flags.ignore_permissions = True
-			old_je.cancel()
-
-	new_je = frappe.new_doc("Journal Entry")
-	new_je.voucher_type = old_je.voucher_type or "Journal Entry"
-	new_je.company = company
-	new_je.posting_date = new_date
-	new_je.user_remark = new_desc or f"{new_src} -> {new_dst}"
-	if not qe_name and not ft_existing:
-		new_je.amended_from = old_je.name
-	new_je.append(
-		"accounts",
-		{
-			"account": new_dst,
-			"debit_in_account_currency": new_amt,
-			"credit_in_account_currency": 0,
-		},
-	)
-	new_je.append(
-		"accounts",
-		{
-			"account": new_src,
-			"debit_in_account_currency": 0,
-			"credit_in_account_currency": new_amt,
-		},
-	)
-	new_je.flags.ignore_permissions = True
-	new_je.insert()
-	new_je.submit()
-
-	_apply_tags_to_je(new_je.name, tags_list)
-
-	updated_tx = _hydrate_je_list([new_je])[0]
-	return {
-		"ok": True,
-		"old_voucher": voucher,
-		"voucher": new_je.name,
-		"transaction": updated_tx,
-	}
+	finally:
+		frappe.flags.skip_family_automation_rules = prev_skip_rules
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1828,11 +2188,17 @@ def save_template(
 		target_company = family_company if (tx_type == "Family" and family_company) else company
 		_validate_account_belongs_to(to_account, target_company, "To Account")
 
-	if family_company:
+	if tx_type == "Family" or family_company:
 		settings = frappe.get_single("Family Accounting Settings")
-		mapped = [m.family_company for m in settings.company_mappings if m.family_company]
-		if family_company not in mapped:
-			frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
+		if company != settings.primary_company:
+			frappe.throw(
+				_("Family templates can only be created from {0}.").format(settings.primary_company),
+				frappe.PermissionError,
+			)
+		if family_company:
+			mapped = [m.family_company for m in settings.company_mappings if m.family_company]
+			if family_company not in mapped:
+				frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
 
 	if name:
 		if not frappe.db.exists("Family Transaction Template", name):
@@ -2659,9 +3025,19 @@ def set_staged_row_splits(log_name, row_name, splits_json=""):
 	target_row = next((r for r in (log.staged_rows or []) if r.name == row_name), None)
 	if not target_row:
 		frappe.throw(_("Staged row not found."))
-	if target_row.stage_status == "Imported":
-		frappe.throw(_("Imported rows cannot be modified."))
-	target_row.splits_json = (splits_json or "").strip()
+	if target_row.stage_status in ("Imported", "Duplicate"):
+		frappe.throw(_("Imported or Duplicate rows cannot be modified."))
+	raw_splits = (splits_json or "").strip()
+	if raw_splits:
+		parsed_splits = _parse_splits_payload(raw_splits)
+		if parsed_splits:
+			eff_type = _normalize_tx_type(getattr(target_row, "orig_tx_type", None) or target_row.tx_type or "Expense")
+			main_side = "Dr" if eff_type == "Income" else "Cr"
+			clean_splits = _normalize_split_rows(parsed_splits, main_side, flt(target_row.amount, 2), company=company)
+			raw_splits = json.dumps(clean_splits)
+		else:
+			raw_splits = ""
+	target_row.splits_json = raw_splits
 	log.save(ignore_permissions=True)
 	return {"ok": True, "splits_json": target_row.splits_json}
 
@@ -2838,7 +3214,7 @@ def upload_transaction_attachment(voucher_no=None):
 	if not ext or ext not in ALLOWED_ATTACHMENT_EXTS:
 		frappe.throw(_("Unsupported file type: {0}").format(ext or "(none)"))
 
-	content = uploaded.stream.read()
+	content = uploaded.stream.read(MAX_ATTACHMENT_BYTES + 1)
 	if not content:
 		frappe.throw(_("Uploaded file is empty."))
 	if len(content) > MAX_ATTACHMENT_BYTES:
@@ -2901,11 +3277,7 @@ def delete_transaction_attachment(file_name):
 def _validate_account_in_company(account: str | None, company: str, label: str = "Account"):
 	if not account:
 		return
-	acc_company = frappe.db.get_value("Account", account, "company")
-	if not acc_company:
-		frappe.throw(_("{0} '{1}' does not exist.").format(label, account))
-	if acc_company != company:
-		frappe.throw(_("{0} '{1}' does not belong to company '{2}'.").format(label, account, company), frappe.PermissionError)
+	_validate_account_belongs_to(account, company, label)
 
 
 def _serialize_statement_rule(rule_doc) -> dict:
@@ -2931,7 +3303,31 @@ def _serialize_statement_rule(rule_doc) -> dict:
 	}
 
 
-def _serialize_statement_log(log_doc) -> dict:
+def _fetch_account_balances_map(company: str, acct_names: set[str]) -> dict[str, float]:
+	"""Fetch GL balances for a set of accounts in a single grouped query."""
+	if not company or not acct_names:
+		return {}
+	rows = frappe.db.sql(
+		"""SELECT acc.name, acc.root_type, COALESCE(SUM(gle.debit - gle.credit), 0) AS net_dr
+		   FROM `tabAccount` acc
+		   LEFT JOIN `tabGL Entry` gle
+		     ON gle.account = acc.name
+		    AND gle.company = %(company)s
+		    AND gle.is_cancelled = 0
+		   WHERE acc.company = %(company)s
+		     AND acc.name IN %(accounts)s
+		   GROUP BY acc.name, acc.root_type""",
+		{"company": company, "accounts": tuple(acct_names)},
+		as_dict=True,
+	)
+	out = {}
+	for row in rows:
+		sign = -1 if (row.root_type or "Asset") == "Liability" else 1
+		out[row.name] = round(float(row.net_dr or 0) * sign, 2)
+	return out
+
+
+def _serialize_statement_log(log_doc, balances_map: dict[str, float] | None = None) -> dict:
 	staged = [
 		{
 			"name": r.name,
@@ -2959,17 +3355,11 @@ def _serialize_statement_log(log_doc) -> dict:
 	acct_set = {r["target_account"] for r in staged if r["target_account"]}
 	if log_doc.target_account:
 		acct_set.add(log_doc.target_account)
+	if balances_map is None:
+		balances_map = _fetch_account_balances_map(log_doc.company, acct_set)
 	for acct_name in acct_set:
-		if not frappe.db.exists("Account", acct_name):
-			continue
-		root_t = frappe.db.get_value("Account", acct_name, "root_type") or "Asset"
-		row_sum = frappe.db.sql(
-			"""SELECT COALESCE(SUM(debit - credit), 0)
-			   FROM `tabGL Entry`
-			   WHERE account = %s AND company = %s AND is_cancelled = 0""",
-			(acct_name, log_doc.company),
-		)[0][0]
-		target_account_balances[acct_name] = round(float(row_sum or 0) * (-1 if root_t == "Liability" else 1), 2)
+		if acct_name in balances_map:
+			target_account_balances[acct_name] = balances_map[acct_name]
 	if log_doc.target_account and log_doc.target_account in target_account_balances:
 		ledger_balance = target_account_balances[log_doc.target_account]
 
@@ -3059,9 +3449,7 @@ def save_statement_account_mappings(rule_name, account_mappings, log_name=None, 
 		for acct in parts[:2]:
 			if not acct or acct.upper() == "SKIP":
 				continue
-			acct_company = frappe.db.get_value("Account", acct, "company")
-			if acct_company != company:
-				frappe.throw(_("Account '{0}' does not belong to company '{1}'.").format(acct, company), frappe.PermissionError)
+			_validate_account_belongs_to(acct, company, "Mapped Account")
 	doc.account_mappings = cleaned_mappings
 	doc.save(ignore_permissions=True)
 
@@ -3124,7 +3512,7 @@ def save_statement_rule(
 		if original_rule_name != rule_name:
 			if frappe.db.exists("Statement Email Rule", rule_name):
 				frappe.throw(_("A Statement Email Rule named '{0}' already exists.").format(rule_name))
-			frappe.rename_doc("Statement Email Rule", original_rule_name, rule_name, force=True)
+			frappe.rename_doc("Statement Email Rule", original_rule_name, rule_name, force=True, ignore_permissions=True)
 		doc = frappe.get_doc("Statement Email Rule", rule_name)
 		doc.rule_name = rule_name
 	elif frappe.db.exists("Statement Email Rule", rule_name):
@@ -3136,10 +3524,10 @@ def save_statement_rule(
 		doc.rule_name = rule_name
 		doc.company = company
 
-	doc.enabled = 1 if int(enabled or 0) else 0
-	doc.priority = int(priority or 100)
+	doc.enabled = 1 if cint(enabled) else 0
+	doc.priority = cint(priority) or 100
 	doc.target_account = target_account
-	doc.auto_import = 1 if int(auto_import or 0) else 0
+	doc.auto_import = 1 if cint(auto_import) else 0
 	doc.from_pattern = (from_pattern or "").strip()
 	doc.subject_pattern = (subject_pattern or "").strip()
 	doc.filename_pattern = (filename_pattern or "*.pdf,*.xlsx,*.xls,*.csv").strip()
@@ -3168,7 +3556,7 @@ def save_statement_rule(
 
 	matched_logs = []
 	if doc.enabled:
-		from family_erp.tasks.email_statements import _match_rule, parse_statement_log
+		from family_erp.tasks.email_statements import _match_rule
 
 		rule_rows = frappe.get_all(
 			"Statement Email Rule",
@@ -3229,10 +3617,14 @@ def save_statement_rule(
 				log_doc.target_account = matched.get("target_account") or log_doc.target_account
 				log_doc.status = "Parsed"
 				log_doc.save(ignore_permissions=True)
-				parse_statement_log(log_doc.name)
+				frappe.enqueue(
+					"family_erp.tasks.email_statements.parse_statement_log",
+					log_name=log_doc.name,
+					queue="long",
+					timeout=300,
+					enqueue_after_commit=True,
+				)
 				matched_logs.append(log_doc.name)
-
-	frappe.db.commit()
 
 	return {
 		"ok": True,
@@ -3263,8 +3655,8 @@ def delete_statement_rule(rule_name=None):
 @frappe.whitelist()
 def get_statement_logs(limit=100, offset=0):
 	company, can_write = _resolve_portal_company()
-	lim = max(1, min(int(limit or 100), 200))
-	off = max(0, int(offset or 0))
+	lim = max(1, min(cint(limit) or 100, 200))
+	off = max(0, cint(offset))
 	total_count = frappe.db.count("Email Statement Log", filters={"company": company})
 	log_names = frappe.get_all(
 		"Email Statement Log",
@@ -3274,7 +3666,17 @@ def get_statement_logs(limit=100, offset=0):
 		limit_start=off,
 		limit_page_length=lim,
 	)
-	logs = [_serialize_statement_log(frappe.get_doc("Email Statement Log", n)) for n in log_names]
+	log_docs = [frappe.get_doc("Email Statement Log", n) for n in log_names]
+	all_accts = set()
+	for ld in log_docs:
+		if ld.target_account:
+			all_accts.add(ld.target_account)
+		for sr in (ld.staged_rows or []):
+			ta = getattr(sr, "target_account", None)
+			if ta:
+				all_accts.add(ta)
+	balances_map = _fetch_account_balances_map(company, all_accts)
+	logs = [_serialize_statement_log(ld, balances_map=balances_map) for ld in log_docs]
 	return {
 		"company": company,
 		"can_write": can_write,
@@ -3548,12 +3950,46 @@ def _validate_imap_hostname(email_server):
 	lower = server.lower()
 	if lower == "localhost" or lower.endswith(".localhost"):
 		frappe.throw(_("Localhost is not allowed as an IMAP server."))
+	# Reject all-numeric / alternate IPv4 encodings (decimal, hex, octal, short dotted)
+	labels = server.split(".")
+	if all(re.match(r"^(0x[0-9a-fA-F]+|[0-9]+)$", lbl) for lbl in labels):
+		frappe.throw(_("Raw or alternate IP addresses are not allowed as an IMAP server."))
 	try:
 		ip = ipaddress.ip_address(server)
-		if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-			frappe.throw(_("Private or loopback IP addresses are not allowed as an IMAP server."))
+		if (
+			ip.is_private
+			or ip.is_loopback
+			or ip.is_link_local
+			or ip.is_reserved
+			or ip.is_multicast
+			or ip.is_unspecified
+			or not ip.is_global
+		):
+			frappe.throw(_("Private, loopback, or non-routable IP addresses are not allowed as an IMAP server."))
 	except ValueError:
 		pass
+	try:
+		addr_infos = socket.getaddrinfo(server, None, type=socket.SOCK_STREAM)
+	except socket.gaierror:
+		frappe.throw(_("Could not resolve IMAP server hostname '{0}'.").format(server))
+	if not addr_infos:
+		frappe.throw(_("IMAP server hostname '{0}' did not resolve to any IP address.").format(server))
+	for info in addr_infos:
+		raw_ip = info[4][0]
+		try:
+			resolved_ip = ipaddress.ip_address(raw_ip)
+		except ValueError:
+			frappe.throw(_("IMAP server hostname '{0}' resolved to an invalid IP address.").format(server))
+		if (
+			resolved_ip.is_private
+			or resolved_ip.is_loopback
+			or resolved_ip.is_link_local
+			or resolved_ip.is_reserved
+			or resolved_ip.is_multicast
+			or resolved_ip.is_unspecified
+			or not resolved_ip.is_global
+		):
+			frappe.throw(_("IMAP server hostname '{0}' resolves to a private or non-routable IP address.").format(server))
 	return server
 
 
@@ -3597,7 +4033,7 @@ def get_statement_inbox():
 
 
 @frappe.whitelist(methods=["POST"])
-def save_statement_inbox(email_id, password=None, service="GMail", email_server=None, forwarder_emails=None):
+def save_statement_inbox(email_id, password=None, service="GMail", email_server=None, forwarder_emails=None, incoming_port=None):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -3605,12 +4041,16 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 	if not email_id or "@" not in email_id:
 		frappe.throw(_("Please enter a valid email address."))
 
+	clean_service = (service or "GMail").strip()
+	if clean_service != "GMail" and "System Manager" not in set(frappe.get_roles()):
+		frappe.throw(_("Only System Managers can configure custom IMAP servers."), frappe.PermissionError)
+
 	from family_erp.tasks.email_statements import get_company_inbox_name
 
 	inbox_name = get_company_inbox_name(company)
-	orig_user = frappe.session.user
+	prev_ignore = frappe.flags.ignore_permissions
 	try:
-		frappe.set_user("Administrator")
+		frappe.flags.ignore_permissions = True
 		exists = frappe.db.exists("Email Account", inbox_name)
 		if exists:
 			ea = frappe.get_doc("Email Account", inbox_name)
@@ -3621,7 +4061,7 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.email_account_name = inbox_name
 
 		ea.email_id = email_id
-		ea.service = (service or "GMail").strip()
+		ea.service = clean_service
 		if ea.service == "GMail":
 			ea.email_server = "imap.gmail.com"
 			ea.incoming_port = 993
@@ -3629,6 +4069,10 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			ea.use_ssl = 1
 		else:
 			ea.email_server = _validate_imap_hostname(email_server)
+			port_val = cint(incoming_port) if incoming_port is not None else 993
+			if port_val < 1 or port_val > 65535:
+				frappe.throw(_("Incoming port must be between 1 and 65535."))
+			ea.incoming_port = port_val
 			ea.use_imap = 1
 			ea.use_ssl = 1
 		ea.enable_incoming = 1
@@ -3657,7 +4101,7 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			settings.save(ignore_permissions=True)
 
 	finally:
-		frappe.set_user(orig_user)
+		frappe.flags.ignore_permissions = prev_ignore
 	return {"ok": True, "inbox": get_statement_inbox()}
 
 
@@ -3687,14 +4131,14 @@ def poll_statement_inbox_portal():
 	if not frappe.db.exists("Email Account", inbox_name):
 		frappe.throw(_("Please configure your Statement Inbox first."))
 
-	orig_user = frappe.session.user
+	prev_ignore = frappe.flags.ignore_permissions
 	try:
-		frappe.set_user("Administrator")
+		frappe.flags.ignore_permissions = True
 		ea = frappe.get_doc("Email Account", inbox_name)
 		ea.receive()
 		processed = poll_and_import_statements(company=company)
 	finally:
-		frappe.set_user(orig_user)
+		frappe.flags.ignore_permissions = prev_ignore
 	return {"ok": True, "processed": processed}
 
 
@@ -4001,9 +4445,9 @@ def create_portal_account(account_data):
 	if parent_info.company != company:
 		frappe.throw(_("Parent account belongs to another company."), frappe.PermissionError)
 
-	prev_user = frappe.session.user
+	prev_ignore = frappe.flags.ignore_permissions
 	try:
-		frappe.set_user("Administrator")
+		frappe.flags.ignore_permissions = True
 		doc = frappe.new_doc("Account")
 		doc.account_name = account_name
 		doc.parent_account = parent_account
@@ -4015,7 +4459,7 @@ def create_portal_account(account_data):
 		doc.insert()
 		return {"ok": True, "name": doc.name, "account_name": doc.account_name, "root_type": doc.root_type}
 	finally:
-		frappe.set_user(prev_user)
+		frappe.flags.ignore_permissions = prev_ignore
 
 from family_erp.api.savings import (  # noqa: F401
 	get_savings_goals,

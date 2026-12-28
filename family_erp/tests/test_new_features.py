@@ -55,11 +55,77 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(len(vouchers), 2)
 		self.assertEqual(vouchers[0]["brand"], "Amazon Fresh E-Gift Card")
 		self.assertEqual(vouchers[0]["amount"], 2000.0)
-		self.assertEqual(vouchers[0]["reference_no"], "6014867391878411")
-		self.assertEqual(vouchers[0]["voucher_ref_id"], "6014867391878411")
+		self.assertTrue(vouchers[0]["reference_no"].startswith("PINSHA:"))
+		self.assertNotIn("6014867391878411", vouchers[0]["reference_no"])
+		self.assertEqual(vouchers[0]["voucher_ref_id"], vouchers[0]["reference_no"])
 		self.assertEqual(vouchers[1]["brand"], "Zepto E-Gift Card")
 		self.assertEqual(vouchers[1]["amount"], 1000.0)
-		self.assertEqual(vouchers[1]["reference_no"], "262754")
+		self.assertTrue(vouchers[1]["reference_no"].startswith("PINSHA:"))
+		self.assertNotIn("262754", vouchers[1]["reference_no"])
+
+	def test_audit_fixes_regressions(self):
+		from types import SimpleNamespace
+		from family_erp.tasks import email_statements as es
+		from family_erp.tasks.parsers import indian_banks as ib
+		from family_erp.tasks.parsers import tx_alerts as ta
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email as parse_gyftr
+		from family_erp.api.wealth_alerts import compute_fifo_gains
+		from family_erp.utils import rules_engine as re_mod
+
+		# email_statements amount parsing & Kotak vs HDFC detection
+		self.assertEqual(es._parse_amount_val("Rs. 1,234.50"), 1234.5)
+		self.assertEqual(es._parse_amount_val("1,234.50-"), -1234.5)
+		self.assertEqual(es._parse_amount_val("1,234.50 (Withdraw)"), 1234.5)
+		self.assertFalse(es._is_kotak_cc_statement(["HDFC Bank Credit Card Statement\nKOTAK GENERAL INSURANCE 5000"]))
+		self.assertEqual(es._detect_page_account_suffix("Card xxxx1234"), "1234")
+
+		# tx_alerts regressions
+		alert = ta.parse_tx_alert_email(
+			subject="Card Spend Alert",
+			body="Rs. 500.00 spent at SWIGGY on Dec 25, 2026. Available limit on card XX1234: Rs. 1,00,000.00.",
+			received_on="2026-12-25",
+		)
+		self.assertIsNotNone(alert)
+		self.assertEqual(alert["amount"], 500.0)
+		self.assertEqual(alert["tx_date"], "2026-12-25")
+		self.assertEqual(alert["tx_type"], "Expense")
+
+		# gyftr Order No. and promo discount guard
+		g = parse_gyftr(
+			subject="GyFTR Order Confirmation",
+			body="Order No. 12345678 Denomination: Rs. 1000 Save up to Rs. 5,000",
+			tx_date="2026-12-20",
+		)
+		self.assertIsNotNone(g)
+		self.assertEqual(g["order_id"], "12345678")
+		self.assertEqual(g["amount_paid"], 1000.0)
+
+		# DBS CC does not treat plain merchant word as ref
+		dummy_rule = SimpleNamespace(section_filter="All Rows", target_account="", default_counter_account="")
+		dbs_rows = ib._extract_dbs_cc_rows(
+			["DOMESTIC TRANSACTIONS\n01-12-2026 Swiggy Instamart Bangalore 250.00 Dr"],
+			dummy_rule,
+			[],
+		)
+		self.assertEqual(len(dbs_rows), 1)
+		self.assertNotEqual((dbs_rows[0].get("reference_no") or "").lower(), "swiggy")
+
+		# FIFO Buy lot with price=0 uses amount/units
+		fifo = compute_fifo_gains([
+			{"date": "2025-01-01", "symbol": "TEST", "lot_type": "Buy", "units": 10, "price": 0, "amount": 1000},
+			{"date": "2025-06-01", "symbol": "TEST", "lot_type": "Sell", "units": 10, "price": 150, "amount": 1500},
+		])
+		self.assertAlmostEqual(fifo["stcg"], 500.0, places=2)
+
+		# rules_engine OR-mode rule is NOT disjoint against negated description_contains
+		r1 = {"match_all": 0, "triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "amazon", "negated": 0},
+			{"trigger_type": "amount_is", "trigger_value": "500", "negated": 0},
+		]}
+		r2 = {"match_all": 1, "triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "amazon", "negated": 1},
+		]}
+		self.assertFalse(re_mod._rules_disjoint(r1, r2))
 
 	def test_parse_gyftr_reference_id_and_gcid_labels(self):
 		from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers

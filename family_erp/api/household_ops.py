@@ -20,9 +20,13 @@ from datetime import date
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, flt, getdate, today
+from frappe.utils import add_days, add_months, cint, flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.api.strategic import _parse_fy
 from family_erp.setup.permissions import has_cross_company_property_access
 
@@ -98,16 +102,16 @@ def save_compliance_item(item_json):
 		"frequency": str(data.get("frequency") or "Half-Yearly")[:24],
 		"notes": str(data.get("notes") or "")[:200],
 	}
-	items = _read_dv_json(_comp_key(company), [])
-	replaced = False
-	for i, ex in enumerate(items):
-		if ex.get("id") == cid:
-			items[i] = entry
-			replaced = True
-			break
-	if not replaced:
+	def _updater(cur):
+		items = cur if isinstance(cur, list) else []
+		for i, ex in enumerate(items):
+			if ex.get("id") == cid:
+				items[i] = entry
+				return items
 		items.append(entry)
-	_write_dv_json(_comp_key(company), items)
+		return items
+
+	_locked_update_default_json(_comp_key(company), _updater, default=[])
 	return {"ok": True, "item": entry}
 
 
@@ -116,8 +120,12 @@ def delete_compliance_item(item_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	items = [x for x in _read_dv_json(_comp_key(company), []) if x.get("id") != str(item_id or "").strip()]
-	_write_dv_json(_comp_key(company), items)
+	target_id = str(item_id or "").strip()
+	_locked_update_default_json(
+		_comp_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != target_id],
+		default=[],
+	)
 	return {"ok": True}
 
 
@@ -128,17 +136,24 @@ def advance_compliance_item(item_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	items = _read_dv_json(_comp_key(company), [])
-	for it in items:
-		if it.get("id") == str(item_id or "").strip():
-			freq = (it.get("frequency") or "Yearly").lower()
-			months = 6 if "half" in freq else (3 if "quarter" in freq else (1 if "month" in freq else 12))
-			cur = getdate(it.get("due_date") or today())
-			it["last_paid_date"] = str(today())
-			it["due_date"] = str(add_months(cur, months))
-			_write_dv_json(_comp_key(company), items)
-			return {"ok": True, "item": it}
-	frappe.throw(_("Compliance item not found."), frappe.DoesNotExistError)
+	target_id = str(item_id or "").strip()
+	holder = {}
+
+	def _updater(cur):
+		items = cur if isinstance(cur, list) else []
+		for it in items:
+			if it.get("id") == target_id:
+				freq = (it.get("frequency") or "Yearly").lower()
+				months = 6 if "half" in freq else (3 if "quarter" in freq else (1 if "month" in freq else 12))
+				cur_dt = getdate(it.get("due_date") or today())
+				it["last_paid_date"] = str(today())
+				it["due_date"] = str(add_months(cur_dt, months))
+				holder["item"] = it
+				return items
+		frappe.throw(_("Compliance item not found."), frappe.DoesNotExistError)
+
+	_locked_update_default_json(_comp_key(company), _updater, default=[])
+	return {"ok": True, "item": holder["item"]}
 
 
 # ---------- 2. TNEB Paid / Unpaid Tracker + Auto-Match ----------
@@ -160,29 +175,32 @@ def toggle_tneb_paid(reading_name, paid=1, voucher_no=""):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	paid_map = _read_dv_json(_tneb_paid_key(company), {})
 	key = str(reading_name or "").strip()
-	if cint(paid):
-		paid_map[key] = {"paid_on": str(today()), "voucher": str(voucher_no or "").strip()}
-	else:
-		paid_map.pop(key, None)
-	_write_dv_json(_tneb_paid_key(company), paid_map)
+
+	def _updater(cur):
+		pm = cur if isinstance(cur, dict) else {}
+		if cint(paid):
+			pm[key] = {"paid_on": str(today()), "voucher": str(voucher_no or "").strip()}
+		else:
+			pm.pop(key, None)
+		return pm
+
+	_locked_update_default_json(_tneb_paid_key(company), _updater, default={})
 	return {"ok": True, "reading_name": key, "paid": bool(cint(paid))}
 
 
 @frappe.whitelist(methods=["POST"])
 def auto_match_tneb_payments():
-	"""Match unpaid TNEB Meter Readings against submitted Journal Entries (matching service_no or TNEB + exact amount)."""
+	"""Match unpaid TNEB Meter Readings against submitted Journal Entries (requires service/consumer match)."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	paid_map = _read_dv_json(_tneb_paid_key(company), {})
-	filters = {"amount_to_be_paid": [">", 0]}
-	if not has_cross_company_property_access():
-		filters["owner_company"] = company
+	filters = {"amount_to_be_paid": [">", 0], "owner_company": company}
 	readings = frappe.get_list(
 		"TNEB Meter Reading",
 		filters=filters,
-		fields=["name", "service_no", "due_date", "assessment_date", "amount_to_be_paid"],
+		fields=["name", "service_no", "consumer_name", "due_date", "assessment_date", "amount_to_be_paid", "payment_status"],
 		order_by="due_date desc",
 		limit_page_length=300,
 	)
@@ -210,34 +228,60 @@ def auto_match_tneb_payments():
 		for v in paid_map.values()
 		if isinstance(v, dict) and v.get("voucher")
 	}
-	matched = 0
+	new_matches = {}
 	for r in readings:
-		if r.name in paid_map:
+		if r.name in paid_map or r.payment_status == "Paid":
 			continue
 		amt = flt(r.amount_to_be_paid)
 		svc = str(r.service_no or "").strip()
+		consumer = str(r.consumer_name or "").strip().lower()
 		ref_dt = getdate(r.assessment_date or r.due_date) if (r.assessment_date or r.due_date) else None
 		for j in jes:
 			if j.name in used_jvs:
 				continue
 			if abs(flt(j.amount) - amt) > 1.0:
 				continue
-			if svc and svc in (j.remark or ""):
-				paid_map[r.name] = {"paid_on": str(j.posting_date), "voucher": j.name}
-				used_jvs.add(j.name)
-				matched += 1
-				break
-			if ref_dt:
+			remark_str = j.remark or ""
+			remark_low = remark_str.lower()
+			svc_match = bool(svc and svc in remark_str)
+			consumer_match = bool(consumer and len(consumer) >= 4 and consumer in remark_low)
+			if not (svc_match or consumer_match):
+				continue
+			if not svc_match and ref_dt:
 				diff_d = (getdate(j.posting_date) - ref_dt).days
-				if -5 <= diff_d <= 45:
-					paid_map[r.name] = {"paid_on": str(j.posting_date), "voucher": j.name}
-					used_jvs.add(j.name)
-					matched += 1
-					break
+				if not (-5 <= diff_d <= 45):
+					continue
+			new_matches[r.name] = {
+				"paid_on": str(j.posting_date),
+				"voucher": j.name,
+				"amount": round(amt, 2),
+			}
+			used_jvs.add(j.name)
+			break
 
-	if matched:
-		_write_dv_json(_tneb_paid_key(company), paid_map)
-	return {"ok": True, "matched": matched, "total_paid_tracked": len(paid_map)}
+	matched = len(new_matches)
+	total_paid = len(paid_map)
+	if new_matches:
+		def _merge_paid(cur):
+			nonlocal total_paid
+			pm = cur if isinstance(cur, dict) else {}
+			for rname, info in new_matches.items():
+				pm[rname] = {"paid_on": info["paid_on"], "voucher": info["voucher"]}
+			total_paid = len(pm)
+			return pm
+
+		_locked_update_default_json(_tneb_paid_key(company), _merge_paid, default={})
+		for rname, info in new_matches.items():
+			frappe.db.set_value(
+				"TNEB Meter Reading",
+				rname,
+				{
+					"payment_status": "Paid",
+					"payment_date": info["paid_on"],
+					"amount_paid": info["amount"],
+				},
+			)
+	return {"ok": True, "matched": matched, "total_paid_tracked": total_paid}
 
 
 # ---------- 3. Tenant Statement & Move-Out Deposit Settlement ----------
@@ -263,13 +307,24 @@ def get_tenant_statement(lease_name):
 		order_by="posting_date asc",
 		ignore_permissions=True,
 	)
+	si_names = list({b.sales_invoice for b in bills if b.sales_invoice})
+	si_outstanding = {}
+	if si_names:
+		for si in frappe.get_all(
+			"Sales Invoice",
+			filters={"name": ["in", si_names]},
+			fields=["name", "outstanding_amount"],
+			ignore_permissions=True,
+		):
+			si_outstanding[si.name] = flt(si.outstanding_amount)
+
 	rows = []
 	total_billed = 0.0
 	total_paid = 0.0
 	total_outstanding = 0.0
 	for b in bills:
 		tot = flt(b.total_amount)
-		out = flt(frappe.db.get_value("Sales Invoice", b.sales_invoice, "outstanding_amount")) if b.sales_invoice else 0.0
+		out = si_outstanding.get(b.sales_invoice, 0.0) if b.sales_invoice else 0.0
 		paid = max(0.0, tot - out)
 		total_billed += tot
 		total_paid += paid
@@ -351,16 +406,16 @@ def save_vault_item(item_json):
 		"doc_url": doc_url,
 		"notes": str(data.get("notes") or "")[:200],
 	}
-	items = _read_dv_json(_vault_key(company), [])
-	replaced = False
-	for i, ex in enumerate(items):
-		if ex.get("id") == vid:
-			items[i] = entry
-			replaced = True
-			break
-	if not replaced:
+	def _updater(cur):
+		items = cur if isinstance(cur, list) else []
+		for i, ex in enumerate(items):
+			if ex.get("id") == vid:
+				items[i] = entry
+				return items
 		items.append(entry)
-	_write_dv_json(_vault_key(company), items)
+		return items
+
+	_locked_update_default_json(_vault_key(company), _updater, default=[])
 	return {"ok": True, "item": entry}
 
 
@@ -369,8 +424,12 @@ def delete_vault_item(item_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	items = [x for x in _read_dv_json(_vault_key(company), []) if x.get("id") != str(item_id or "").strip()]
-	_write_dv_json(_vault_key(company), items)
+	target_id = str(item_id or "").strip()
+	_locked_update_default_json(
+		_vault_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != target_id],
+		default=[],
+	)
 	return {"ok": True}
 
 
@@ -389,6 +448,8 @@ def upload_vault_file(filename, content_base64):
 	if not ext or ext not in ALLOWED_ATTACHMENT_EXTS:
 		frappe.throw(_("Unsupported file type: {0}").format(ext or "(none)"))
 	raw_b64 = str(content_base64 or "").split(",")[-1]
+	if len(raw_b64) > 14 * 1024 * 1024:
+		frappe.throw(_("File exceeds 10 MB limit."))
 	try:
 		content = base64.b64decode(raw_b64, validate=True)
 	except (binascii.Error, ValueError):
@@ -413,11 +474,10 @@ def upload_vault_file(filename, content_base64):
 def quick_learn_rule(narration, account, tx_type="Expense"):
 	"""Create a Family Automation Rule from a clean merchant token extracted from an inline correction."""
 	from family_erp.api.planning import normalize_merchant
-	from family_erp.api.portal_common import require_system_manager
+	from family_erp.api.portal_common import require_rules_manager
 	from family_erp.utils.rules_engine import clear_rules_cache
 
-	company, _can_write = _resolve_portal_company()
-	require_system_manager()
+	company = require_rules_manager()
 	token = normalize_merchant(narration)
 	if not token or token == "Unspecified" or len(token) < 3:
 		frappe.throw(_("Could not extract a reliable keyword from narration."))
@@ -481,12 +541,31 @@ def get_income_stability_report(fy=None, vacant_months=3):
 		else:
 			streams["Other"] += amt
 	total = sum(streams.values())
-	avg_mo_rent = streams["Rental"] / 12.0
+	t_d = getdate(today())
+	fy_start_d = getdate(start_dt)
+	fy_end_d = getdate(end_dt)
+	if t_d < fy_end_d and t_d >= fy_start_d:
+		elapsed_months = max(1, (t_d.year - fy_start_d.year) * 12 + (t_d.month - fy_start_d.month) + 1)
+	else:
+		elapsed_months = 12
+	avg_mo_rent = streams["Rental"] / float(elapsed_months)
+	active_unit_count = frappe.db.count("Lease Agreement", {"owner_company": company, "status": "Active"})
+	if not active_unit_count:
+		rent_rules = frappe.get_all(
+			"Family Recurring Rule",
+			filters={"company": company, "is_active": 1, "tx_type": "Income"},
+			fields=["rule_name"],
+			ignore_permissions=True,
+		)
+		active_unit_count = sum(1 for r in rent_rules if "rent" in str(r.rule_name or "").lower())
+	active_unit_count = max(1, active_unit_count)
 	v_months = max(1, min(12, cint(vacant_months or 3)))
-	vacancy_hit = round(avg_mo_rent * 0.25 * v_months, 2)  # assumes 1 of 4 rented units vacant
+	vacancy_hit = round((avg_mo_rent / float(active_unit_count)) * v_months, 2)
 	return {
 		"ok": True,
 		"fy": fy_label,
+		"elapsed_months": elapsed_months,
+		"active_unit_count": active_unit_count,
 		"streams": [{"stream": k, "amount": round(v, 2), "pct": round((v / total) * 100, 1) if total > 0 else 0.0} for k, v in streams.items()],
 		"total_income": round(total, 2),
 		"vacancy_months": v_months,
@@ -495,16 +574,42 @@ def get_income_stability_report(fy=None, vacant_months=3):
 
 
 @frappe.whitelist()
-def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflation_pct=6.0):
+def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflation_pct=6.0, monthly_savings=None, lookback_months=12):
 	"""Compute FIRE Target Corpus, passive rent coverage, and years to financial independence."""
 	from family_erp.api.planning import predict_monthly_expense
 	from family_erp.api.strategic import get_manual_holdings
 
 	company, _can_write = _resolve_portal_company()
+	lb_months = max(3, min(24, cint(lookback_months or 12)))
 	m_exp = flt(monthly_expense)
+	exp_basis_label = "manual"
+	actual_months = lb_months
 	if m_exp <= 0:
-		pred = predict_monthly_expense(6)
-		m_exp = flt(pred.get("median_monthly") or 100000)
+		# Use trailing full completed calendar months (default 12m) average so annual bills
+		# (school fees, taxes, insurance, TDS) are smoothed into the FIRE burn basis.
+		t_d = getdate(today())
+		end_prev = add_days(t_d.replace(day=1), -1)
+		start_lb = add_months(t_d.replace(day=1), -lb_months)
+		exp_rows = frappe.db.sql(
+			"""SELECT YEAR(gle.posting_date) AS yr, MONTH(gle.posting_date) AS mo,
+			          SUM(gle.debit - gle.credit) AS net_exp
+			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.voucher_type != 'Period Closing Voucher'
+			     AND acc.root_type = 'Expense'
+			     AND gle.posting_date BETWEEN %s AND %s
+			   GROUP BY YEAR(gle.posting_date), MONTH(gle.posting_date)""",
+			(company, str(start_lb), str(end_prev)),
+			as_dict=True,
+		)
+		if exp_rows:
+			actual_months = len(exp_rows)
+			m_exp = sum(flt(r.net_exp) for r in exp_rows) / float(actual_months)
+			exp_basis_label = f"{actual_months}m avg"
+		else:
+			pred = predict_monthly_expense(lb_months)
+			m_exp = flt(pred.get("unfiltered_median") or pred.get("avg_monthly") or pred.get("median_monthly") or 100000)
+			exp_basis_label = f"{lb_months}m median"
 
 	mh = get_manual_holdings()
 	cur_nw = flt(mh.get("combined_net_worth") or 0)
@@ -522,25 +627,60 @@ def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflati
 	net_mo_needed = max(0.0, m_exp - mo_rent)
 	fire_target = round((net_mo_needed * 12.0) / swr, 2) if swr > 0 else 0.0
 	full_fire_target = round((m_exp * 12.0) / swr, 2) if swr > 0 else 0.0
-	pct_reached = round(min(100.0, (cur_nw / fire_target) * 100.0), 1) if fire_target > 0 else 100.0
+	pct_reached = round(max(0.0, min(100.0, (cur_nw / fire_target) * 100.0)), 1) if fire_target > 0 else 100.0
 
-	years_to_fire = 0
-	if cur_nw < fire_target and real_ret > 0:
-		bal = max(1.0, cur_nw)
-		while bal < fire_target and years_to_fire < 50:
-			bal *= (1.0 + real_ret)
+	# Estimate annual savings from caller override or recent FY surplus
+	ann_savings = 0.0
+	if monthly_savings not in (None, ""):
+		ann_savings = flt(monthly_savings) * 12.0
+	else:
+		t_d = getdate(today())
+		fy_start_yr = t_d.year if t_d.month >= 4 else t_d.year - 1
+		fy_start = f"{fy_start_yr}-04-01"
+		elapsed = max(1, (t_d.year - fy_start_yr) * 12 + (t_d.month - 4) + 1)
+		ie = frappe.db.sql(
+			"""SELECT acc.root_type, COALESCE(SUM(gle.credit - gle.debit), 0) AS cr_net
+			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.posting_date >= %s AND acc.root_type IN ('Income', 'Expense')
+			   GROUP BY acc.root_type""",
+			(company, fy_start),
+			as_dict=True,
+		)
+		fy_surplus = sum(flt(r.cr_net) for r in ie)
+		if fy_surplus > 0:
+			ann_savings = (fy_surplus / float(elapsed)) * 12.0
+
+	unreachable = False
+	if cur_nw >= fire_target:
+		years_to_fire = 0
+	elif real_ret <= 0 and ann_savings <= 0:
+		years_to_fire = None
+		unreachable = True
+	else:
+		years_to_fire = 0
+		bal = cur_nw
+		while bal < fire_target and years_to_fire < 80:
+			bal = bal * (1.0 + real_ret) + ann_savings
 			years_to_fire += 1
+		if bal < fire_target:
+			years_to_fire = None
+			unreachable = True
 
 	return {
 		"ok": True,
 		"combined_net_worth": round(cur_nw, 2),
 		"monthly_expense_basis": round(m_exp, 2),
+		"expense_basis_label": exp_basis_label,
+		"lookback_months": actual_months,
 		"monthly_passive_rent": round(mo_rent, 2),
+		"annual_savings_basis": round(ann_savings, 2),
 		"rent_covers_pct": round(min(100.0, (mo_rent / m_exp) * 100.0), 1) if m_exp > 0 else 0.0,
 		"fire_target_with_rent": fire_target,
 		"full_fire_target": full_fire_target,
 		"pct_reached": pct_reached,
 		"est_years_to_fire": years_to_fire,
+		"fire_unreachable": unreachable,
 	}
 
 
@@ -554,39 +694,46 @@ def run_health_check():
 	# 1. Draft / Future-dated JEs
 	draft_cnt = frappe.db.count("Journal Entry", {"company": company, "docstatus": 0})
 	future_cnt = frappe.db.count("Journal Entry", {"company": company, "docstatus": 1, "posting_date": [">", today()]})
-	checks.append({"label": "Draft Journal Entries", "value": draft_cnt, "status": "ok" if draft_cnt == 0 else "warn", "hint": "Review and submit or delete drafts."})
-	checks.append({"label": "Future-Dated Submitted JEs", "value": future_cnt, "status": "ok" if future_cnt == 0 else "info", "hint": "Included in Cash Flow Forecast."})
+	checks.append({"key": "draft_jes", "label": "Draft Journal Entries", "value": draft_cnt, "status": "ok" if draft_cnt == 0 else "warn", "hint": "Review and submit or delete drafts."})
+	checks.append({"key": "future_jes", "label": "Future-Dated Submitted JEs", "value": future_cnt, "status": "ok" if future_cnt == 0 else "info", "hint": "Included in Cash Flow Forecast."})
 
 	# 2. Properties missing Cost Center / Tax ID / EB meters
 	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
 	props = frappe.get_list("Property", filters=prop_filters, fields=["name", "cost_center", "property_tax_assessment_no"], limit_page_length=200)
 	miss_cc = sum(1 for p in props if not p.cost_center)
 	miss_tax = sum(1 for p in props if not p.property_tax_assessment_no)
-	checks.append({"label": "Properties missing Cost Center", "value": miss_cc, "status": "ok" if miss_cc == 0 else "warn", "hint": "Needed for per-property Tax/Maint tracking."})
-	checks.append({"label": "Properties missing Property Tax No", "value": miss_tax, "status": "ok" if miss_tax == 0 else "info", "hint": "Add inside Property Edit modal."})
+	checks.append({"key": "prop_missing_cc", "label": "Properties missing Cost Center", "value": miss_cc, "status": "ok" if miss_cc == 0 else "warn", "hint": "Needed for per-property Tax/Maint tracking."})
+	checks.append({"key": "prop_missing_tax", "label": "Properties missing Property Tax No", "value": miss_tax, "status": "ok" if miss_tax == 0 else "info", "hint": "Add inside Property Edit modal."})
 
 	# 3. Unmatched statement logs older than 7 days
 	d7 = str(add_days(getdate(today()), -7))
 	old_unmatched = frappe.db.count("Email Statement Log", {"company": company, "status": "Unmatched", "received_on": ["<", d7]})
-	checks.append({"label": "Unmatched Emails (>7 days old)", "value": old_unmatched, "status": "ok" if old_unmatched == 0 else "warn", "hint": "Use Clear Noise or create a Statement Email Rule."})
+	checks.append({"key": "unmatched_emails", "label": "Unmatched Emails (>7 days old)", "value": old_unmatched, "status": "ok" if old_unmatched == 0 else "warn", "hint": "Use Clear Noise or create a Statement Email Rule."})
 
-	# 4. Negative bank balances across family companies
+	# 4. Negative bank balances across companies (excluding clearing, wallets, and family mirror settlement accounts)
+	settings = frappe.get_single("Family Accounting Settings")
+	primary_co = settings.primary_company or ""
 	neg_comps = []
 	for c in (frappe.get_all("Company", pluck="name", ignore_permissions=True) if has_cross_company_property_access() else [company]):
+		extra_filter = "AND acc.account_name != 'Personal Bank / Cash'" if c != primary_co else ""
 		bal = flt(frappe.db.sql(
-			"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
-			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
-			     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
+			f"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
+			    FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			    WHERE gle.company = %s AND gle.is_cancelled = 0
+			      AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0
+			      AND COALESCE(acc.parent_account, '') NOT LIKE '%%Wallets & Vouchers%%'
+			      AND {LIQUID_ACCOUNT_NOT_CLEARING_SQL}
+			      {extra_filter}""",
 			(c,),
 		)[0][0])
 		if bal < 0:
 			neg_comps.append(c)
-	checks.append({"label": "Companies with Negative Bank Balance", "value": len(neg_comps), "status": "ok" if not neg_comps else "warn", "hint": ", ".join(neg_comps) if neg_comps else "All positive."})
+	checks.append({"key": "neg_bank_companies", "label": "Companies with Negative Bank Balance", "value": len(neg_comps), "status": "ok" if not neg_comps else "warn", "hint": ", ".join(neg_comps) if neg_comps else "All positive (excludes family settlement mirror accounts)."})
 
-	# 5. Error Log count
-	err_cnt = frappe.db.count("Error Log")
-	checks.append({"label": "System Error Logs", "value": err_cnt, "status": "ok" if err_cnt == 0 else "warn", "hint": "Check /app/error-log if > 0."})
+	# 5. Error Log count (System Manager only — site-wide operational detail)
+	if "System Manager" in set(frappe.get_roles(frappe.session.user)):
+		err_cnt = frappe.db.count("Error Log")
+		checks.append({"key": "error_logs", "label": "System Error Logs", "value": err_cnt, "status": "ok" if err_cnt == 0 else "warn", "hint": "Check /app/error-log if > 0."})
 
 	# 6. Last backup timestamp (check site backup dir)
 	last_backup = "Not found"

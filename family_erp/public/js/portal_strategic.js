@@ -75,8 +75,12 @@
 
   window.downloadCaExportZipUI = function () {
     const fy = (document.getElementById('tax-pack-fy-select') || {}).value || '';
-    const qs = fy ? `?fy=${encodeURIComponent(fy)}` : '';
-    window.open(`/api/method/family_erp.api.portal.download_ca_export_zip${qs}`, '_blank');
+    const sp = new URLSearchParams();
+    if (fy) sp.set('fy', fy);
+    const comp = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : (window.PORTAL_COMPANY || '');
+    if (comp) sp.set('company', comp);
+    const qs = sp.toString();
+    window.open(_apiUrl(`/api/method/family_erp.api.portal.download_ca_export_zip${qs ? `?${qs}` : ''}`), '_blank');
   };
 
   // ---------- 2. Manual Asset / Investment Holdings & Combined Net Worth ----------
@@ -183,6 +187,7 @@
 
   window.submitHoldingForm = async function (ev, id) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       id: id || '',
       name: document.getElementById('hd-name').value,
@@ -193,6 +198,7 @@
       scheme_code: (document.getElementById('hd-scheme') || {}).value || '',
       units: (document.getElementById('hd-units') || {}).value || 0,
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_manual_holding'), {
         method: 'POST',
@@ -207,6 +213,8 @@
       loadManualHoldings();
     } catch (_) {
       toast('Network error saving holding', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -269,7 +277,7 @@
   }
 
   function _pushCrumb(tabId, label) {
-    if (_suppressPush) return;
+    if (_suppressPush || window._suppressBreadcrumbPush) return;
     const top = _navStack[_navStack.length - 1];
     if (top && top.tabId === tabId && top.label === label) return;
     _navStack.push({ tabId, label });

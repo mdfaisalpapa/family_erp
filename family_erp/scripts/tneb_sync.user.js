@@ -11,6 +11,9 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_listValues
+// @grant        GM_deleteValue
+// @grant        GM_registerMenuCommand
 // @grant        window.close
 // @connect      family.local
 // @connect      family.kiteindia.org.in
@@ -19,10 +22,27 @@
 (function () {
   "use strict";
 
-  const DEFAULT_URL = "http://family.local:8000";
+  const DEFAULT_URL = "https://family.kiteindia.org.in";
+
+  function isAllowedServerUrl(rawUrl) {
+    try {
+      const parsed = new URL(String(rawUrl || "").trim());
+      if (parsed.protocol === "https:") return true;
+      if (parsed.protocol === "http:") {
+        const h = parsed.hostname.toLowerCase();
+        return h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local");
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
 
   function getConfig() {
     let baseUrl = GM_getValue("family_erp_url", DEFAULT_URL);
+    if (!isAllowedServerUrl(baseUrl)) {
+      baseUrl = DEFAULT_URL;
+    }
     let apiToken = GM_getValue("family_erp_token", "");
     if (!apiToken) {
       apiToken = prompt(
@@ -33,6 +53,32 @@
       }
     }
     return { baseUrl: baseUrl.replace(/\/+$/, ""), apiToken };
+  }
+
+  if (typeof GM_registerMenuCommand === "function") {
+    GM_registerMenuCommand("Set Family ERP Server URL", () => {
+      const current = GM_getValue("family_erp_url", DEFAULT_URL);
+      const next = prompt(
+        "Enter Family ERP Server URL (https:// required for remote hosts; http:// allowed only for localhost/127.0.0.1/.local):",
+        current
+      );
+      if (next === null) return;
+      const trimmed = next.trim().replace(/\/+$/, "");
+      if (!isAllowedServerUrl(trimmed)) {
+        alert("Invalid URL. Use https:// for remote hosts (http:// is only allowed for loopback or .local).");
+        return;
+      }
+      GM_setValue("family_erp_url", trimmed);
+      alert("Family ERP Server URL saved: " + trimmed);
+    });
+    GM_registerMenuCommand("Set Family ERP API Token", () => {
+      const next = prompt("Enter Family ERP API Token (format: api_key:api_secret):", "");
+      if (next === null) return;
+      const trimmed = next.trim();
+      if (!trimmed) return;
+      GM_setValue("family_erp_token", trimmed);
+      alert("Family ERP API Token updated.");
+    });
   }
 
   function parseDate(raw) {
@@ -144,14 +190,26 @@
     return readings;
   }
 
-  function markDetconwsDone(shouldClose) {
+  function markDetconwsDone(shouldClose, serviceNo) {
     if (window.location.pathname.includes("detconws.php")) {
-      const done = GM_getValue("tneb_completed_tabs", 0);
-      GM_setValue("tneb_completed_tabs", done + 1);
+      const keySuffix = serviceNo || String(window.location.href || Date.now());
+      GM_setValue("tneb_done_" + keySuffix, Date.now());
       if (shouldClose) {
         setTimeout(() => window.close(), 600);
       }
     }
+  }
+
+  function clearDoneKeys() {
+    if (typeof GM_listValues !== "function" || typeof GM_deleteValue !== "function") return;
+    GM_listValues().forEach((k) => {
+      if (k.startsWith("tneb_done_")) GM_deleteValue(k);
+    });
+  }
+
+  function countDoneSince(startedAt) {
+    if (typeof GM_listValues !== "function") return 0;
+    return GM_listValues().filter((k) => k.startsWith("tneb_done_") && Number(GM_getValue(k, 0)) >= startedAt).length;
   }
 
   function pushToFamilyErp(readings, btn) {
@@ -160,6 +218,7 @@
       alert("Family ERP API token is required.");
       return;
     }
+    const serviceNo = (readings && readings[0] && readings[0].service_no) ? readings[0].service_no : "";
 
     btn.disabled = true;
     btn.textContent = `Syncing ${readings.length} meters...`;
@@ -181,23 +240,23 @@
           if (res.status >= 200 && res.status < 300 && msg.ok) {
             const unmatched = (msg.unmatched_services || []).length;
             btn.textContent = `Synced: ${msg.added} new, ${msg.skipped} skipped${unmatched ? ` (${unmatched} unmatched)` : ""}`;
-            markDetconwsDone(true);
+            markDetconwsDone(true, serviceNo);
           } else {
             console.error("Family ERP error:", res.responseText);
             btn.textContent = "Sync Failed (check console)";
-            markDetconwsDone(false);
+            markDetconwsDone(false, serviceNo);
           }
         } catch (e) {
           console.error("Parse error:", e, res.responseText);
           btn.textContent = "Sync Failed (check console)";
-          markDetconwsDone(false);
+          markDetconwsDone(false, serviceNo);
         }
       },
       onerror: function (err) {
         btn.disabled = false;
         console.error("Network error:", err);
         btn.textContent = "Sync Error (check console)";
-        markDetconwsDone(false);
+        markDetconwsDone(false, serviceNo);
       },
     });
   }
@@ -214,7 +273,8 @@
     }
 
     const total = viewBtns.length;
-    GM_setValue("tneb_completed_tabs", 0);
+    clearDoneKeys();
+    const startedAt = Date.now();
     btn.disabled = true;
     btn.textContent = `Opening ${total} meters...`;
 
@@ -224,13 +284,13 @@
       }, idx * 1200);
     });
 
-    const startedAt = Date.now();
     const maxWaitMs = Math.max(30000, total * 15000);
     const waitInterval = setInterval(() => {
-      const done = GM_getValue("tneb_completed_tabs", 0);
+      const done = countDoneSince(startedAt);
       btn.textContent = `Waiting for meters (${Math.min(done, total)}/${total})...`;
       if (done >= total || Date.now() - startedAt > maxWaitMs) {
         clearInterval(waitInterval);
+        clearDoneKeys();
         const nextBtn = document.querySelector(
           ".ui-paginator-next:not(.ui-state-disabled)"
         );

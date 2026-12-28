@@ -781,6 +781,27 @@
         </div>
       </div>
 
+      <div class="panel-card" id="ie-tag-breakdown-card" style="margin-bottom: 1.15rem; display: none;">
+        <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
+          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+            <h3 class="panel-title" id="ie-tag-breakdown-title">Tag Breakdown</h3>
+            <span class="pie-period-badge" id="ie-tag-breakdown-badge">-</span>
+            <div class="type-pills" id="ie-tag-mode-pills" style="margin: 0; gap: 0.25rem;">
+              <button type="button" class="pill-btn active" data-tag-view="combo" style="padding: 0.18rem 0.55rem; font-size: 0.72rem;" onclick="switchTagBreakdownMode('combo')">Exact Groups (Pie)</button>
+              <button type="button" class="pill-btn" data-tag-view="individual" style="padding: 0.18rem 0.55rem; font-size: 0.72rem;" onclick="switchTagBreakdownMode('individual')">By Tag (Bars)</button>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap;">
+            <span id="ie-tag-breakdown-note" style="font-size: 0.72rem; color: var(--text-muted);"></span>
+            <button type="button" class="btn btn-outline" id="ie-tag-clear-btn" style="padding: 0.25rem 0.6rem; font-size: 0.74rem; display: none;" onclick="clearTagBreakdownFilter()">Clear Tag</button>
+            <button type="button" class="btn btn-outline" style="padding: 0.25rem 0.6rem; font-size: 0.74rem;" onclick="hideTagBreakdownCard()">Close</button>
+          </div>
+        </div>
+        <div id="ie-tag-breakdown-pie">
+          <div style="color: var(--text-muted); font-size: 0.84rem;">Loading tag breakdown...</div>
+        </div>
+      </div>
+
       <div class="panel-card" id="ie-drilldown-tx-card" style="margin-bottom: 1.15rem;">
         <div class="panel-header" style="flex-wrap: wrap; gap: 0.5rem;">
           <h3 class="panel-title" id="ie-drilldown-tx-title">Filtered Transactions</h3>
@@ -1021,6 +1042,14 @@
         <div class="panel-header" style="flex-wrap:wrap;gap:0.5rem;">
           <h3 class="panel-title">FIRE &amp; Passive Income Corpus Planner</h3>
           <div style="display:flex;align-items:center;gap:0.4rem;font-size:0.76rem;">
+            <label for="fire-months">Months:</label>
+            <select id="fire-months" class="form-control" style="width:74px;padding:0.2rem 0.35rem;height:auto;margin-right:0.45rem;" onchange="loadFireProjectionUI()">
+              <option value="3">3m</option>
+              <option value="6">6m</option>
+              <option value="12" selected>12m</option>
+              <option value="18">18m</option>
+              <option value="24">24m</option>
+            </select>
             <label for="fire-swr">SWR %:</label>
             <input id="fire-swr" type="number" step="0.5" min="2" max="8" value="4" class="form-control" style="width:68px;padding:0.2rem 0.35rem;height:auto;" onchange="loadFireProjectionUI()">
           </div>
@@ -1120,9 +1149,13 @@
           <div id="tenant-bills-list" style="font-size:0.8rem;color:var(--text-muted);">Open Properties tab to load bills...</div>
         </div>
       </div>
+      <div id="prop-health-filter-banner" style="display:none;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.5rem 0.75rem;margin-bottom:0.75rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);font-size:0.8rem;">
+        <span id="prop-health-filter-text"></span>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;" onclick="clearPropertyHealthFilter()">Show All</button>
+      </div>
       <div class="properties-grid" id="properties-grid">
         {% for prop in properties %}
-        <div class="property-card" data-owner-company="{{ prop.owner_company }}">
+        <div class="property-card" data-owner-company="{{ prop.owner_company }}" data-has-tax="{{ '1' if prop.property_tax_assessment_no else '0' }}" data-has-cc="{{ '1' if prop.cost_center else '0' }}">
           <div>
             <div class="property-card-header">
               <h3 class="property-title">{{ prop.property_name }}</h3>
@@ -1439,7 +1472,10 @@
               </select>
               <input type="search" id="pending-search-input" class="form-control" placeholder="Search narration, ref, subject..." style="min-width:200px;max-width:280px;padding:0.26rem 0.55rem;font-size:0.78rem;height:auto;" oninput="debouncedLoadPendingInbox()">
               {% if can_write %}
-              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-left:auto;">
+              <div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-left:auto;align-items:center;">
+                <label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.74rem;color:var(--text-muted);cursor:pointer;margin-right:0.2rem;" title="Create an automation rule for imported categorized rows so future matches auto-route">
+                  <input type="checkbox" id="pending-remember-rule-chk"> Remember rule
+                </label>
                 <button type="button" class="btn btn-outline" style="padding:0.28rem 0.58rem;font-size:0.76rem;" onclick="selectReadyPendingRows()">Select Ready</button>
                 <button type="button" id="pending-skip-btn" class="btn btn-outline" style="padding:0.28rem 0.58rem;font-size:0.76rem;color:#b45309;border-color:#fcd34d;" onclick="bulkSkipSelectedPendingRows()" disabled>Skip Selected (0)</button>
                 <button type="button" id="pending-import-btn" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.76rem;" onclick="bulkImportSelectedPendingRows()" disabled>Import Selected (0)</button>
@@ -1458,10 +1494,10 @@
               <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;font-size:0.78rem;color:var(--text-muted);">
                 <input type="text" id="stmt-subject-filter" class="form-input" placeholder="Filter by email subject..." oninput="renderStatementLogs()" style="padding:0.25rem 0.55rem;font-size:0.78rem;min-width:210px;">
                 <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
-                  <input type="checkbox" id="stmt-show-imported" onchange="renderStatementLogs()"> Show already imported (<span id="stmt-imported-count">0</span>)
+                  <input type="checkbox" id="stmt-show-imported" onchange="window._stmtOnlyUnmatched=false;renderStatementLogs()"> Show imported / resolved (<span id="stmt-imported-count">0</span>)
                 </label>
                 <label style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
-                  <input type="checkbox" id="stmt-show-unmatched" onchange="renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
+                  <input type="checkbox" id="stmt-show-unmatched" onchange="window._stmtOnlyUnmatched=false;renderStatementLogs()"> Show unmatched emails (<span id="stmt-unmatched-count">0</span>)
                 </label>
                 {% if can_write %}
                 <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" onclick="if(window.clearNoiseLogsUI) clearNoiseLogsUI()">Clear Noise</button>
@@ -1473,6 +1509,28 @@
           </div>
         </div>
         <div class="settings-panel automation-panel" data-automation-panel="email-rules" hidden>
+          <div class="panel-card" id="hybrid-auto-import-card" style="margin-bottom:0.85rem;">
+            <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div>
+                <h3 class="panel-title">Hybrid Auto-Import</h3>
+                <div style="font-size:0.74rem;color:var(--text-muted);">Automatically import parsed rows during hourly alerts &amp; statement polls without leaving resolved items waiting in Logs.</div>
+              </div>
+              {% if can_write %}
+              <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;" onclick="runHybridAutoImportUI(1)">Preview</button>
+                <button type="button" class="btn btn-outline" style="padding:0.28rem 0.65rem;font-size:0.78rem;" onclick="runHybridAutoImportUI(0)">Run Now</button>
+                <button type="button" class="btn btn-primary" style="padding:0.28rem 0.7rem;font-size:0.78rem;" onclick="saveAutoImportSettingsUI()">Save Settings</button>
+              </div>
+              {% endif %}
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0.6rem 1rem;font-size:0.8rem;margin-top:0.45rem;align-items:start;">
+              <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;line-height:1.35;"><input type="checkbox" id="ai-enabled" style="margin-top:0.15rem;flex-shrink:0;"><span>Enable Hybrid Auto-Import on poll</span></label>
+              <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;line-height:1.35;"><input type="checkbox" id="ai-fallback-uncat" style="margin-top:0.15rem;flex-shrink:0;" checked><span>Fallback unmatched rows to <strong>Uncategorized</strong> (tagged <em>Needs Categorization</em>)</span></label>
+              <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;line-height:1.35;"><input type="checkbox" id="ai-hold-transfers" style="margin-top:0.15rem;flex-shrink:0;" checked><span>Hold <strong>Transfer</strong> rows for pairing/confirmation</span></label>
+              <label style="display:flex;align-items:flex-start;gap:0.45rem;cursor:pointer;line-height:1.35;"><input type="checkbox" id="ai-hold-possible" style="margin-top:0.15rem;flex-shrink:0;" checked><span>Hold possible duplicates matching existing JEs</span></label>
+            </div>
+            <div id="ai-status-line" style="font-size:0.75rem;color:var(--text-muted);margin-top:0.45rem;"></div>
+          </div>
           <div class="panel-card">
             <div class="panel-header" style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;flex-wrap:wrap;">
               <h3 class="panel-title">Statement Email Rules</h3>
@@ -2670,7 +2728,7 @@
   </div>
 
   <script>
-    const PORTAL_CSRF_TOKEN = '{{ csrf_token }}';
+    const PORTAL_CSRF_TOKEN = {{ csrf_token | tojson }};
     const PORTAL_COMPANY = {{ selected_company | tojson }};
     const IS_ADMIN_PREVIEW = {{ 'true' if is_admin_preview else 'false' }};
     const CAN_WRITE = {{ 'true' if can_write else 'false' }};
@@ -2807,6 +2865,17 @@
       return '/api/method/family_erp.api.portal.' + method + (qStr ? '?' + qStr : '');
     }
 
+    function safeUrl(u) {
+      if (window.FamilyPortalCore && typeof window.FamilyPortalCore.safeUrl === 'function') {
+        return window.FamilyPortalCore.safeUrl(u);
+      }
+      const s = String(u == null ? '' : u).trim();
+      if (!s) return '';
+      if (s.indexOf('/') === 0 && s.indexOf('//') !== 0) return s;
+      if (/^https?:\/\//i.test(s)) return s;
+      return '';
+    }
+
     const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
     const SETTINGS_SUBTABS = new Set(['tags', 'preferences']);
     const AUTOMATION_SUBTABS = new Set(['pending', 'statement-logs', 'email-rules', 'statements', 'automation', 'recurring', 'templates']);
@@ -2899,6 +2968,9 @@
         loadRecurringRules();
       } else if (key === 'templates' && typeof loadTemplates === 'function') {
         loadTemplates();
+      }
+      if (key === 'email-rules' && typeof loadAutoImportSettingsUI === 'function') {
+        loadAutoImportSettingsUI();
       }
       _savePortalNavState({ tab: 'automation', subTab: key });
       if (typeof syncMobileSectionSwitcher === 'function') syncMobileSectionSwitcher('automation');
@@ -3207,18 +3279,106 @@
     async function bulkImportSelectedPendingRows(namesOverride) {
       const names = Array.isArray(namesOverride) ? namesOverride : Array.from(pendingSelectedSet);
       if (!names.length) return;
+      const rememberRule = Boolean(document.getElementById('pending-remember-rule-chk')?.checked);
+      const rowsToLearn = rememberRule
+        ? pendingRowsCache.filter(r => names.includes(r.name) && r.suggested_account && r.narration && r.tx_type !== 'Transfer' && r.tx_type !== 'Family')
+        : [];
       try {
         const res = await _stmtPost('bulk_import_pending_rows', { row_names: JSON.stringify(names) });
         const parts = [`Imported ${res.imported || 0}`];
         if (res.skipped) parts.push(`skipped ${res.skipped}`);
         if (res.unmatched) parts.push(`unmatched ${res.unmatched}`);
         if (res.errors) parts.push(`errors ${res.errors}`);
+        if (rememberRule && rowsToLearn.length && res.imported) {
+          let learned = 0;
+          for (const rr of rowsToLearn.slice(0, 10)) {
+            try {
+              const lr = await fetch(apiUrl('learn_rule_from_correction'), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+                credentials: 'same-origin',
+                body: JSON.stringify({ narration: rr.narration, account: rr.suggested_account, tx_type: rr.tx_type || 'Expense', company: PORTAL_COMPANY })
+              });
+              const lj = await lr.json();
+              if (lr.ok && !lj.exc && lj.message && lj.message.created) learned++;
+            } catch (_) {}
+          }
+          if (learned) parts.push(`created ${learned} rule(s)`);
+        }
         const msg = parts.join(', ') + ((res.error_messages && res.error_messages[0]) ? `: ${res.error_messages[0]}` : '');
         showToast(msg, res.errors ? 'error' : 'success');
         pendingSelectedSet.clear();
         await loadStatementData();
       } catch (e) {
         showToast(e.message || 'Bulk import failed', 'error');
+      }
+    }
+
+    async function loadAutoImportSettingsUI() {
+      try {
+        const res = await fetch(apiUrl('get_auto_import_settings'), { credentials: 'same-origin' });
+        const j = await res.json();
+        const cfg = (j.message && j.message.settings) || {};
+        const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = Boolean(v); };
+        setChk('ai-enabled', cfg.enabled);
+        setChk('ai-fallback-uncat', cfg.fallback_uncategorized !== false);
+        setChk('ai-hold-transfers', cfg.hold_transfers !== false);
+        setChk('ai-hold-possible', cfg.hold_possible_matches !== false);
+        const st = document.getElementById('ai-status-line');
+        if (st) {
+          const bits = [cfg.enabled ? 'Auto-import is ON' : 'Auto-import is OFF'];
+          if (cfg.uncategorized_expense) bits.push('Expense fallback: ' + cfg.uncategorized_expense);
+          if (cfg.uncategorized_income) bits.push('Income fallback: ' + cfg.uncategorized_income);
+          st.textContent = bits.join(' · ');
+        }
+      } catch (_) {}
+    }
+
+    async function saveAutoImportSettingsUI() {
+      const getChk = (id) => (document.getElementById(id)?.checked ? 1 : 0);
+      try {
+        const res = await fetch(apiUrl('save_auto_import_settings'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({
+            company: PORTAL_COMPANY,
+            enabled: getChk('ai-enabled'),
+            fallback_uncategorized: getChk('ai-fallback-uncat'),
+            hold_transfers: getChk('ai-hold-transfers'),
+            hold_possible_matches: getChk('ai-hold-possible'),
+          }),
+        });
+        const j = await res.json();
+        if (!res.ok || j.exc) throw new Error('Failed to save settings');
+        showToast('Hybrid Auto-Import settings saved', 'success');
+        loadAutoImportSettingsUI();
+      } catch (e) {
+        showToast(e.message || 'Save failed', 'error');
+      }
+    }
+
+    async function runHybridAutoImportUI(dryRun) {
+      const st = document.getElementById('ai-status-line');
+      if (st) st.textContent = dryRun ? 'Previewing...' : 'Running Hybrid Auto-Import...';
+      try {
+        const res = await fetch(apiUrl('run_hybrid_auto_import_now'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ company: PORTAL_COMPANY, dry_run: dryRun ? 1 : 0 }),
+        });
+        const j = await res.json();
+        const m = j.message || {};
+        if (!res.ok || j.exc || !m.ok) throw new Error('Hybrid auto-import failed');
+        const label = dryRun ? 'Preview' : 'Done';
+        const summary = `${label}: direct=${m.imported_direct || 0}, uncategorized=${m.imported_uncategorized || 0}, held_transfer=${m.held_transfer || 0}, held_match=${m.held_possible_match || 0}, held_target=${m.held_missing_target || 0}, logs_closed=${m.logs_closed || 0}` + (m.errors ? `, errors=${m.errors}` : '');
+        if (st) st.textContent = summary;
+        showToast(summary, m.errors ? 'error' : 'success');
+        if (!dryRun) await loadStatementData();
+      } catch (e) {
+        if (st) st.textContent = e.message || 'Error';
+        showToast(e.message || 'Error', 'error');
       }
     }
 
@@ -3552,9 +3712,11 @@
       if (log.status === 'Imported') return true;
       const rows = log.staged_rows || [];
       if (rows.length) {
-        return !rows.some(r => r.stage_status === 'Pending');
+        return !rows.some(r => r.stage_status === 'Pending' || r.stage_status === 'Error');
       }
-      return false;
+      const parsed = Number(log.rows_parsed || 0);
+      const done = Number(log.rows_imported || 0) + Number(log.rows_skipped || 0);
+      return parsed === 0 || done >= parsed;
     }
 
     function _isStatementLogUnmarkable(log) {
@@ -3965,6 +4127,7 @@
       if (iBadge) iBadge.textContent = String(importedCount);
 
       const indexedLogs = stmtLogsCache.map((log, idx) => ({ log, idx })).filter(({ log }) => {
+        if (window._stmtOnlyUnmatched && log.status !== 'Unmatched') return false;
         if (log.status === 'Unmatched' && !showUnmatched) return false;
         if (_isStatementLogAlreadyImported(log) && !showImported) return false;
         if (subjectQuery) {
@@ -4162,7 +4325,12 @@
         if (atts.length) {
           attWrap.style.display = 'flex';
           attWrap.innerHTML = '<span style="font-weight:600;color:var(--text-muted);margin-right:0.2rem;">Attachments:</span>' +
-            atts.map(a => `<a href="${escHtml(a.file_url)}" target="_blank" rel="noopener" style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;text-decoration:none;color:var(--primary);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</a>`).join('');
+            atts.map(a => {
+              const href = safeUrl(a.file_url);
+              return href
+                ? `<a href="${escHtml(href)}" target="_blank" rel="noopener" style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;text-decoration:none;color:var(--primary);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</a>`
+                : `<span style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;color:var(--text-muted);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</span>`;
+            }).join('');
         }
         _renderStmtEmailView(_stmtEmailModalData.content ? 'html' : 'text');
       } catch (err) {
@@ -5246,10 +5414,12 @@ function _hasRuleForLog(log) {
     }
 
     function copyText(txt) {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(txt).then(() => showToast('Copied: ' + txt, 'success'));
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(txt)
+          .then(() => showToast('Copied: ' + txt, 'success'))
+          .catch(() => showToast('Failed to copy to clipboard', 'error'));
       } else {
-        showToast('Copied: ' + txt, 'success');
+        showToast('Clipboard copy is not available in this browser', 'warning');
       }
     }
 
@@ -5553,11 +5723,13 @@ function _hasRuleForLog(log) {
       const refMonth = _setPeriodDateInputs(periodKey);
       const now = new Date();
       const pad = n => String(n).padStart(2, '0');
+      let periodLbl = 'All Period';
 
       if (periodKey === 'selected_month') {
         const trendItem = monthlyTrendCache.find(m => m.month === refMonth);
         const mc = monthlyCategoriesCache[refMonth] || { income: [], expense: [] };
-        renderIeCategoryPies(mc.income || [], mc.expense || [], trendItem ? trendItem.label : refMonth, refMonth);
+        periodLbl = trendItem ? trendItem.label : refMonth;
+        renderIeCategoryPies(mc.income || [], mc.expense || [], periodLbl, refMonth);
       } else if (periodKey === 'last_3' || periodKey === 'last_6' || periodKey === 'last_12') {
         const count = periodKey === 'last_3' ? 3 : (periodKey === 'last_6' ? 6 : 12);
         const keys = [];
@@ -5566,10 +5738,29 @@ function _hasRuleForLog(log) {
           keys.push(dt.getFullYear() + '-' + pad(dt.getMonth() + 1));
         }
         const agg = _aggregateCategoriesForMonths(keys);
-        const lbl = periodKey === 'last_3' ? 'Last 3 Months' : (periodKey === 'last_6' ? 'Last 6 Months' : 'Last 12 Months');
-        renderIeCategoryPies(agg.income, agg.expense, lbl, '');
+        periodLbl = periodKey === 'last_3' ? 'Last 3 Months' : (periodKey === 'last_6' ? 'Last 6 Months' : 'Last 12 Months');
+        renderIeCategoryPies(agg.income, agg.expense, periodLbl, '');
       } else {
         renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
+      }
+
+      // Keep Filtered Transactions aligned with the active Category Breakdown tab when no specific category is selected
+      const activeIeTab = document.querySelector('.ie-pie-tab-btn[data-pie-scope="ie"].active');
+      const ieTabKey = activeIeTab ? activeIeTab.dataset.pieTab : '';
+      const hasCatFilter = Boolean(txAccountFilter || (Array.isArray(txAccountsFilter) && txAccountsFilter.length));
+      if (!hasCatFilter && (ieTabKey === 'income' || ieTabKey === 'expense')) {
+        const wantType = ieTabKey === 'income' ? 'Income' : 'Expense';
+        const wantLabel = ieTabKey === 'income' ? 'Income' : 'Expenditure';
+        txTypeFilter = wantType;
+        txTypeFilters = [wantType];
+        hideTagBreakdownCard();
+        _syncTxTypePillsUI();
+        _activateIeDrilldownIfNeeded(wantLabel + ' — ' + periodLbl, periodKey);
+        renderTxActiveFilters();
+        saveTxFilterState();
+      } else if (hasCatFilter) {
+        _activateIeDrilldownIfNeeded((txAccountLabel || txAccountFilter) + ' — ' + periodLbl, periodKey);
+        loadCategoryTagBreakdown(txAccountFilter || '', txAccountsFilter || [], txAccountLabel || txAccountFilter, txTypeFilter || 'Expense', refMonth || '');
       }
 
       loadTransactions(false);
@@ -5581,6 +5772,8 @@ function _hasRuleForLog(log) {
       txAccountLabel = '';
       txTypeFilter = '';
       txTypeFilters = [];
+      txSelectedTags = [];
+      hideTagBreakdownCard();
       const fromEl = document.getElementById('tx-from-date');
       const toEl = document.getElementById('tx-to-date');
       if (fromEl) fromEl.value = '';
@@ -5589,6 +5782,7 @@ function _hasRuleForLog(log) {
       if (titleEl) titleEl.textContent = 'Filtered Transactions';
       const selEl = document.getElementById('ie-drilldown-period-select');
       if (selEl) selEl.value = 'all';
+      if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
       _syncTxTypePillsUI();
       _syncTxAcctFilterUI();
       renderTxActiveFilters();
@@ -5616,11 +5810,23 @@ function _hasRuleForLog(log) {
       if (fromEl) fromEl.value = fromDate;
       if (toEl) toEl.value = toDate;
 
+      txAccountFilter = '';
+      txAccountsFilter = [];
+      txAccountLabel = '';
+      txSelectedTags = [];
       txTypeFilter = txType || '';
       txTypeFilters = txType ? [txType] : [];
+      if (typeof hideTagBreakdownCard === 'function') hideTagBreakdownCard();
+      if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
+      if (txType === 'Income' || txType === 'Expense') {
+        switchPieChartTab('ie', txType === 'Income' ? 'income' : 'expense', true);
+      }
       _syncTxTypePillsUI();
+      _syncTxAcctFilterUI();
+      renderTxActiveFilters();
+      saveTxFilterState();
 
-      _activateIeDrilldownIfNeeded((txType ? txType + ' — ' : '') + monthStr);
+      _activateIeDrilldownIfNeeded((txType === 'Expense' ? 'Expenditure' : (txType || '')) + (txType ? ' — ' : '') + monthStr, 'selected_month');
       loadTransactions(false);
     }
 
@@ -5904,7 +6110,7 @@ function _hasRuleForLog(log) {
       el.innerHTML = '<div class="ie-pie-wrap">' + svgHtml + legendHtml + '</div>';
     }
 
-    function switchPieChartTab(scope, tabKey) {
+    function switchPieChartTab(scope, tabKey, skipReload) {
       if (!scope || !tabKey) return;
       document.querySelectorAll('.ie-pie-tab-btn[data-pie-scope="' + scope + '"]').forEach(btn => {
         const isActive = btn.dataset.pieTab === tabKey;
@@ -5914,6 +6120,27 @@ function _hasRuleForLog(log) {
       document.querySelectorAll('.ie-pie-panel[data-pie-scope="' + scope + '"]').forEach(panel => {
         panel.hidden = panel.dataset.piePanel !== tabKey;
       });
+      if (scope === 'ie' && !skipReload && (tabKey === 'income' || tabKey === 'expense')) {
+        const wantType = tabKey === 'income' ? 'Income' : 'Expense';
+        const wantLabel = tabKey === 'income' ? 'Income' : 'Expenditure';
+        txAccountFilter = '';
+        txAccountsFilter = [];
+        txAccountLabel = '';
+        txSelectedTags = [];
+        txTypeFilter = wantType;
+        txTypeFilters = [wantType];
+        hideTagBreakdownCard();
+        if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
+        const periodKey = _applyDrilldownDates(activePieMonth);
+        const badgeEl = document.getElementById('ie-pie-period-badge');
+        const periodLabel = activePieMonth || (badgeEl && badgeEl.textContent && badgeEl.textContent !== '-' ? badgeEl.textContent : 'All Period');
+        _syncTxTypePillsUI();
+        _syncTxAcctFilterUI();
+        _activateIeDrilldownIfNeeded(wantLabel + ' — ' + periodLabel, periodKey);
+        renderTxActiveFilters();
+        saveTxFilterState();
+        loadTransactions(false);
+      }
       window.dispatchEvent(new Event('resize'));
     }
 
@@ -6224,6 +6451,7 @@ function _hasRuleForLog(log) {
       _activateIeDrilldownIfNeeded((label || accountName) + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
       renderTxActiveFilters();
       saveTxFilterState();
+      loadCategoryTagBreakdown(accountName, [], label || accountName, txType || 'Expense', monthStr || '');
       loadTransactions(false);
     }
 
@@ -6245,9 +6473,222 @@ function _hasRuleForLog(log) {
       _syncTxAcctFilterUI();
 
       _activateIeDrilldownIfNeeded(txAccountLabel + (monthStr ? ' (' + monthStr + ')' : ''), periodKey);
+      loadCategoryTagBreakdown('', accts, txAccountLabel, txType || 'Expense', monthStr || '');
       renderTxActiveFilters();
       saveTxFilterState();
       loadTransactions(false);
+    }
+
+    let _tagBreakdownContext = null;
+    let _tagBreakdownData = null;
+    let _tagBreakdownMode = 'combo';
+    let txTagMode = 'or';
+
+    function switchTagBreakdownMode(mode) {
+      _tagBreakdownMode = (mode === 'individual') ? 'individual' : 'combo';
+      document.querySelectorAll('#ie-tag-mode-pills .pill-btn').forEach(b => {
+        b.classList.toggle('active', b.dataset.tagView === _tagBreakdownMode);
+      });
+      if (_tagBreakdownData && _tagBreakdownContext) {
+        _renderTagBreakdownView(_tagBreakdownData, _tagBreakdownContext.txType);
+      }
+    }
+
+    function hideTagBreakdownCard() {
+      const card = document.getElementById('ie-tag-breakdown-card');
+      const clearBtn = document.getElementById('ie-tag-clear-btn');
+      if (card) card.style.display = 'none';
+      if (clearBtn) clearBtn.style.display = 'none';
+      _tagBreakdownContext = null;
+      _tagBreakdownData = null;
+      txTagMode = 'or';
+    }
+
+    function clearTagBreakdownFilter() {
+      txSelectedTags = [];
+      txTagMode = 'or';
+      if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
+      const clearBtn = document.getElementById('ie-tag-clear-btn');
+      if (clearBtn) clearBtn.style.display = 'none';
+      if (_tagBreakdownContext) {
+        const ctx = _tagBreakdownContext;
+        const periodKey = _applyDrilldownDates(ctx.monthStr);
+        _activateIeDrilldownIfNeeded(ctx.label + (ctx.monthStr ? ' (' + ctx.monthStr + ')' : ''), periodKey);
+      }
+      renderTxActiveFilters();
+      saveTxFilterState();
+      loadTransactions(false);
+    }
+
+    function drillDownCategoryTagCombo(tagsList, tagLabel) {
+      const list = Array.isArray(tagsList) ? tagsList.filter(Boolean) : [];
+      if (!list.length) return;
+      txSelectedTags = list;
+      txTagMode = list.length > 1 ? 'and' : 'or';
+      if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
+      const clearBtn = document.getElementById('ie-tag-clear-btn');
+      if (clearBtn) clearBtn.style.display = 'inline-flex';
+      if (_tagBreakdownContext) {
+        const ctx = _tagBreakdownContext;
+        const periodKey = _applyDrilldownDates(ctx.monthStr);
+        const suffix = ctx.monthStr ? ' (' + ctx.monthStr + ')' : '';
+        _activateIeDrilldownIfNeeded(ctx.label + ' · Tag: ' + (tagLabel || list.join(' + ')) + suffix, periodKey);
+      }
+      renderTxActiveFilters();
+      saveTxFilterState();
+      loadTransactions(false);
+    }
+
+    function drillDownCategoryTag(tagKey, tagLabel) {
+      drillDownCategoryTagCombo([tagKey], tagLabel);
+    }
+
+    function _renderTagBreakdownView(data, txType) {
+      const el = document.getElementById('ie-tag-breakdown-pie');
+      const noteEl = document.getElementById('ie-tag-breakdown-note');
+      if (!el) return;
+      const palette = txType === 'Income' ? IE_INC_COLORS : IE_EXP_COLORS;
+      const trueTotal = Number((data && data.total) || 0);
+
+      if (_tagBreakdownMode === 'individual') {
+        const indItems = (data && data.individual_items) || [];
+        if (noteEl) {
+          noteEl.textContent = (data && data.has_multi_tag_overlap)
+            ? '% of category total (' + fmtInr(trueTotal) + ') — tags can overlap'
+            : '% of category total (' + fmtInr(trueTotal) + ')';
+        }
+        if (!indItems.length || trueTotal <= 0) {
+          el.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No tagged breakdown in this period.</div>';
+          return;
+        }
+        el.innerHTML = '<div style="display:flex;flex-direction:column;gap:0.55rem;padding:0.25rem 0;">' + indItems.map((s, idx) => {
+          const col = s.is_untagged ? '#94a3b8' : palette[idx % palette.length];
+          const w = Math.max(2, Math.min(100, Number(s.pct || 0)));
+          return '<button type="button" data-tag="' + escHtml(s.tag) + '" data-label="' + escHtml(s.label) + '" ' +
+            'onclick="drillDownCategoryTag(this.dataset.tag, this.dataset.label)" ' +
+            'style="text-align:left;background:transparent;border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.7rem;cursor:pointer;display:flex;flex-direction:column;gap:0.32rem;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;font-size:0.82rem;">' +
+              '<span><strong style="color:var(--text-color);">' + escHtml(s.label) + '</strong> <span style="color:var(--text-muted);font-size:0.74rem;">(' + s.count + ' tx)</span></span>' +
+              '<span style="font-variant-numeric:tabular-nums;font-weight:700;color:var(--text-color);">' + escHtml(fmtInr(s.amount)) + ' <span style="color:var(--text-muted);font-weight:500;">(' + s.pct + '% of category)</span></span>' +
+            '</div>' +
+            '<div style="height:8px;background:var(--surface-muted,#e2e8f0);border-radius:999px;overflow:hidden;">' +
+              '<div style="height:100%;width:' + w.toFixed(1) + '%;background:' + col + ';border-radius:999px;"></div>' +
+            '</div>' +
+          '</button>';
+        }).join('') + '</div>';
+        return;
+      }
+
+      // Default: mutually-exclusive exact tag combinations (zero double counting, sums to 100%)
+      const items = (data && data.items) || [];
+      const allocTotal = Number((data && data.allocated_total) || 0);
+      if (noteEl) {
+        noteEl.textContent = (data && data.has_multi_tag_overlap)
+          ? 'Grouped by exact tag combination — sums to 100% (no double counting)'
+          : 'Tap a tag slice to filter transactions';
+      }
+      if (!items.length || allocTotal <= 0) {
+        el.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No tagged breakdown in this period.</div>';
+        return;
+      }
+
+      const slices = items.slice();
+      const cx = 90, cy = 90, R = 76, r = 46;
+      const polar = (rad, ang) => [cx + rad * Math.cos(ang), cy + rad * Math.sin(ang)];
+      let svgShapes = '';
+      let angle = -Math.PI / 2;
+
+      if (slices.length === 1) {
+        const s = slices[0];
+        const col = s.is_untagged ? '#94a3b8' : palette[0];
+        const midR = (R + r) / 2;
+        const sw = R - r;
+        svgShapes = '<circle class="pie-slice-btn" cx="' + cx + '" cy="' + cy + '" r="' + midR.toFixed(1) + '" fill="none" stroke="' + col + '" stroke-width="' + sw.toFixed(1) + '" ' +
+          'data-tags="' + escHtml(JSON.stringify(s.tags || [s.tag])) + '" data-label="' + escHtml(s.label) + '" ' +
+          'onclick="drillDownCategoryTagCombo(JSON.parse(this.dataset.tags || \'[]\'), this.dataset.label)">' +
+          '<title>' + escHtml(s.label + ': ' + fmtInr(s.amount) + ' (' + s.pct + '%)') + '</title></circle>';
+      } else {
+        slices.forEach((s, idx) => {
+          const frac = (Number(s.amount) || 0) / allocTotal;
+          if (frac <= 0) return;
+          const sweep = Math.min(frac * Math.PI * 2, Math.PI * 2 - 0.002);
+          const a0 = angle;
+          const a1 = angle + sweep;
+          angle = a1;
+          const [x0o, y0o] = polar(R, a0);
+          const [x1o, y1o] = polar(R, a1);
+          const [x1i, y1i] = polar(r, a1);
+          const [x0i, y0i] = polar(r, a0);
+          const largeArc = sweep > Math.PI ? 1 : 0;
+          const d = [
+            'M', x0o.toFixed(2), y0o.toFixed(2),
+            'A', R, R, 0, largeArc, 1, x1o.toFixed(2), y1o.toFixed(2),
+            'L', x1i.toFixed(2), y1i.toFixed(2),
+            'A', r, r, 0, largeArc, 0, x0i.toFixed(2), y0i.toFixed(2),
+            'Z'
+          ].join(' ');
+          const col = s.is_untagged ? '#94a3b8' : palette[idx % palette.length];
+          svgShapes += '<path class="pie-slice-btn" d="' + d + '" fill="' + col + '" stroke="#ffffff" stroke-width="1.5" ' +
+            'data-tags="' + escHtml(JSON.stringify(s.tags || [s.tag])) + '" data-label="' + escHtml(s.label) + '" ' +
+            'onclick="drillDownCategoryTagCombo(JSON.parse(this.dataset.tags || \'[]\'), this.dataset.label)">' +
+            '<title>' + escHtml(s.label + ': ' + fmtInr(s.amount) + ' (' + s.pct + '%, ' + s.count + ' tx)') + '</title></path>';
+        });
+      }
+
+      const svgHtml = '<svg class="ie-pie-svg" viewBox="0 0 180 180" role="img" aria-label="Breakdown by Tag">' +
+        svgShapes +
+        '<text x="' + cx + '" y="' + (cy - 5) + '" text-anchor="middle" font-size="11" font-weight="600" fill="#64748b" font-family="system-ui,sans-serif">Total</text>' +
+        '<text x="' + cx + '" y="' + (cy + 13) + '" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a" font-family="system-ui,sans-serif">' + escHtml(fmtCompactInr(trueTotal || allocTotal)) + '</text>' +
+      '</svg>';
+
+      const legendHtml = '<div class="ie-pie-legend">' + slices.map((s, idx) => {
+        const col = s.is_untagged ? '#94a3b8' : palette[idx % palette.length];
+        return '<button type="button" class="ie-pie-legend-item" data-tags="' + escHtml(JSON.stringify(s.tags || [s.tag])) + '" data-label="' + escHtml(s.label) + '" ' +
+          'onclick="drillDownCategoryTagCombo(JSON.parse(this.dataset.tags || \'[]\'), this.dataset.label)">' +
+          '<span class="ie-pie-lbl"><span class="trend-dot" style="background:' + col + ';flex-shrink:0;"></span><span class="ie-pie-lbl-text">' + escHtml(s.label) + ' <span style="color:var(--text-muted);font-weight:400;font-size:0.75rem;">(' + s.count + ')</span></span></span>' +
+          '<span class="ie-pie-amt">' + escHtml(fmtInr(s.amount)) + ' (' + s.pct + '%)</span>' +
+        '</button>';
+      }).join('') + '</div>';
+
+      el.innerHTML = '<div class="ie-pie-wrap">' + svgHtml + legendHtml + '</div>';
+    }
+
+    async function loadCategoryTagBreakdown(account, accountsList, label, txType, monthStr) {
+      const card = document.getElementById('ie-tag-breakdown-card');
+      const titleEl = document.getElementById('ie-tag-breakdown-title');
+      const badgeEl = document.getElementById('ie-tag-breakdown-badge');
+      const el = document.getElementById('ie-tag-breakdown-pie');
+      const clearBtn = document.getElementById('ie-tag-clear-btn');
+      if (!card || !el) return;
+
+      _tagBreakdownContext = { account: account || '', accountsList: accountsList || [], label: label || account || 'Category', txType: txType || 'Expense', monthStr: monthStr || '' };
+      if (titleEl) titleEl.textContent = 'Tag Breakdown: ' + (label || account || 'Category');
+      const ieBadge = document.getElementById('ie-pie-period-badge');
+      if (badgeEl) badgeEl.textContent = monthStr || (ieBadge && ieBadge.textContent && ieBadge.textContent !== '-' ? ieBadge.textContent : 'All Period');
+      if (clearBtn) clearBtn.style.display = (Array.isArray(txSelectedTags) && txSelectedTags.length) ? 'inline-flex' : 'none';
+      card.style.display = 'block';
+      el.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">Loading tag breakdown...</div>';
+
+      const fromEl = document.getElementById('tx-from-date');
+      const toEl = document.getElementById('tx-to-date');
+      const params = { tx_type: txType || 'Expense' };
+      if (account) params.account = account;
+      if (Array.isArray(accountsList) && accountsList.length) params.accounts = accountsList.join(',');
+      if (fromEl && fromEl.value) params.from_date = fromEl.value;
+      if (toEl && toEl.value) params.to_date = toEl.value;
+
+      try {
+        const res = await fetch(apiUrl('get_category_tag_breakdown', params), { credentials: 'same-origin' });
+        const json = await res.json();
+        if (!res.ok || json.exc) {
+          el.innerHTML = '<div style="color:var(--danger-text);font-size:0.82rem;">Failed to load tag breakdown.</div>';
+          return;
+        }
+        _tagBreakdownData = json.message || {};
+        _renderTagBreakdownView(_tagBreakdownData, txType || 'Expense');
+      } catch (e) {
+        el.innerHTML = '<div style="color:var(--danger-text);font-size:0.82rem;">Network error loading tag breakdown.</div>';
+      }
     }
 
     function renderTopCategories(cats) {
@@ -6786,6 +7227,7 @@ function _hasRuleForLog(log) {
 
       // Tags filter
       txSelectedTags = Array.isArray(opts.tags) ? opts.tags.slice() : [];
+      txTagMode = opts.tagMode || 'or';
       const tagInput = document.getElementById('tx-tag-filter');
       if (tagInput) {
         tagInput.value = '';
@@ -6797,12 +7239,15 @@ function _hasRuleForLog(log) {
       // Search & Needs Review
       const searchEl = document.getElementById('tx-search');
       if (searchEl) searchEl.value = opts.search || '';
-      window._txNeedsReviewOnly = false;
+      window._txNeedsReviewOnly = Boolean(opts.needsReview);
       const nrBtn = document.getElementById('tx-needs-review-btn');
       if (nrBtn) {
-        nrBtn.classList.remove('btn-primary');
-        nrBtn.classList.add('btn-outline');
+        nrBtn.classList.toggle('btn-primary', window._txNeedsReviewOnly);
+        nrBtn.classList.toggle('btn-outline', !window._txNeedsReviewOnly);
+        nrBtn.textContent = window._txNeedsReviewOnly ? 'Needs Review ✓' : 'Needs Review';
       }
+      const markAllBtn = document.getElementById('tx-mark-all-reviewed-btn');
+      if (markAllBtn) markAllBtn.style.display = window._txNeedsReviewOnly ? 'inline-flex' : 'none';
 
       // Dates
       const fromEl = document.getElementById('tx-from-date');
@@ -7010,6 +7455,8 @@ function _hasRuleForLog(log) {
           tx_types: JSON.stringify(txTypeFilters),
           tag: txSelectedTags.length === 1 ? txSelectedTags[0] : '',
           tags: JSON.stringify(txSelectedTags),
+          tag_mode: (typeof txTagMode !== 'undefined' && txTagMode) ? txTagMode : 'or',
+          needs_review: window._txNeedsReviewOnly ? 1 : 0,
           limit: TX_LIMIT,
           offset: txOffset
         };
@@ -7063,16 +7510,25 @@ function _hasRuleForLog(log) {
           listEl.insertAdjacentHTML('beforeend', frag);
         }
 
+        if (typeof window.applyNeedsReviewDomFilter === 'function' && window._txNeedsReviewOnly) {
+          window.applyNeedsReviewDomFilter();
+        }
         if (typeof updateTxMobileFilterBadge === 'function') updateTxMobileFilterBadge();
 
-        // Mirror latest 10 unfiltered rows into the calm Home Recent Transactions card
+        // Mirror latest 10 unfiltered rows into the calm Home Recent Transactions card (without bulk checkboxes)
+        const _cloneWithoutBulkChk = (nodes) => nodes.map(el => {
+          const clone = el.cloneNode(true);
+          clone.querySelectorAll('.tx-bulk-chk').forEach(chk => chk.remove());
+          return clone.outerHTML;
+        }).join('');
+
         const homeRecentEl = document.getElementById('home-recent-tx-list');
         if (homeRecentEl && !append) {
-          const isDefaultUnfiltered = !txTypeFilter && !(Array.isArray(txTypeFilters) ? txTypeFilters.length : 0) && !_getTxActiveAccountNames().length && !(document.getElementById('tx-search') || {}).value && !(document.getElementById('tx-from-date') || {}).value && !(document.getElementById('tx-to-date') || {}).value && !(Array.isArray(txSelectedTags) ? txSelectedTags.length : 0);
-          if (isDefaultUnfiltered || homeRecentEl.querySelector('.skeleton-card') || homeRecentEl.textContent.includes('Loading recent transactions')) {
+          const isDefaultUnfiltered = !txTypeFilter && !(Array.isArray(txTypeFilters) ? txTypeFilters.length : 0) && !_getTxActiveAccountNames().length && !(document.getElementById('tx-search') || {}).value && !(document.getElementById('tx-from-date') || {}).value && !(document.getElementById('tx-to-date') || {}).value && !(Array.isArray(txSelectedTags) ? txSelectedTags.length : 0) && !window._txNeedsReviewOnly;
+          if (isDefaultUnfiltered) {
             const topCards = Array.from(listEl.children).slice(0, 10);
             homeRecentEl.innerHTML = topCards.length
-              ? topCards.map(el => el.outerHTML).join('')
+              ? _cloneWithoutBulkChk(topCards)
               : '<div style="color:var(--text-muted);padding:1rem;text-align:center;font-size:0.84rem;">No recent transactions yet.</div>';
           }
         }
@@ -7080,7 +7536,7 @@ function _hasRuleForLog(log) {
         const ieCard = document.getElementById('ie-drilldown-tx-card');
         const ieList = document.getElementById('ie-drilldown-tx-list');
         if (ieCard && ieList && ieCard.style.display !== 'none') {
-          ieList.innerHTML = listEl.innerHTML;
+          ieList.innerHTML = _cloneWithoutBulkChk(Array.from(listEl.children));
         }
 
         txOffset += items.length;
@@ -7147,9 +7603,10 @@ function _hasRuleForLog(log) {
       for (const file of files) {
         const fd = new FormData();
         fd.append('voucher_no', voucherNo);
+        if (PORTAL_COMPANY) fd.append('company', PORTAL_COMPANY);
         fd.append('file', file);
         try {
-          const res = await fetch('/api/method/family_erp.api.portal.upload_transaction_attachment', {
+          const res = await fetch(apiUrl('upload_transaction_attachment'), {
             method: 'POST',
             headers: { 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
             credentials: 'same-origin',
@@ -7169,14 +7626,16 @@ function _hasRuleForLog(log) {
     }
 
     function openAttachmentLightbox(url, title) {
+      const safe = safeUrl(url);
+      if (!safe) { showToast('Invalid attachment URL', 'error'); return; }
       const lb = document.getElementById('att-lightbox');
       const img = document.getElementById('att-lightbox-img');
       const ttl = document.getElementById('att-lightbox-title');
       const lnk = document.getElementById('att-lightbox-open');
       if (!lb || !img) return;
-      img.src = url;
+      img.src = safe;
       if (ttl) ttl.textContent = title || 'Receipt';
-      if (lnk) lnk.href = url;
+      if (lnk) lnk.href = safe;
       lb.classList.add('open');
     }
 
@@ -7203,12 +7662,17 @@ function _hasRuleForLog(log) {
           return;
         }
         wrap.innerHTML = '<div class="att-grid">' + items.map(f => {
-          const url = f.file_url || '#';
+          const url = safeUrl(f.file_url || '');
           const fname = f.file_name || f.name;
           const isImg = _isImageFile(fname) || _isImageFile(url);
-          const preview = isImg
-            ? '<img class="att-thumb" src="' + escHtml(url) + '" alt="' + escHtml(fname) + '" data-url="' + escHtml(url) + '" data-name="' + escHtml(fname) + '" onclick="openAttachmentLightbox(this.dataset.url, this.dataset.name)">'
-            : '<a class="att-file-icon" href="' + escHtml(url) + '" target="_blank" rel="noopener">' + escHtml((fname.split('.').pop() || 'FILE').toUpperCase()) + '</a>';
+          const preview = url
+            ? (isImg
+              ? '<img class="att-thumb" src="' + escHtml(url) + '" alt="' + escHtml(fname) + '" data-url="' + escHtml(url) + '" data-name="' + escHtml(fname) + '" onclick="openAttachmentLightbox(this.dataset.url, this.dataset.name)">'
+              : '<a class="att-file-icon" href="' + escHtml(url) + '" target="_blank" rel="noopener">' + escHtml((fname.split('.').pop() || 'FILE').toUpperCase()) + '</a>')
+            : '<span class="att-file-icon">' + escHtml((fname.split('.').pop() || 'FILE').toUpperCase()) + '</span>';
+          const openLink = url
+            ? '<a href="' + escHtml(url) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600;">Open</a>'
+            : '<span style="color:var(--text-muted);">Invalid URL</span>';
           const delBtn = CAN_WRITE
             ? '<button type="button" class="att-del-btn" data-fid="' + escHtml(f.name) + '" data-fname="' + escHtml(fname) + '" onclick="deleteTxAttachment(this.dataset.fid, this.dataset.fname)">Delete</button>'
             : '';
@@ -7216,7 +7680,7 @@ function _hasRuleForLog(log) {
             preview +
             '<div class="att-name" title="' + escHtml(fname) + '">' + escHtml(fname) + '</div>' +
             '<div class="att-actions">' +
-              '<a href="' + escHtml(url) + '" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:none;font-weight:600;">Open</a>' +
+              openLink +
               delBtn +
             '</div>' +
           '</div>';
@@ -7241,11 +7705,11 @@ function _hasRuleForLog(log) {
     async function deleteTxAttachment(fileId, fileName) {
       if (!(await portalConfirm('Delete attachment "' + fileName + '"?'))) return;
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.delete_transaction_attachment', {
+        const res = await fetch(apiUrl('delete_transaction_attachment'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
-          body: JSON.stringify({ file_name: fileId })
+          body: JSON.stringify({ file_name: fileId, company: PORTAL_COMPANY })
         });
         const json = await res.json();
         if (!res.ok || json.exc) {
@@ -8074,6 +8538,7 @@ function _hasRuleForLog(log) {
       const isFam = txDetailEditType === 'Family';
       try {
         const editBody = {
+          company: PORTAL_COMPANY,
           voucher: document.getElementById('txd-edit-voucher').value,
           posting_date: document.getElementById('txd-edit-date').value,
           amount: amt,
@@ -8088,7 +8553,7 @@ function _hasRuleForLog(log) {
           refund_of_voucher: document.getElementById('txd-edit-is-refund')?.checked ? (document.getElementById('txd-edit-refund-of')?.value || '') : ''
         };
         if (splitRes.enabled && splitRes.splits) editBody.splits = JSON.stringify(splitRes.splits);
-        const res = await fetch('/api/method/family_erp.api.portal.update_transaction', {
+        const res = await fetch(apiUrl('update_transaction'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -8182,16 +8647,32 @@ function _hasRuleForLog(log) {
         return;
       }
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.create_transaction', {
+        const opts = (typeof ensureFormOptions === 'function') ? await ensureFormOptions() : formOptionsCache;
+        const allAccts = [].concat(
+          (opts && opts.bank_cash) || [],
+          (opts && opts.expense) || [],
+          (opts && opts.income) || [],
+          (opts && opts.other_assets_liabilities) || []
+        );
+        const rewardAcct = allAccts.find(a =>
+          /reward\s+points\s+passed/i.test(String(a.account_name || '')) ||
+          /reward\s+points\s+passed/i.test(String(a.name || ''))
+        );
+        if (!rewardAcct || !rewardAcct.name) {
+          showToast('No "Reward Points Passed" account found for ' + (PORTAL_COMPANY || 'this company') + '. Please create one first.', 'warning');
+          return;
+        }
+        const res = await fetch(apiUrl('create_transaction'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
           body: JSON.stringify({
+            company: PORTAL_COMPANY,
             tx_type: 'Family',
             family_company: tx.family_company,
             family_tx_type: 'Refund on Behalf',
             amount: benefitAmt,
-            from_account: 'Reward Points Passed - FH',
+            from_account: rewardAcct.name,
             to_account: '',
             posting_date: tx.posting_date || localIsoDate(),
             description: 'Reward points benefit passed on (re: ' + tx.name + ')',
@@ -8261,11 +8742,11 @@ function _hasRuleForLog(log) {
       if (!vno) return;
       if (!(await portalConfirm('Delete transaction ' + vno + '? This will cancel and reverse its ledger entries.'))) return;
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.delete_transaction', {
+        const res = await fetch(apiUrl('delete_transaction'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
-          body: JSON.stringify({ voucher: vno })
+          body: JSON.stringify({ voucher: vno, company: PORTAL_COMPANY })
         });
         const json = await res.json();
         if (!res.ok || json.exc || !json.message || !json.message.ok) {
@@ -9822,7 +10303,7 @@ function _hasRuleForLog(log) {
       }
       el.innerHTML = filtered.map(a => {
         const isPinned = pinnedSet.has(a.name);
-        const pinBtn = '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); togglePinAccount(this.dataset.acct)">' + (isPinned ? 'Pinned' : 'Pin') + '</button>';
+        const pinBtn = '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" title="' + (isPinned ? 'Unpin account' : 'Pin account to top &amp; Home Key Accounts') + '" onclick="event.stopPropagation(); togglePinAccount(this.dataset.acct)">' + (isPinned ? '&#128204; Pinned' : '&#128204; Pin') + '</button>';
         const adjBtn = CAN_WRITE
           ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
             '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openAdjustModal(this.dataset.acct)">Adjust</button>'
@@ -10668,8 +11149,8 @@ function _hasRuleForLog(log) {
         const res = await fetch(apiUrl('get_automation_rules'), { credentials: 'same-origin' });
         const json = await res.json();
         const data = json.message;
-        if (!data || !data.groups) {
-          if (box) box.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">Unable to load automation rules.</div>';
+        if (!res.ok || json.exc || !data || !data.groups) {
+          if (box) box.innerHTML = '<div style="color:var(--danger-text);font-size:0.85rem;">Unable to load automation rules' + (res.status === 403 ? ' (permission denied).' : '.') + '</div>';
           return;
         }
         rulesLoadedOnce = true;
@@ -12321,15 +12802,15 @@ function _hasRuleForLog(log) {
       }
     }
   </script>
-  <script src="/assets/family_erp/js/portal_core.js?v=2"></script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=27"></script>
+  <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=28"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=7"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_tier2.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=12"></script>
+  <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=7"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=6"></script>
-  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=5"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=6"></script>
 </body>
 </html>

@@ -15,7 +15,11 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	is_clearing_account_name as _is_clearing_account_name,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -70,23 +74,29 @@ def save_reward_card(card_json):
 	if not name:
 		frappe.throw(_("Card name is required."))
 	cid = str(d.get("id") or "").strip() or uuid.uuid4().hex[:10]
-	cards = _rd(_rewards_key(company), [])
-	existing = next((x for x in cards if x.get("id") == cid), None)
-	entry = {
-		"id": cid,
-		"name": name[:60],
-		"program": str(d.get("program") or "Reward Points")[:40],
-		"points": round(max(0.0, flt(d.get("points"))), 1),
-		"value_per_point": round(max(0.01, flt(d.get("value_per_point") or 0.25)), 4),
-		"expiry_date": str(d.get("expiry_date") or "")[:10],
-		"history": (existing.get("history") if existing else []) or [],
-	}
-	if existing:
-		cards[cards.index(existing)] = entry
-	else:
-		cards.append(entry)
-	_wr(_rewards_key(company), cards)
-	return {"ok": True, "card": entry}
+	entry_holder = {}
+
+	def _updater(cur):
+		cards = cur if isinstance(cur, list) else []
+		existing = next((x for x in cards if x.get("id") == cid), None)
+		entry = {
+			"id": cid,
+			"name": name[:60],
+			"program": str(d.get("program") or "Reward Points")[:40],
+			"points": round(max(0.0, flt(d.get("points"))), 1),
+			"value_per_point": round(max(0.01, flt(d.get("value_per_point") or 0.25)), 4),
+			"expiry_date": str(d.get("expiry_date") or "")[:10],
+			"history": (existing.get("history") if existing else []) or [],
+		}
+		if existing:
+			cards[cards.index(existing)] = entry
+		else:
+			cards.append(entry)
+		entry_holder["card"] = entry
+		return cards
+
+	_locked_update_default_json(_rewards_key(company), _updater, default=[])
+	return {"ok": True, "card": entry_holder["card"]}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -94,21 +104,28 @@ def log_reward_points(card_id, delta, entry_type="earn", note=""):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	cards = _rd(_rewards_key(company), [])
-	card = next((x for x in cards if x.get("id") == str(card_id or "").strip()), None)
-	if not card:
-		frappe.throw(_("Reward card not found."), frappe.DoesNotExistError)
 	raw_d = abs(flt(delta))
 	etype = str(entry_type or "earn").lower()
 	if etype not in ("earn", "redeem", "expire"):
 		frappe.throw(_("Invalid reward entry type."))
 	signed = raw_d if etype == "earn" else -raw_d
-	card["points"] = round(max(0.0, flt(card.get("points")) + signed), 1)
-	hist = card.setdefault("history", [])
-	hist.insert(0, {"date": str(today()), "type": etype, "delta": round(signed, 1), "note": str(note or "")[:80]})
-	card["history"] = hist[:20]
-	_wr(_rewards_key(company), cards)
-	return {"ok": True, "card": card}
+	target_id = str(card_id or "").strip()
+	updated_holder = {}
+
+	def _updater(cur):
+		cards = cur if isinstance(cur, list) else []
+		card = next((x for x in cards if x.get("id") == target_id), None)
+		if not card:
+			frappe.throw(_("Reward card not found."), frappe.DoesNotExistError)
+		card["points"] = round(max(0.0, flt(card.get("points")) + signed), 1)
+		hist = card.setdefault("history", [])
+		hist.insert(0, {"date": str(today()), "type": etype, "delta": round(signed, 1), "note": str(note or "")[:80]})
+		card["history"] = hist[:20]
+		updated_holder["card"] = card
+		return cards
+
+	_locked_update_default_json(_rewards_key(company), _updater, default=[])
+	return {"ok": True, "card": updated_holder["card"]}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -116,8 +133,12 @@ def delete_reward_card(card_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	cards = [x for x in _rd(_rewards_key(company), []) if x.get("id") != str(card_id or "").strip()]
-	_wr(_rewards_key(company), cards)
+	target_id = str(card_id or "").strip()
+	_locked_update_default_json(
+		_rewards_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != target_id],
+		default=[],
+	)
 	return {"ok": True}
 
 
@@ -206,7 +227,8 @@ def compute_fifo_gains(lots):
 		if tp == "Dividend":
 			dividends += amt
 		elif tp == "Buy":
-			buy_queues.setdefault(sym, []).append([qty, price, dt])
+			eff_price = price if price > 0 else (amt / qty if qty > 0 else 0.0)
+			buy_queues.setdefault(sym, []).append([qty, eff_price, dt])
 		elif tp == "Sell":
 			eff_price = price if price > 0 else (amt / qty if qty > 0 else 0.0)
 			rem = qty
@@ -238,7 +260,13 @@ def get_portfolio_analytics():
 	company, can_write = _resolve_portal_company()
 	lots = _rd(_lots_key(company), [])
 	holdings = _rd(f"family_holdings::{company}", [])
-	cur_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
+	lot_symbols = {str(l.get("symbol") or "").strip().upper() for l in lots if str(l.get("symbol") or "").strip()}
+	matched_cur_val = sum(
+		flt(h.get("current_value"))
+		for h in holdings
+		if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in lot_symbols
+	)
+	total_holdings_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
 	fifo = compute_fifo_gains(lots)
 
 	cfs = []
@@ -250,15 +278,16 @@ def get_portfolio_analytics():
 			cfs.append((dt, -abs(amt)))
 		else:
 			cfs.append((dt, abs(amt)))
-	if cur_val > 0 and cfs:
-		cfs.append((getdate(today()), cur_val))
+	if matched_cur_val > 0 and cfs:
+		cfs.append((getdate(today()), matched_cur_val))
 	xirr_pct = compute_xirr(cfs)
 
 	return {
 		"ok": True,
 		"can_write": can_write,
 		"lots": sorted(lots, key=lambda x: str(x.get("date") or ""), reverse=True)[:100],
-		"current_holdings_value": round(cur_val, 2),
+		"current_holdings_value": round(total_holdings_val, 2),
+		"matched_holdings_value": round(matched_cur_val, 2),
 		"xirr_pct": xirr_pct,
 		**fifo,
 	}
@@ -276,6 +305,8 @@ def save_investment_lot(lot_json):
 	units = round(max(0.0, flt(d.get("units"))), 4)
 	price = round(max(0.0, flt(d.get("price"))), 4)
 	amt = round(max(0.0, flt(d.get("amount"))) or (units * price), 2)
+	if price <= 0 and units > 0 and amt > 0:
+		price = round(amt / units, 4)
 	lot_type = str(d.get("lot_type") or "Buy").title()
 	if lot_type not in ("Buy", "Sell", "Dividend"):
 		frappe.throw(_("Invalid lot type."))
@@ -289,13 +320,17 @@ def save_investment_lot(lot_json):
 		"amount": amt,
 		"notes": str(d.get("notes") or "")[:120],
 	}
-	lots = _rd(_lots_key(company), [])
-	idx = next((i for i, x in enumerate(lots) if x.get("id") == entry["id"]), None)
-	if idx is not None:
-		lots[idx] = entry
-	else:
-		lots.append(entry)
-	_wr(_lots_key(company), lots)
+
+	def _updater(cur):
+		lots = cur if isinstance(cur, list) else []
+		idx = next((i for i, x in enumerate(lots) if x.get("id") == entry["id"]), None)
+		if idx is not None:
+			lots[idx] = entry
+		else:
+			lots.append(entry)
+		return lots
+
+	_locked_update_default_json(_lots_key(company), _updater, default=[])
 	return {"ok": True, "lot": entry}
 
 
@@ -304,8 +339,12 @@ def delete_investment_lot(lot_id):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	lots = [x for x in _rd(_lots_key(company), []) if x.get("id") != str(lot_id or "").strip()]
-	_wr(_lots_key(company), lots)
+	target_id = str(lot_id or "").strip()
+	_locked_update_default_json(
+		_lots_key(company),
+		lambda cur: [x for x in (cur if isinstance(cur, list) else []) if x.get("id") != target_id],
+		default=[],
+	)
 	return {"ok": True}
 
 
@@ -393,19 +432,34 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 		default_bank = frappe.db.get_value("Company", company, "default_bank_account")
 		default_cash = frappe.db.get_value("Company", company, "default_cash_account")
 		for cand in (default_bank, default_cash):
-			if cand and frappe.db.exists(
+			if not cand:
+				continue
+			cand_meta = frappe.db.get_value(
 				"Account",
-				{"name": cand, "company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+				cand,
+				["name", "account_name", "company", "is_group", "disabled", "account_type"],
+				as_dict=True,
+			)
+			if (
+				cand_meta
+				and cand_meta.company == company
+				and not cand_meta.is_group
+				and not cand_meta.disabled
+				and cand_meta.account_type in ("Bank", "Cash")
+				and not _is_clearing_account_name(cand_meta.account_name)
 			):
 				funding_acct = cand
 				break
 	if not funding_acct:
-		funding_acct = frappe.db.get_value(
+		for a in frappe.get_all(
 			"Account",
-			{"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-			"name",
+			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			fields=["name", "account_name"],
 			order_by="name asc",
-		)
+		):
+			if not _is_clearing_account_name(a.account_name):
+				funding_acct = a.name
+				break
 	if not funding_acct:
 		frappe.throw(_("No Bank/Cash funding account found for {0}.").format(company))
 

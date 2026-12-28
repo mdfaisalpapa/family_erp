@@ -13,7 +13,7 @@ _AU_CC_MON_YR_DC_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _AXIS_CC_TX_LINE_RE = re.compile(
-    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Dr|Cr)$",
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Dr|Cr)(?:\s+.*)?$",
     flags=re.IGNORECASE,
 )
 _AXIS_CC_CARD_NO_RE = re.compile(
@@ -21,11 +21,11 @@ _AXIS_CC_CARD_NO_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _SC_CC_TX_LINE_RE = re.compile(
-    r"^(?P<date>\d{6})\s+(?P<body>.+?)\s+(?P<ref>[0-9]{15,})\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3})\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
+    r"^(?P<date>\d{6})\s+(?P<body>.+?)(?:\s+(?P<ref>[0-9]{15,}))?(?:\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3}))?\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
     flags=re.IGNORECASE,
 )
 _SC_CC_BILLDESK_LINE_RE = re.compile(
-    r"^(?P<date>\d{6})\s+(?P<ref>[0-9A-Z]+)\s*-\s*(?P<body>.+?)\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3})\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
+    r"^(?P<date>\d{6})\s+(?P<ref>[0-9A-Z]+)\s*-\s*(?P<body>.+?)(?:\s+(?P<rewards>-?\d+(?:\.\d+)?)\s+(?P<code>\d{3}))?\s+(?P<amt>[0-9,]+\.\d{2})(?:\s+(?P<cr>CR))?$",
     flags=re.IGNORECASE,
 )
 _SC_CC_CARD_NO_RE = re.compile(
@@ -33,14 +33,18 @@ _SC_CC_CARD_NO_RE = re.compile(
     flags=re.IGNORECASE,
 )
 _DBS_CC_TX_LINE_RE = re.compile(
-    r"^(?P<date>\d{2}-\d{2}-\d{4})\s+(?P<ref>[0-9A-Z]+)\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Cr|Dr)(?:\s+.*)?$",
+    r"^(?P<date>\d{2}-\d{2}-\d{4})\s+(?:(?P<ref>(?=[0-9A-Z\-/]*\d)[0-9A-Z\-/]{4,})\s+)?(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Cr|Dr)(?:\s+.*)?$",
     flags=re.IGNORECASE,
 )
 _CANARA_BANK_TX_LINE_RE = re.compile(
-    r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+(?:(?P<body>.*?)\s+)?(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
+    r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+(?:(?P<body>.*?)\s+)?(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})(?:\s*(?P<bal_dc>Cr|Dr))?$",
+    flags=re.IGNORECASE,
 )
 _HDFC_BANK_TX_LINE_RE = re.compile(
-    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<wd>[\d,]+\.\d{2})\s+(?P<dep>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<wd>-|[\d,]+\.\d{2})\s+(?P<dep>-|[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
+)
+_HDFC_BANK_SINGLE_AMT_RE = re.compile(
+    r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"
 )
 _HDFC_TX_LINE_RE = re.compile(
     r"^(?P<date>\d{2}/\d{2}/\d{4})\|\s*(?P<time>\d{2}:\d{2})\s+(?P<body>.+?)\s+(?:(?P<sign>[+-])\s*)?C\s*(?P<amt>[0-9,]+(?:\.[0-9]{1,2})?)\s+[a-zA-Z0-9]+$"
@@ -125,8 +129,21 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
                         not _HDFC_TX_LINE_RE.match(prev)
                         and not prev.startswith("Page ")
                         and "CKYC ID" not in prev
-                        and not any(h in prev.upper() for h in ("TRANSACTIONS TOTAL", "REWARDS PROGRAM", "GST SUMMARY", "IMPORTANT INFORMATION", "OFFERS ON YOUR CARD", "DATE & TIME", "PAYMENTS/CREDITS"))
+                        and not any(
+                            h in prev.upper()
+                            for h in (
+                                "TRANSACTIONS TOTAL", "REWARDS PROGRAM", "GST SUMMARY",
+                                "IMPORTANT INFORMATION", "OFFERS ON YOUR CARD", "DATE & TIME",
+                                "PAYMENTS/CREDITS", "STATEMENT", "ACCOUNT", "CREDIT LIMIT",
+                                "PAYMENT DUE", "MINIMUM", "CUSTOMER", "SUMMARY", "ADDRESS",
+                                "EMAIL", "MOBILE", "TOTAL AMOUNT", "CARD NUMBER", "OPENING BALANCE",
+                            )
+                        )
                         and not (prev.isupper() and len(prev.split()) <= 5 and "(REF#" not in prev.upper())
+                        and not (
+                            "(REF#" not in prev.upper()
+                            and bool(re.match(r"^[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3}$", prev))
+                        )
                     )
                     if is_prev_fragment:
                         clean_prev = re.sub(r"\s+[+-]\s+\d+(?:\.\d+)?\s*$", "", prev).strip()
@@ -138,11 +155,11 @@ def _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=None):
 
                 upper_body = body.upper()
                 has_plus_prefix = bool(re.match(r"^\+\s+", body))
+                has_debit_kw = any(k in upper_body for k in ("REVERSAL", "FEE", "CHARGE"))
                 is_credit = (
                     m.group("sign") == "+"
                     or has_plus_prefix
-                    or "BPPY PYMT" in upper_body
-                    or "CREDIT CARD PAYMENT" in upper_body
+                    or (("BPPY PYMT" in upper_body or "CREDIT CARD PAYMENT" in upper_body) and not has_debit_kw)
                     or upper_body.startswith("REV ")
                     or upper_body.startswith("REF ")
                 )
@@ -230,11 +247,13 @@ def _extract_hdfc_infinia_reward_row(pages_text, rule):
     if rp_idx is None:
         return None
 
-    opening = earned = disbursed = lapsed = None
+    opening = earned = disbursed = lapsed = closing_opt = None
     for k in range(rp_idx + 1, min(rp_idx + 5, len(lines))):
-        m_nums = re.match(r"^([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)$", lines[k])
+        m_nums = re.match(r"^(-?[\d,]+)\s+(-?[\d,]+)\s+(-?[\d,]+)\s+(-?[\d,]+)(?:\s+(-?[\d,]+))?$", lines[k])
         if m_nums:
-            opening, earned, disbursed, lapsed = (int(x.replace(",", "")) for x in m_nums.groups())
+            opening, earned, disbursed, lapsed = (int(x.replace(",", "")) for x in m_nums.groups()[:4])
+            if m_nums.group(5) is not None:
+                closing_opt = int(m_nums.group(5).replace(",", ""))
             break
     if earned is None:
         return None
@@ -253,7 +272,7 @@ def _extract_hdfc_infinia_reward_row(pages_text, rule):
         "amount": float(abs(net_points)),
         "narration": f"HDFC Infinia Reward Points{' Reversal' if is_reversal else ''} ({stmt_lbl}): {detail} = {net_points:,} pts",
         "reference_no": f"INFINIA-RP-{stmt_date}",
-        "balance_after": float(opening + earned - disbursed - lapsed),
+        "balance_after": float(closing_opt if closing_opt is not None else (opening + earned - disbursed - lapsed)),
         "target_account": wallet_acct,
         "suggested_account": income_acct,
     }
@@ -416,6 +435,7 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
     extracted = []
     detected_suffixes = []
     current_suffix = None
+    in_credits_section = False
 
     for page_txt in (pages_text or []):
         if not page_txt or not page_txt.strip():
@@ -432,7 +452,6 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
         if override and override.get("skip"):
             continue
 
-        in_credits_section = False
         for raw_ln in page_txt.splitlines():
             ln = raw_ln.strip()
             if not ln:
@@ -517,6 +536,9 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
         item["narration"] = body[:240]
         extracted.append(item)
 
+    in_table = False
+    current_item = None
+    prev_bal = None
     for page_txt in (pages_text or []):
         if not page_txt or not page_txt.strip():
             continue
@@ -525,13 +547,16 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
             if detected not in detected_suffixes:
                 detected_suffixes.append(detected)
             if mappings:
+                if detected != current_suffix:
+                    _flush(current_item)
+                    current_item = None
+                    prev_bal = None
+                    in_table = False
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
         if override and override.get("skip"):
             continue
 
-        in_table = False
-        current_item = None
         for raw_ln in page_txt.splitlines():
             ln = raw_ln.strip()
             if not ln:
@@ -547,28 +572,54 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
                 current_item = None
                 in_table = False
                 break
+            if up.startswith("PAGE ") or "STATEMENT OF ACCOUNT" in up or up.startswith("ACCOUNT NO"):
+                continue
 
             m = _HDFC_BANK_TX_LINE_RE.match(ln)
-            if m:
+            m_single = None if m else _HDFC_BANK_SINGLE_AMT_RE.match(ln)
+            if m or m_single:
                 _flush(current_item)
                 current_item = None
-                raw_dt = m.group("date").strip()
+                hit = m or m_single
+                raw_dt = hit.group("date").strip()
                 try:
                     tx_dt = _parse_date_val(raw_dt, "DD/MM/YYYY" if date_fmt == "auto" else date_fmt)
                 except Exception:
                     continue
-                wd = _parse_amount_val(m.group("wd")) or 0.0
-                dep = _parse_amount_val(m.group("dep")) or 0.0
-                bal = _parse_amount_val(m.group("bal"))
-                if wd <= 0 and dep <= 0:
-                    continue
-                is_credit = dep > 0
+                bal = _parse_amount_val(hit.group("bal"))
+                if m:
+                    wd_s = m.group("wd").strip()
+                    dep_s = m.group("dep").strip()
+                    wd = 0.0 if wd_s == "-" else (_parse_amount_val(wd_s) or 0.0)
+                    dep = 0.0 if dep_s == "-" else (_parse_amount_val(dep_s) or 0.0)
+                    if wd <= 0 and dep <= 0:
+                        continue
+                    is_credit = dep > 0
+                    amt = dep if is_credit else wd
+                else:
+                    amt = _parse_amount_val(m_single.group("amt")) or 0.0
+                    if amt <= 0:
+                        continue
+                    if prev_bal is not None and bal is not None:
+                        delta = bal - prev_bal
+                        if abs(abs(delta) - amt) > 0.05:
+                            frappe.logger("family_erp").warning(
+                                f"HDFC Bank balance delta mismatch on {tx_dt}: prev={prev_bal}, amt={amt}, bal={bal}"
+                            )
+                        is_credit = delta >= 0
+                    else:
+                        frappe.logger("family_erp").warning(
+                            f"HDFC Bank single-amount row on {tx_dt} (amt={amt}) missing prev balance; defaulting to debit"
+                        )
+                        is_credit = False
+                if bal is not None:
+                    prev_bal = bal
                 current_item = {
                     "tx_date": tx_dt,
                     "value_date": None,
                     "tx_type": credit_type if is_credit else debit_type,
-                    "amount": dep if is_credit else wd,
-                    "narration": m.group("body").strip(),
+                    "amount": amt,
+                    "narration": hit.group("body").strip(),
                     "reference_no": "",
                     "balance_after": bal,
                 }
@@ -579,7 +630,7 @@ def _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=None):
             elif current_item is not None:
                 current_item["narration"] += " " + ln
 
-        _flush(current_item)
+    _flush(current_item)
 
     if isinstance(meta, dict):
         meta["detected_suffixes"] = detected_suffixes
@@ -590,14 +641,46 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
     _clean_hdfc_body, _detect_page_account_suffix, _effective_section_filter, _is_interest_or_charge_row, _parse_amount_val, _parse_date_val, _ = _helpers()
     from datetime import datetime
 
+    def _parse_signed_bal(num_str, dc_str=None):
+        val = _parse_amount_val(num_str)
+        if val is None:
+            return None
+        dc = (dc_str or "").strip().lower()
+        if dc == "dr":
+            return -abs(val)
+        if dc == "cr":
+            return abs(val)
+        return val
+
     debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
     credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
-    extracted = []
     detected_suffixes = []
     current_suffix = None
-    prev_bal = None
     in_table = False
     pending_narr = []
+    current_item = None
+    segments = []
+    current_seg = {"opening_bal": None, "rows": []}
+
+    header_noise_prefix = (
+        "DATE PARTICULARS", "TXN DATE", "CHQ NO", "PAGE ",
+        "STATEMENT FOR", "BRANCH :", "IFSC :", "ACCOUNT NO", "CUSTOMER ID",
+    )
+    header_noise_sub = ("OPENING BALANCE", "CANARA BANK", "DISCLAIMER", "E-PASS SHEET")
+
+    def _flush_item():
+        nonlocal current_item
+        if current_item:
+            current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
+            current_seg["rows"].append(current_item)
+            current_item = None
+
+    def _flush_seg():
+        nonlocal current_seg
+        _flush_item()
+        if current_seg["rows"]:
+            segments.append(current_seg)
+        current_seg = {"opening_bal": None, "rows": []}
 
     for page_txt in (pages_text or []):
         if not page_txt or not page_txt.strip():
@@ -608,39 +691,34 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
                 detected_suffixes.append(detected)
             if mappings:
                 if detected != current_suffix:
-                    prev_bal = None
+                    _flush_seg()
+                    pending_narr = []
+                    in_table = False
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
         if override and override.get("skip"):
             continue
 
-        current_item = None
         for raw_ln in page_txt.splitlines():
             ln = raw_ln.strip()
             if not ln:
                 continue
             up = ln.upper()
             if up.startswith("OPENING BALANCE "):
-                m_ob = re.search(r"([\d,]+\.\d{2})", ln)
-                if m_ob and prev_bal is None:
-                    prev_bal = _parse_amount_val(m_ob.group(1))
+                m_ob = re.search(r"([\d,]+\.\d{2})(?:\s*(Cr|Dr))?", ln, re.IGNORECASE)
+                if m_ob and current_seg["opening_bal"] is None:
+                    current_seg["opening_bal"] = _parse_signed_bal(m_ob.group(1), m_ob.group(2))
                 in_table = True
                 continue
             if not in_table:
                 continue
             if up.startswith("OPENING BALANCE:") or up.startswith("CLOSING BALANCE:") or "END OF STATEMENT" in up:
-                if current_item:
-                    current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
-                    extracted.append(current_item)
-                    current_item = None
+                _flush_item()
                 break
 
             m = _CANARA_BANK_TX_LINE_RE.match(ln)
             if m:
-                if current_item:
-                    current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
-                    extracted.append(current_item)
-                    current_item = None
+                _flush_item()
                 raw_dt = m.group("date").strip()
                 try:
                     tx_dt = datetime.strptime(raw_dt, "%d-%b-%Y").date().isoformat()
@@ -648,25 +726,16 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
                     pending_narr = []
                     continue
                 amt = _parse_amount_val(m.group("amt")) or 0.0
-                bal = _parse_amount_val(m.group("bal"))
+                bal = _parse_signed_bal(m.group("bal"), m.group("bal_dc"))
                 if amt <= 0:
                     pending_narr = []
                     continue
-                if prev_bal is not None and bal is not None:
-                    is_credit = bal >= prev_bal
-                else:
-                    frappe.logger("family_erp").warning(
-                        f"Canara Bank row on {tx_dt} (amt={amt}) missing previous balance; defaulting to debit"
-                    )
-                    is_credit = False
-                if bal is not None:
-                    prev_bal = bal
                 narr_parts = pending_narr + ([m.group("body").strip()] if m.group("body") else [])
                 pending_narr = []
                 current_item = {
                     "tx_date": tx_dt,
                     "value_date": tx_dt,
-                    "tx_type": credit_type if is_credit else debit_type,
+                    "tx_type": debit_type,
                     "amount": amt,
                     "narration": " ".join(narr_parts),
                     "reference_no": "",
@@ -677,14 +746,41 @@ def _extract_canara_bank_rows(pages_text, rule, mappings, meta=None):
                     if override.get("default_counter_account"):
                         current_item["suggested_account"] = override["default_counter_account"]
             else:
+                if any(up.startswith(h) for h in header_noise_prefix) or any(h in up for h in header_noise_sub):
+                    continue
                 if current_item is not None:
                     current_item["narration"] += " " + ln
                 else:
                     pending_narr.append(ln)
 
-        if current_item:
-            current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
-            extracted.append(current_item)
+    _flush_seg()
+
+    extracted = []
+    for seg in segments:
+        rows = seg["rows"]
+        opening_bal = seg["opening_bal"]
+        is_descending = len(rows) >= 2 and rows[0]["tx_date"] > rows[-1]["tx_date"]
+        ordered = list(reversed(rows)) if is_descending else rows
+        prev_bal = None if is_descending else opening_bal
+        for item in ordered:
+            amt = item["amount"]
+            bal = item["balance_after"]
+            if prev_bal is not None and bal is not None:
+                delta = bal - prev_bal
+                if abs(abs(delta) - amt) > 0.05:
+                    frappe.logger("family_erp").warning(
+                        f"Canara Bank balance delta mismatch on {item['tx_date']}: prev={prev_bal}, amt={amt}, bal={bal}"
+                    )
+                is_credit = delta >= 0
+            else:
+                frappe.logger("family_erp").warning(
+                    f"Canara Bank row on {item['tx_date']} (amt={amt}) missing previous balance; defaulting to debit"
+                )
+                is_credit = False
+            item["tx_type"] = credit_type if is_credit else debit_type
+            if bal is not None:
+                prev_bal = bal
+        extracted.extend(ordered)
 
     if _effective_section_filter(rule) == "Interest & Charges Only":
         extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
@@ -704,6 +800,7 @@ def _extract_axis_cc_rows(pages_text, rule, mappings, meta=None):
     detected_suffixes = []
     current_suffix = None
     in_table = False
+    current_item = None
 
     stop_prefixes = (
         "**** END OF STATEMENT",
@@ -713,8 +810,32 @@ def _extract_axis_cc_rows(pages_text, rule, mappings, meta=None):
         "CONTACT US",
         "SCHEDULE OF CHARGES",
         "FINANCE CHARGE CALCULATION",
-        "PAGE :",
     )
+    page_break_prefixes = ("PAGE :",)
+    header_skip = ("DATE TRANSACTION", "TRANSACTION DETAILS", "MERCHANT CATEGORY", "CARD NO:")
+
+    def _flush():
+        nonlocal current_item
+        if not current_item:
+            return
+        body = re.sub(r"\s+", " ", current_item["narration"]).strip()
+        ref_no = current_item.get("reference_no") or ""
+        if not ref_no:
+            m_bbps = re.search(r"BBPS\s+PAYMENT\s+RECEIVED\s*-\s*([0-9A-Z]+)", body, flags=re.IGNORECASE)
+            if m_bbps:
+                ref_no = m_bbps.group(1)
+            else:
+                m_cradj = re.search(r"UPICC/CRADJ/([0-9A-Z]+)/", body, flags=re.IGNORECASE)
+                if m_cradj:
+                    ref_no = m_cradj.group(1)
+                else:
+                    m_ref = re.search(r"\b(?=[0-9A-Z]*\d)[0-9A-Z]{16,}\b", body)
+                    if m_ref:
+                        ref_no = m_ref.group(0)
+        current_item["narration"] = body[:240]
+        current_item["reference_no"] = ref_no
+        extracted.append(current_item)
+        current_item = None
 
     for page_txt in (pages_text or []):
         if not page_txt or not page_txt.strip():
@@ -734,12 +855,17 @@ def _extract_axis_cc_rows(pages_text, rule, mappings, meta=None):
             if "TRANSACTION DETAILS" in up and "AMOUNT" in up:
                 in_table = True
                 continue
+            if any(up.startswith(p) for p in page_break_prefixes):
+                _flush()
+                break
             if any(up.startswith(p) for p in stop_prefixes):
+                _flush()
                 in_table = False
                 continue
 
             m_card = _AXIS_CC_CARD_NO_RE.search(ln)
             if m_card:
+                _flush()
                 suf = m_card.group(1).upper()
                 if suf not in detected_suffixes:
                     detected_suffixes.append(suf)
@@ -755,48 +881,38 @@ def _extract_axis_cc_rows(pages_text, rule, mappings, meta=None):
                 continue
 
             m = _AXIS_CC_TX_LINE_RE.match(ln)
-            if not m:
-                continue
-            raw_dt = m.group("date").strip()
-            try:
-                tx_dt = _parse_date_val(raw_dt, "DD/MM/YYYY" if date_fmt == "auto" else date_fmt)
-            except Exception:
+            if m:
+                _flush()
+                raw_dt = m.group("date").strip()
                 try:
-                    tx_dt = datetime.strptime(raw_dt, "%d/%m/%Y").date().isoformat()
+                    tx_dt = _parse_date_val(raw_dt, "DD/MM/YYYY" if date_fmt == "auto" else date_fmt)
                 except Exception:
+                    try:
+                        tx_dt = datetime.strptime(raw_dt, "%d/%m/%Y").date().isoformat()
+                    except Exception:
+                        continue
+                amt = _parse_amount_val(m.group("amt"))
+                if amt is None or amt <= 0:
                     continue
-            amt = _parse_amount_val(m.group("amt"))
-            if amt is None or amt <= 0:
-                continue
-            body = re.sub(r"\s+", " ", m.group("body")).strip()
-            is_credit = m.group("dc").lower() == "cr"
-            tx_type = credit_type if is_credit else debit_type
-            ref_no = ""
-            m_bbps = re.search(r"BBPS\s+PAYMENT\s+RECEIVED\s*-\s*([0-9A-Z]+)", body, flags=re.IGNORECASE)
-            if m_bbps:
-                ref_no = m_bbps.group(1)
-            else:
-                m_cradj = re.search(r"UPICC/CRADJ/([0-9A-Z]+)/", body, flags=re.IGNORECASE)
-                if m_cradj:
-                    ref_no = m_cradj.group(1)
-                else:
-                    m_ref = re.search(r"\b(?=[0-9A-Z]*\d)[0-9A-Z]{16,}\b", body)
-                    if m_ref:
-                        ref_no = m_ref.group(0)
-            item = {
-                "tx_date": tx_dt,
-                "value_date": tx_dt,
-                "tx_type": tx_type,
-                "amount": amt,
-                "narration": body[:240],
-                "reference_no": ref_no,
-                "balance_after": None,
-            }
-            if override:
-                item["target_account"] = override["target_account"]
-                if override.get("default_counter_account"):
-                    item["suggested_account"] = override["default_counter_account"]
-            extracted.append(item)
+                body = re.sub(r"\s+", " ", m.group("body")).strip()
+                is_credit = m.group("dc").lower() == "cr"
+                current_item = {
+                    "tx_date": tx_dt,
+                    "value_date": tx_dt,
+                    "tx_type": credit_type if is_credit else debit_type,
+                    "amount": amt,
+                    "narration": body,
+                    "reference_no": "",
+                    "balance_after": None,
+                }
+                if override:
+                    current_item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        current_item["suggested_account"] = override["default_counter_account"]
+            elif current_item is not None and not any(up.startswith(h) for h in header_skip):
+                current_item["narration"] += " " + ln
+
+    _flush()
 
     if _effective_section_filter(rule) == "Interest & Charges Only":
         extracted = [item for item in extracted if _is_interest_or_charge_row(item)]
@@ -818,9 +934,20 @@ def _extract_sc_cc_rows(pages_text, rule, mappings, meta=None):
 
     stop_prefixes = (
         "REWARDS POINTS SUMMARY",
-        "^TOTAL PAYMENT DUE",
+        "TOTAL PAYMENT DUE",
         "DISCLAIMER",
         "MOST IMPORTANT TERMS",
+    )
+    cont_skip_markers = (
+        "REWARDS INTERNATIONAL",
+        "DATE DESCRIPTION",
+        "EARNED AMOUNT",
+        "PAGE ",
+        "STATEMENT DATE",
+        "CREDIT LIMIT",
+        "STANDARD CHARTERED",
+        "CARD NUMBER",
+        "CUSTOMER CARE",
     )
 
     for page_txt in (pages_text or []):
@@ -885,13 +1012,15 @@ def _extract_sc_cc_rows(pages_text, rule, mappings, meta=None):
                         and not _SC_CC_BILLDESK_LINE_RE.match(nxt)
                         and not _SC_CC_CARD_NO_RE.search(nxt)
                         and not any(nxt_up.startswith(p) for p in stop_prefixes)
-                        and "REWARDS INTERNATIONAL" not in nxt_up
-                        and "DATE DESCRIPTION" not in nxt_up
-                        and "EARNED AMOUNT" not in nxt_up
+                        and not any(mk in nxt_up for mk in cont_skip_markers)
                     ):
                         body = f"{body} {nxt}".strip()
                         idx += 1
-                is_credit = bool(m.group("cr")) or "BILL DESK PAYMENT" in body.upper()
+                body_up = body.upper()
+                is_credit = bool(m.group("cr")) or (
+                    "BILL DESK PAYMENT" in body_up
+                    and not any(bad in body_up for bad in ("FEE", "CHARGE", "REVERSAL", "GST"))
+                )
                 tx_type = credit_type if is_credit else debit_type
                 item = {
                     "tx_date": tx_dt,
@@ -926,6 +1055,7 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
     detected_suffixes = []
     current_suffix = None
     in_table = False
+    current_item = None
 
     stop_prefixes = (
         "DOWNLOAD NOW",
@@ -933,6 +1063,14 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
         "IN CASE OF A NO COST",
         "OUR 24*7 CUSTOMER CARE",
     )
+    header_skip = ("PAGE ", "DATE TRANSACTION ID", "STATEMENT DATE", "DBS BANK", "CREDIT LIMIT")
+
+    def _flush():
+        nonlocal current_item
+        if current_item:
+            current_item["narration"] = re.sub(r"\s+", " ", current_item["narration"]).strip()[:240]
+            extracted.append(current_item)
+            current_item = None
 
     for page_txt in (pages_text or []):
         if not page_txt or not page_txt.strip():
@@ -942,6 +1080,8 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
             if detected not in detected_suffixes:
                 detected_suffixes.append(detected)
             if mappings:
+                if detected != current_suffix:
+                    _flush()
                 current_suffix = detected
         override = mappings.get(current_suffix) if (mappings and current_suffix) else None
         if override and override.get("skip"):
@@ -957,41 +1097,46 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
                 or "INTERNATIONAL TRANSACTIONS" in up
                 or ("DATE TRANSACTION ID" in up and "AMOUNT IN INR" in up)
             ):
+                _flush()
                 in_table = True
                 continue
             if not in_table:
                 continue
             if any(up.startswith(p) for p in stop_prefixes):
-                in_table = False
+                _flush()
+                # Stop reading rest of this page's footer without killing in_table for subsequent pages
                 break
             m = _DBS_CC_TX_LINE_RE.match(ln)
-            if not m:
-                continue
-            raw_dt = m.group("date").strip()
-            try:
-                tx_dt = datetime.strptime(raw_dt, "%d-%m-%Y").date().isoformat()
-            except Exception:
-                continue
-            amt = _parse_amount_val(m.group("amt"))
-            if amt is None or amt <= 0:
-                continue
-            body = re.sub(r"\s+", " ", m.group("body")).strip()
-            ref_no = (m.group("ref") or "").strip()
-            is_credit = m.group("dc").lower() == "cr"
-            item = {
-                "tx_date": tx_dt,
-                "value_date": tx_dt,
-                "tx_type": credit_type if is_credit else debit_type,
-                "amount": amt,
-                "narration": body[:240],
-                "reference_no": ref_no,
-                "balance_after": None,
-            }
-            if override:
-                item["target_account"] = override["target_account"]
-                if override.get("default_counter_account"):
-                    item["suggested_account"] = override["default_counter_account"]
-            extracted.append(item)
+            if m:
+                _flush()
+                raw_dt = m.group("date").strip()
+                try:
+                    tx_dt = datetime.strptime(raw_dt, "%d-%m-%Y").date().isoformat()
+                except Exception:
+                    continue
+                amt = _parse_amount_val(m.group("amt"))
+                if amt is None or amt <= 0:
+                    continue
+                body = re.sub(r"\s+", " ", m.group("body")).strip()
+                ref_no = (m.group("ref") or "").strip()
+                is_credit = m.group("dc").lower() == "cr"
+                current_item = {
+                    "tx_date": tx_dt,
+                    "value_date": tx_dt,
+                    "tx_type": credit_type if is_credit else debit_type,
+                    "amount": amt,
+                    "narration": body,
+                    "reference_no": ref_no,
+                    "balance_after": None,
+                }
+                if override:
+                    current_item["target_account"] = override["target_account"]
+                    if override.get("default_counter_account"):
+                        current_item["suggested_account"] = override["default_counter_account"]
+            elif current_item is not None and not any(up.startswith(h) for h in header_skip):
+                current_item["narration"] += " " + ln
+
+    _flush()
 
     if _effective_section_filter(rule) == "Interest & Charges Only":
         extracted = [item for item in extracted if _is_interest_or_charge_row(item)]

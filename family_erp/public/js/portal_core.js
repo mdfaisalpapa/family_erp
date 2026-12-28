@@ -79,6 +79,83 @@
     return '';
   }
 
+  function neutralizeCsvCell(val) {
+    var s = val == null ? '' : String(val);
+    if (/^[=+\-@\t\r]/.test(s)) return "'" + s;
+    return s;
+  }
+
+  function _extractErrorMessage(json, statusText) {
+    if (json && json._server_messages) {
+      try {
+        var msgs = JSON.parse(json._server_messages);
+        if (Array.isArray(msgs) && msgs.length) {
+          var first = typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : msgs[0];
+          if (first && first.message) {
+            return String(first.message).replace(/<[^>]*>/g, '').trim();
+          }
+        }
+      } catch (_) {}
+    }
+    if (json && json.message && typeof json.message === 'string') return json.message;
+    if (json && json.exc_type) return String(json.exc_type);
+    return statusText || 'Request failed';
+  }
+
+  async function portalFetch(method, opts) {
+    opts = opts || {};
+    var httpMethod = String(opts.method || (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
+    var params = opts.params && typeof opts.params === 'object' ? Object.assign({}, opts.params) : {};
+    if (opts.company && !params.company) params.company = opts.company;
+    var url = apiUrl(method, params);
+    var headers = Object.assign({}, opts.headers || {});
+    if (httpMethod !== 'GET' && httpMethod !== 'HEAD' && !headers['X-Frappe-CSRF-Token']) {
+      headers['X-Frappe-CSRF-Token'] = getCsrf();
+    }
+    var body = opts.body;
+    if (body !== undefined && body !== null && typeof body === 'object' &&
+        (typeof FormData === 'undefined' || !(body instanceof FormData)) &&
+        (typeof URLSearchParams === 'undefined' || !(body instanceof URLSearchParams))) {
+      if (!headers['Content-Type']) headers['Content-Type'] = 'application/json';
+      body = JSON.stringify(body);
+    }
+    try {
+      var r = await fetch(url, {
+        method: httpMethod,
+        headers: headers,
+        credentials: opts.credentials || 'same-origin',
+        body: (httpMethod === 'GET' || httpMethod === 'HEAD') ? undefined : body
+      });
+      var json = {};
+      try { json = await r.json(); } catch (_) { json = {}; }
+      var ok = Boolean(r.ok && !json.exc);
+      return {
+        ok: ok,
+        status: r.status,
+        data: json.message,
+        json: json,
+        error: ok ? '' : _extractErrorMessage(json, r.statusText)
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        status: 0,
+        data: undefined,
+        json: {},
+        error: (e && e.message) ? e.message : 'Network error'
+      };
+    }
+  }
+
+  async function withButtonDisabled(btn, fn) {
+    if (btn) btn.disabled = true;
+    try {
+      return await fn();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   root.FamilyPortalCore = {
     esc: esc,
     escJs: escJs,
@@ -86,6 +163,9 @@
     getCsrf: getCsrf,
     toast: toast,
     apiUrl: apiUrl,
-    safeUrl: safeUrl
+    safeUrl: safeUrl,
+    neutralizeCsvCell: neutralizeCsvCell,
+    portalFetch: portalFetch,
+    withButtonDisabled: withButtonDisabled
   };
 })(typeof window !== 'undefined' ? window : globalThis);

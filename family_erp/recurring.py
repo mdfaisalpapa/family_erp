@@ -16,17 +16,18 @@ def _clamp_day(dt, day_of_month):
 	return datetime.date(d.year, d.month, min(cint(day_of_month), max_day))
 
 
-def advance_run_date(current_date, frequency, interval=1, day_of_month=None):
+def advance_run_date(current_date, frequency, interval=1, day_of_month=None, anchor_day=None):
 	d = getdate(current_date)
 	step = max(cint(interval or 1), 1)
+	eff_dom = cint(day_of_month) or cint(anchor_day) or None
 	if frequency == "Daily":
 		return add_days(d, step)
 	if frequency == "Weekly":
 		return add_days(d, 7 * step)
 	if frequency == "Monthly":
-		return _clamp_day(add_months(d, step), day_of_month)
+		return _clamp_day(add_months(d, step), eff_dom)
 	if frequency == "Yearly":
-		return _clamp_day(add_years(d, step), day_of_month)
+		return _clamp_day(add_years(d, step), eff_dom)
 	frappe.throw(f"Unsupported recurring frequency: {frequency}")
 
 
@@ -51,6 +52,7 @@ def preview_rule_schedule(rule, count=5):
 	max_occ = cint(rule.max_occurrences)
 	interval = max(cint(rule.repeat_interval or 1), 1)
 	dom = cint(rule.day_of_month) or None
+	anchor_day = getdate(rule.start_date).day if rule.start_date else None
 
 	for _ in range(count):
 		if rule.end_date and cur > getdate(rule.end_date):
@@ -59,7 +61,7 @@ def preview_rule_schedule(rule, count=5):
 			break
 		dates.append(str(cur))
 		done += 1
-		cur = advance_run_date(cur, rule.frequency, interval=interval, day_of_month=dom)
+		cur = advance_run_date(cur, rule.frequency, interval=interval, day_of_month=dom, anchor_day=anchor_day)
 
 	target_doctype = "Journal Entry"
 	if rule.tx_type == "Family":
@@ -150,6 +152,8 @@ def execute_recurring_rule(rule, posting_date=None):
 
 def run_daily_recurring_transactions(target_date=None):
 	"""Scheduler entry point: executes active Family Recurring Rules due on or before target_date."""
+	import json
+
 	run_date = getdate(target_date or today())
 	due_rules = frappe.get_all(
 		"Family Recurring Rule",
@@ -160,7 +164,7 @@ def run_daily_recurring_transactions(target_date=None):
 
 	for name in due_rules:
 		locked = frappe.db.sql(
-			"""SELECT name, is_active, next_run_date
+			"""SELECT name, is_active, next_run_date, last_run_date, last_created_doctype, last_created_docname
 			   FROM `tabFamily Recurring Rule`
 			   WHERE name = %s FOR UPDATE""",
 			(name,),
@@ -178,19 +182,35 @@ def run_daily_recurring_transactions(target_date=None):
 			frappe.db.commit()
 			continue
 
-		# Forecast-Only rules drive Cash Flow / Fund Flow without auto-posting duplicate JEs
+		anchor_day = getdate(rule.start_date).day if rule.start_date else None
+
+		# Forecast-Only rules drive Cash Flow / Fund Flow without auto-posting duplicate JEs.
+		# Fail closed if the forecast-only setting cannot be read/parsed so we never accidentally post a duplicate.
 		try:
-			import json
-			fo_raw = frappe.db.get_default(f"family_forecast_only_rules::{rule.company}") or "[]"
-			fo_set = set(json.loads(fo_raw)) if isinstance(fo_raw, str) else set()
+			fo_raw = frappe.db.get_default(f"family_forecast_only_rules::{rule.company}")
+			if fo_raw is None or fo_raw == "":
+				fo_set = set()
+			elif isinstance(fo_raw, str):
+				parsed_fo = json.loads(fo_raw)
+				if not isinstance(parsed_fo, list):
+					raise ValueError("family_forecast_only_rules is not a JSON list")
+				fo_set = set(parsed_fo)
+			else:
+				raise ValueError("family_forecast_only_rules has unexpected type")
 		except Exception:
-			fo_set = set()
+			frappe.log_error(
+				title=f"Family Recurring Rule {name} skipped (forecast-only read error)",
+				message=frappe.get_traceback(),
+			)
+			continue
+
 		if rule.name in fo_set:
 			next_date = advance_run_date(
 				rule.next_run_date,
 				rule.frequency,
 				interval=rule.repeat_interval,
 				day_of_month=rule.day_of_month,
+				anchor_day=anchor_day,
 			)
 			rule.next_run_date = next_date
 			rule.repetitions_done = cint(rule.repetitions_done) + 1
@@ -200,6 +220,32 @@ def run_daily_recurring_transactions(target_date=None):
 			frappe.db.commit()
 			continue
 
+		# Idempotency guard: avoid double-posting if this exact scheduled run date already executed
+		if (
+			rule.last_run_date
+			and getdate(rule.last_run_date) == getdate(rule.next_run_date)
+			and rule.last_created_doctype
+			and rule.last_created_docname
+			and frappe.db.exists(rule.last_created_doctype, rule.last_created_docname)
+		):
+			frappe.logger("family_erp").warning(
+				f"Skipping duplicate execution of recurring rule {name} for {rule.next_run_date}; advancing schedule."
+			)
+			next_date = advance_run_date(
+				rule.next_run_date,
+				rule.frequency,
+				interval=rule.repeat_interval,
+				day_of_month=rule.day_of_month,
+				anchor_day=anchor_day,
+			)
+			rule.next_run_date = next_date
+			if _should_deactivate(rule, next_date):
+				rule.is_active = 0
+			rule.save(ignore_permissions=True)
+			frappe.db.commit()
+			continue
+
+		fail_key = f"family_recurring_fail_count::{name}"
 		try:
 			created_doctype, created_name = execute_recurring_rule(rule, posting_date=rule.next_run_date)
 			next_date = advance_run_date(
@@ -207,6 +253,7 @@ def run_daily_recurring_transactions(target_date=None):
 				rule.frequency,
 				interval=rule.repeat_interval,
 				day_of_month=rule.day_of_month,
+				anchor_day=anchor_day,
 			)
 			rule.last_run_date = rule.next_run_date
 			rule.next_run_date = next_date
@@ -216,10 +263,19 @@ def run_daily_recurring_transactions(target_date=None):
 			if _should_deactivate(rule, next_date):
 				rule.is_active = 0
 			rule.save(ignore_permissions=True)
+			frappe.cache.delete_value(fail_key)
 			frappe.db.commit()
 		except Exception:
 			frappe.db.rollback()
-			frappe.log_error(
-				title=f"Family Recurring Rule {name} failed",
-				message=frappe.get_traceback(),
-			)
+			fails = cint(frappe.cache.get_value(fail_key) or 0) + 1
+			frappe.cache.set_value(fail_key, fails, expires_in_sec=86400 * 7)
+			if fails >= 3:
+				frappe.log_error(
+					title=f"Family Recurring Rule {name} failed repeatedly ({fails}x)",
+					message=frappe.get_traceback(),
+				)
+			else:
+				frappe.log_error(
+					title=f"Family Recurring Rule {name} failed",
+					message=frappe.get_traceback(),
+				)

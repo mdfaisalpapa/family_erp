@@ -11,7 +11,9 @@ const STATIC_PATH_SET = new Set(STATIC_URLS);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_URLS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) =>
+      Promise.allSettled(STATIC_URLS.map((u) => cache.add(u)))
+    ).catch(() => {})
   );
   self.skipWaiting();
 });

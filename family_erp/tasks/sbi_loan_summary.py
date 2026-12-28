@@ -19,16 +19,37 @@ def loan_stmt_meta_key(company: str) -> str:
     return f"family_loan_stmt_meta::{company}"
 
 
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 100
+
+
 def _clean_float(raw: str | None) -> float:
     if not raw:
         return 0.0
-    s = re.sub(r"[^0-9.]", "", str(raw))
+    txt = str(raw).strip()
+    neg = txt.startswith("-") or (txt.startswith("(") and txt.endswith(")"))
+    s = re.sub(r"[^0-9.]", "", txt)
     if not s:
         return 0.0
     try:
-        return float(s)
+        val = float(s)
+        return -val if neg and val != 0 else val
     except ValueError:
         return 0.0
+
+
+def _merge_rate_changes(existing: list[dict] | None, incoming: list[dict] | None) -> list[dict]:
+    merged: dict[tuple[str, float, float], dict] = {}
+    for rc in (existing or []) + (incoming or []):
+        if not isinstance(rc, dict) or not rc.get("date"):
+            continue
+        key = (
+            str(rc["date"]),
+            round(float(rc.get("from_rate", 0.0)), 4),
+            round(float(rc.get("to_rate", 0.0)), 4),
+        )
+        merged[key] = {"date": key[0], "from_rate": key[1], "to_rate": key[2]}
+    return sorted(merged.values(), key=lambda x: x["date"], reverse=True)
 
 
 def _dmy_to_iso(raw: str | None) -> str:
@@ -69,16 +90,17 @@ def parse_sbi_loan_summary(text: str, table_rows: list[list[str]] | None = None)
         m = re.search(pattern, text, flags)
         return (m.group(1) or "").strip() if m else ""
 
+    _cur_opt = r"(?:₹|Rs\.?|INR)?\s*"
     acct_no = _find(r"Account\s*No\s*:\s*(\d{6,})")
     as_on_raw = _find(r"Date\s+of\s+Statement\s*:\s*(\d{2}[-/]\d{2}[-/]\d{4})") or _find(
         r"As\s+on\s+(\d{2}[-/]\d{2}[-/]\d{4})"
     )
-    sanctioned = _clean_float(_find(r"Sanctioned\s+Amount\s*:\s*([\d,]+\.\d{2}|[\d,]+)"))
-    outstanding = _clean_float(_find(r"Outstanding\s+Amount\s*:\s*([\d,]+\.\d{2}|[\d,]+)"))
+    sanctioned = _clean_float(_find(r"Sanctioned\s+Amount\s*:\s*" + _cur_opt + r"(-?[\d,]+\.\d{2}|-?[\d,]+)"))
+    outstanding = _clean_float(_find(r"Outstanding\s+Amount\s*:\s*" + _cur_opt + r"(-?[\d,]+\.\d{2}|-?[\d,]+)"))
     roi = _clean_float(_find(r"Rate\s+of\s+Interest\s*:\s*(\d+(?:\.\d+)?)\s*%"))
     loan_term = int(_clean_float(_find(r"Loan\s+Term\s*:\s*(\d+)\s*Months?")))
     rem_tenure = int(_clean_float(_find(r"Remaining\s+Tenure\s*:\s*(\d+)\s*Months?")))
-    bank_emi = _clean_float(_find(r"\bEMI\s*:\s*([\d,]+\.\d{2}|[\d,]+)"))
+    bank_emi = _clean_float(_find(r"\bEMI\s*:\s*" + _cur_opt + r"(-?[\d,]+\.\d{2}|-?[\d,]+)"))
     open_date = _dmy_to_iso(_find(r"Account\s+open\s+Date\s*:\s*(\d{2}[-/]\d{2}[-/]\d{4})"))
     product = _find(r"Product\s*:\s*([A-Za-z0-9 &/-]+?)(?:\s{2,}|\n|$)")
     status = _find(r"Account\s*:\s*(Open|Closed|Inactive|NPA)")
@@ -113,19 +135,19 @@ def parse_sbi_loan_summary(text: str, table_rows: list[list[str]] | None = None)
                 if iso_dt and key not in seen_rc:
                     seen_rc.add(key)
                     rate_changes.append({"date": iso_dt, "from_rate": frm, "to_rate": to})
-    if not rate_changes:
-        for m in re.finditer(
-            r"(\d{2}/\d{2}/\d{4})\s+\d{2}/\d{2}/\d{4}\s+RATE\s+CHANGED\s+FM\s+(\d+(?:\.\d+)?)%\s+TO\s*(?:[-\s]*)(\d+(?:\.\d+)?)%",
-            text,
-            re.IGNORECASE | re.DOTALL,
-        ):
-            iso_dt = _dmy_to_iso(m.group(1))
-            frm = round(float(m.group(2)), 4)
-            to = round(float(m.group(3)), 4)
-            key = (iso_dt, frm, to)
-            if iso_dt and key not in seen_rc:
-                seen_rc.add(key)
-                rate_changes.append({"date": iso_dt, "from_rate": frm, "to_rate": to})
+    # Supplement table rows with text regex so partial table extraction doesn't drop rate changes
+    for m in re.finditer(
+        r"(\d{2}/\d{2}/\d{4})\s+\d{2}/\d{2}/\d{4}\s+RATE\s+CHANGED\s+FM\s+(\d+(?:\.\d+)?)%\s+TO\s*(?:[-\s]*)(\d+(?:\.\d+)?)%",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    ):
+        iso_dt = _dmy_to_iso(m.group(1))
+        frm = round(float(m.group(2)), 4)
+        to = round(float(m.group(3)), 4)
+        key = (iso_dt, frm, to)
+        if iso_dt and key not in seen_rc:
+            seen_rc.add(key)
+            rate_changes.append({"date": iso_dt, "from_rate": frm, "to_rate": to})
     rate_changes.sort(key=lambda x: x["date"], reverse=True)
 
     return {
@@ -211,13 +233,18 @@ def _resolve_local_path(file_path_or_url: str) -> str:
 
     if not file_path_or_url:
         return ""
-    site_root = os.path.realpath(frappe.get_site_path())
     if os.path.isabs(file_path_or_url):
         cand = os.path.realpath(file_path_or_url)
     else:
         rel = file_path_or_url.lstrip("/")
         cand = os.path.realpath(frappe.get_site_path(rel))
-    if (cand == site_root or cand.startswith(site_root + os.sep)) and os.path.isfile(cand):
+    if not cand.lower().endswith(".pdf"):
+        return ""
+    allowed_roots = [
+        os.path.realpath(frappe.get_site_path("private", "files")),
+        os.path.realpath(frappe.get_site_path("public", "files")),
+    ]
+    if any(cand.startswith(root + os.sep) for root in allowed_roots) and os.path.isfile(cand):
         return cand
     return ""
 
@@ -228,6 +255,7 @@ def extract_and_save_sbi_loan_metadata(
     liability_account: str | None = None,
     passwords: list[str] | None = None,
     save: bool = True,
+    commit: bool = False,
 ) -> dict:
     """Open an SBI Loan Statement PDF, extract summary metadata, and optionally persist it.
 
@@ -235,28 +263,46 @@ def extract_and_save_sbi_loan_metadata(
     """
     import frappe
     import pdfplumber
+    from family_erp.api.portal_common import locked_update_default_json
 
     local_path = _resolve_local_path(file_path_or_url)
     if not local_path:
         return {"ok": False, "error": f"File not found: {file_path_or_url}"}
+    if os.path.getsize(local_path) > MAX_PDF_BYTES:
+        return {"ok": False, "error": f"PDF exceeds maximum allowed size ({MAX_PDF_BYTES // (1024 * 1024)} MB)"}
 
     pw_list = [""] + _resolve_password_candidates(company=company, extra_passwords=passwords)
     full_text = ""
     table_rows: list[list[str]] = []
     opened = False
+    last_non_pw_err = ""
     for pw in pw_list:
         try:
             with pdfplumber.open(local_path, password=pw or None) as pdf:
+                if len(pdf.pages) > MAX_PDF_PAGES:
+                    return {"ok": False, "error": f"PDF exceeds maximum allowed page count ({MAX_PDF_PAGES})"}
                 full_text = "\n".join((p.extract_text() or "") for p in pdf.pages)
                 for p in pdf.pages:
                     for t in (p.extract_tables() or []):
                         table_rows.extend(t or [])
                 opened = True
                 break
-        except Exception:
-            continue
+        except Exception as exc:
+            err_msg = str(exc).lower()
+            is_pw_err = (
+                "password" in err_msg
+                or "encrypt" in err_msg
+                or "decrypt" in err_msg
+                or "pdfpasswordincorrect" in type(exc).__name__.lower()
+            )
+            if is_pw_err:
+                continue
+            last_non_pw_err = f"{type(exc).__name__}: {exc}"
+            break
 
     if not opened:
+        if last_non_pw_err:
+            return {"ok": False, "error": f"Failed to read PDF: {last_non_pw_err}"}
         return {"ok": False, "error": "Could not decrypt PDF with available passwords"}
     if not is_sbi_loan_statement_text(full_text):
         return {"ok": False, "error": "PDF does not appear to be an SBI Loan Account Statement"}
@@ -280,19 +326,28 @@ def extract_and_save_sbi_loan_metadata(
 
     if save:
         key = loan_stmt_meta_key(company)
-        raw = frappe.db.get_default(key) or "{}"
-        try:
-            store = json.loads(raw) if isinstance(raw, str) else {}
+
+        def _updater(store):
             if not isinstance(store, dict):
                 store = {}
-        except Exception:
-            store = {}
-        # Preserve rate changes from a wider statement if the newer file has a narrower range
-        prev = store.get(acct) or {}
-        if prev.get("rate_changes") and not summary.get("rate_changes"):
-            summary["rate_changes"] = prev["rate_changes"]
-        store[acct] = summary
-        frappe.db.set_default(key, json.dumps(store))
-        frappe.db.commit()
+            prev = store.get(acct) if isinstance(store.get(acct), dict) else {}
+            prev_as_on = str(prev.get("as_on_date") or "")
+            new_as_on = str(summary.get("as_on_date") or "")
+            merged_rates = _merge_rate_changes(prev.get("rate_changes"), summary.get("rate_changes"))
+            if prev_as_on and new_as_on and new_as_on < prev_as_on:
+                # Keep newer snapshot balance/ROI; only merge rate-change history
+                updated = dict(prev)
+                updated["rate_changes"] = merged_rates
+                store[acct] = updated
+            else:
+                updated = dict(summary)
+                updated["rate_changes"] = merged_rates
+                store[acct] = updated
+            return store
+
+        updated_store = locked_update_default_json(key, _updater, default=dict)
+        summary = updated_store.get(acct, summary)
+        if commit:
+            frappe.db.commit()
 
     return {"ok": True, "liability_account": acct, "summary": summary}

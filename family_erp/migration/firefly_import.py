@@ -62,7 +62,20 @@ def get_or_create_account(
 ):
 	full_name = get_account_name(account_name, company)
 	if frappe.db.exists("Account", full_name):
-		return full_name
+		existing = frappe.db.get_value(
+			"Account", full_name, ["root_type", "is_group"], as_dict=True
+		)
+		if existing and (
+			(root_type is None or existing.root_type == root_type)
+			and int(existing.is_group or 0) == int(is_group or 0)
+		):
+			return full_name
+		# Disambiguate colliding names (e.g., Expense vs Income head or leaf vs group)
+		suffix_label = f" ({root_type})" if root_type else (" (Group)" if is_group else " (Leaf)")
+		account_name = f"{account_name}{suffix_label}"
+		full_name = get_account_name(account_name, company)
+		if frappe.db.exists("Account", full_name):
+			return full_name
 
 	parent_full_name = None
 	if parent_account:
@@ -264,10 +277,29 @@ def clean_pl_account_name(name):
 	return n
 
 
-def get_target_account_for_firefly_leg(leg, category_name, primary_company):
+def get_target_account_for_firefly_leg(leg, category_name, primary_company, create_missing=True):
 	"""Resolve the exact ERPNext account for an individual transaction leg in Faisal Household."""
 	acc_name = leg.get("account_name", "").strip()
 	acc_type = leg.get("account_type", "")
+
+	def _resolve(name, company, parent_account, root_type=None, account_type=None, is_group=0):
+		if create_missing:
+			return get_or_create_account(
+				name, company, parent_account, root_type=root_type, account_type=account_type, is_group=is_group
+			)
+		full_name = get_account_name(name, company)
+		if frappe.db.exists("Account", full_name):
+			existing = frappe.db.get_value("Account", full_name, ["root_type", "is_group"], as_dict=True)
+			if existing and (
+				(root_type is None or existing.root_type == root_type)
+				and int(existing.is_group or 0) == int(is_group or 0)
+			):
+				return full_name
+			suffix_label = f" ({root_type})" if root_type else (" (Group)" if is_group else " (Leaf)")
+			alt_name = get_account_name(f"{name}{suffix_label}", company)
+			if frappe.db.exists("Account", alt_name):
+				return alt_name
+		return None
 
 	# 1. Family Receivables
 	for key, f_info in FAMILY_COMPANIES.items():
@@ -281,12 +313,12 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 		)
 		if "LTC Claim" in acc_name:
 			clean_name = "LTC Claim Receivable"
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Family Receivables", root_type="Asset"
 		)
 
 	if acc_name in ("Ahmed Sayeed", "Salary Clearing", "Cancelled Transactions"):
-		return get_or_create_account(
+		return _resolve(
 			acc_name, primary_company, "Current Assets", root_type="Asset"
 		)
 
@@ -295,14 +327,14 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 		clean_name = acc_name.replace("Credit Card :", "Credit Card -").replace(
 			"Credit Card:", "Credit Card -"
 		)
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Credit Cards", root_type="Liability"
 		)
 
 	# 3. Fixed Assets / Flats
 	if acc_name.startswith("Flat :"):
 		clean_name = acc_name.replace("Flat :", "Property -")
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Fixed Assets", root_type="Asset"
 		)
 
@@ -315,21 +347,21 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 		or acc_name.startswith("Liability credit")
 	):
 		clean_name = acc_name.replace("Loan :", "Loan -")
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Loans & Mortgages", root_type="Liability"
 		)
 
 	# 5. Bank Accounts
 	if acc_name.startswith("Bank :") or acc_name == "SBI Faisal savings account":
 		clean_name = acc_name.replace("Bank :", "Bank -")
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Bank Accounts", root_type="Asset", account_type="Bank"
 		)
 
 	# 6. Cash In Hand
 	if acc_name.startswith("Cash") or acc_type == "Cash account":
 		clean_name = acc_name.replace("Cash :", "Cash -")
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Cash In Hand", root_type="Asset", account_type="Cash"
 		)
 
@@ -352,14 +384,14 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 			.replace("Amazon Voucher :", "Amazon Voucher -")
 			.replace("Reward Points :  ", "Reward Points - ")
 		)
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Wallets & Vouchers", root_type="Asset", account_type="Bank"
 		)
 
 	# 8. Investments
 	if acc_name.startswith("Investments :"):
 		clean_name = acc_name.replace("Investments :", "Investment -")
-		return get_or_create_account(
+		return _resolve(
 			clean_name, primary_company, "Investments", root_type="Asset"
 		)
 
@@ -368,14 +400,22 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 		acc_type in ("Initial balance account", "Opening balance account")
 		or "Initial balance" in acc_name
 	):
-		return get_or_create_account(
+		return _resolve(
 			"Opening Net Worth",
 			primary_company,
 			"Equity",
 			root_type="Equity",
 		)
-	if acc_type == "Reconciliation account" or "Reconciliation" in acc_name or "reconciliation" in acc_name:
-		return get_or_create_account(
+	low_acc_name = acc_name.lower()
+	if (
+		acc_type == "Reconciliation account"
+		or (
+			acc_type not in ("Expense account", "Revenue account")
+			and "reconciliation" in low_acc_name
+			and not any(w in low_acc_name for w in ("fee", "charge", "expense", "cost", "income", "refund"))
+		)
+	):
+		return _resolve(
 			"Reconciliation Adjustments",
 			primary_company,
 			"Equity",
@@ -385,24 +425,24 @@ def get_target_account_for_firefly_leg(leg, category_name, primary_company):
 	# 10. Expense or Revenue Accounts (P&L heads)
 	if acc_type == "Expense account":
 		cat_name = clean_pl_account_name(category_name or acc_name or "General Expenses")
-		return get_or_create_account(
+		return _resolve(
 			cat_name[:100], primary_company, "Indirect Expenses", root_type="Expense"
 		)
 	if acc_type == "Revenue account":
 		cat_name = clean_pl_account_name(category_name or acc_name or "Indirect Income")
-		return get_or_create_account(
+		return _resolve(
 			cat_name[:100], primary_company, "Indirect Income", root_type="Income"
 		)
 
 	# Fallback
 	if leg.get("amount", 0) > 0:
 		cat_name = clean_pl_account_name(category_name or acc_name or "General Expenses")
-		return get_or_create_account(
+		return _resolve(
 			cat_name[:100], primary_company, "Indirect Expenses", root_type="Expense"
 		)
 	else:
 		cat_name = clean_pl_account_name(category_name or acc_name or "Indirect Income")
-		return get_or_create_account(
+		return _resolve(
 			cat_name[:100], primary_company, "Indirect Income", root_type="Income"
 		)
 
@@ -443,15 +483,15 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 		if m.firefly_account_name:
 			mapping_by_firefly_name[m.firefly_account_name] = m
 
-	# Pre-load existing firefly_journal_id sets to avoid querying DB per journal
+	# Pre-load existing firefly_journal_id sets (excluding cancelled docs) to avoid querying DB per journal
 	existing_ft_ids = set(
 		frappe.db.sql_list(
-			"SELECT firefly_journal_id FROM `tabFamily Transaction` WHERE firefly_journal_id IS NOT NULL"
+			"SELECT firefly_journal_id FROM `tabFamily Transaction` WHERE firefly_journal_id IS NOT NULL AND docstatus != 2"
 		)
 	)
 	existing_je_ids = set(
 		frappe.db.sql_list(
-			"SELECT firefly_journal_id FROM `tabJournal Entry` WHERE firefly_journal_id IS NOT NULL"
+			"SELECT firefly_journal_id FROM `tabJournal Entry` WHERE firefly_journal_id IS NOT NULL AND docstatus != 2"
 		)
 	)
 
@@ -513,7 +553,7 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 
 			# Resolve funding account in Faisal Household
 			funding_acc = get_target_account_for_firefly_leg(
-				funding_leg, cat, primary_company
+				funding_leg, cat, primary_company, create_missing=not dry_run
 			)
 
 			if flt(fam_leg["amount"]) > 0:
@@ -558,7 +598,7 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 				if round(leg_amount, 2) == 0:
 					continue
 				target_acc = get_target_account_for_firefly_leg(
-					leg, cat, primary_company
+					leg, cat, primary_company, create_missing=not dry_run
 				)
 				debit = leg_amount if leg_amount > 0 else 0
 				credit = abs(leg_amount) if leg_amount < 0 else 0
@@ -568,7 +608,7 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 					"debit_in_account_currency": debit,
 					"credit_in_account_currency": credit,
 				}
-				root_t = frappe.db.get_value("Account", target_acc, "root_type")
+				root_t = frappe.db.get_value("Account", target_acc, "root_type") if target_acc else None
 				if root_t in ("Expense", "Income"):
 					row["cost_center"] = primary_cost_center
 
@@ -577,13 +617,21 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 				if leg.get("account_name") in mapping_by_firefly_name:
 					family_legs_found.append(leg)
 
+			if not je_accounts:
+				skipped_count += 1
+				continue
+
 			# Ensure balanced entry
 			tot_dr = sum(a["debit_in_account_currency"] for a in je_accounts)
 			tot_cr = sum(a["credit_in_account_currency"] for a in je_accounts)
 			diff = round(tot_dr - tot_cr, 2)
 			if diff != 0:
-				round_off = get_or_create_account(
-					"Round Off", primary_company, "Indirect Expenses", root_type="Expense"
+				round_off = (
+					get_account_name("Round Off", primary_company)
+					if dry_run
+					else get_or_create_account(
+						"Round Off", primary_company, "Indirect Expenses", root_type="Expense"
+					)
 				)
 				if diff > 0:
 					je_accounts.append(
@@ -604,7 +652,7 @@ def import_journals(json_path=None, dry_run=False, limit=None):
 						}
 					)
 
-			if not dry_run and je_accounts:
+			if not dry_run:
 				je = frappe.new_doc("Journal Entry")
 				je.voucher_type = voucher_type
 				if is_opening:
@@ -749,9 +797,11 @@ def reconcile(json_path=None):
 			{"account_name": acc["name"], "account_type": acc_type, "amount": 0},
 			"",
 			primary_company,
+			create_missing=False,
 		)
 
-		erp_bal = flt(get_balance_on(target_acc, date="2027-12-31", company=primary_company))
+		erp_bal = flt(get_balance_on(target_acc, date="2027-12-31", company=primary_company)) if target_acc else 0.0
+		target_lbl = target_acc or "(missing)"
 		diff = round(firefly_bal - erp_bal, 2)
 
 		if abs(diff) < 0.05:
@@ -759,7 +809,7 @@ def reconcile(json_path=None):
 		else:
 			mismatches += 1
 			print(
-				f"{acc['name'][:35]:<35} | {target_acc[:35]:<35} | {firefly_bal:12.2f} | {erp_bal:12.2f} | {diff:8.2f}"
+				f"{acc['name'][:35]:<35} | {target_lbl[:35]:<35} | {firefly_bal:12.2f} | {erp_bal:12.2f} | {diff:8.2f}"
 			)
 
 	print("-" * 95)
@@ -808,7 +858,7 @@ def sync_missing_mirrors(json_path=None):
 
 	existing_je_ids = set(
 		frappe.db.sql_list(
-			"SELECT firefly_journal_id FROM `tabJournal Entry` WHERE firefly_journal_id IS NOT NULL"
+			"SELECT firefly_journal_id FROM `tabJournal Entry` WHERE firefly_journal_id IS NOT NULL AND docstatus != 2"
 		)
 	)
 
@@ -825,7 +875,7 @@ def sync_missing_mirrors(json_path=None):
 			continue
 
 		# If it was imported as Family Transaction, both legs are already handled by FT engine
-		ft_exists = frappe.db.exists("Family Transaction", {"firefly_journal_id": j_id})
+		ft_exists = frappe.db.exists("Family Transaction", {"firefly_journal_id": j_id, "docstatus": ["!=", 2]})
 		if ft_exists:
 			continue
 
@@ -949,8 +999,10 @@ def audit_net_worth(json_path=None, as_of_date="2027-12-31"):
 				{"account_name": acc["name"], "account_type": acc_type, "amount": 0},
 				"",
 				primary_company,
+				create_missing=False,
 			)
-			checked_erp_accounts.add(target)
+			if target:
+				checked_erp_accounts.add(target)
 
 	unchecked_non_zero = []
 	for row in erp_accounts:

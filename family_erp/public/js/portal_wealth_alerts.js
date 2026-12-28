@@ -92,10 +92,12 @@
 
   window.submitRewardCardForm = async function (ev, id) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       id, name: document.getElementById('rw-name').value, points: document.getElementById('rw-pts').value || 0,
       value_per_point: document.getElementById('rw-vpp').value || 0.25, expiry_date: document.getElementById('rw-exp').value || '',
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_reward_card'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -106,6 +108,8 @@
       else toast('Failed to save reward card', 'error');
     } catch (_) {
       toast('Network error saving reward card', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -204,11 +208,13 @@
 
   window.submitInvestmentLotForm = async function (ev) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
     const payload = {
       symbol: document.getElementById('lt-sym').value, date: document.getElementById('lt-dt').value,
       lot_type: document.getElementById('lt-type').value, units: document.getElementById('lt-units').value || 0,
       price: document.getElementById('lt-price').value || 0, amount: document.getElementById('lt-amt').value || 0,
     };
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_investment_lot'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -219,6 +225,8 @@
       else toast('Failed to save lot', 'error');
     } catch (_) {
       toast('Network error saving lot', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -272,7 +280,12 @@
     const out = document.getElementById('al-test-out');
     if (!out) return;
     try {
-      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.preview_tx_alert_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`), { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.preview_tx_alert_parse'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ subject: subj, body }),
+      });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Not recognized as alert.')}</span>`; return; }
@@ -313,6 +326,8 @@
 
   window.submitOnBehalfDueForm = async function (ev) {
     ev.preventDefault();
+    const submitBtn = ev.target && ev.target.querySelector ? ev.target.querySelector('button[type="submit"]') : null;
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.record_on_behalf_family_due'), {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -342,6 +357,8 @@
       }
     } catch (_) {
       toast('Network error booking family due', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 })();

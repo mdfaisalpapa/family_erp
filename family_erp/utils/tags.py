@@ -8,7 +8,12 @@ def parse_tags(raw, split_newlines=False):
 	if not raw:
 		return []
 	if isinstance(raw, (list, tuple)):
-		parts = [cstr(x).strip() for x in raw]
+		parts = []
+		for x in raw:
+			txt = cstr(x).replace("\r\n", "\n")
+			if split_newlines:
+				txt = txt.replace("\n", ",")
+			parts.extend(part.strip() for part in txt.split(","))
 	else:
 		txt = cstr(raw).replace("\r\n", "\n")
 		if split_newlines:

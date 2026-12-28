@@ -243,11 +243,19 @@ def update_recurring_rule(name, **kwargs):
 			val = ", ".join(_parse_csv_list(val))
 		elif key == "description":
 			val = (val or "").strip()
-		elif key in ("start_date", "end_date", "next_run_date"):
+		elif key == "start_date":
+			if not val:
+				continue
+			val = str(getdate(val))
+		elif key in ("end_date", "next_run_date"):
 			val = str(getdate(val)) if val else None
 		elif key in ("to_account", "family_company", "family_tx_type"):
 			val = val or None
 		doc.set(key, val)
+
+	if doc.tx_type != "Family":
+		doc.family_company = None
+		doc.family_tx_type = None
 
 	_validate_recurring_payload(
 		company,
@@ -285,11 +293,23 @@ def toggle_recurring_rule(name, is_active=None):
 	return _serialize_recurring_rule(doc.as_dict())
 
 
-def _get_company_recurring_rule(name, require_write=False):
+def _get_company_recurring_rule(name, require_write=False, for_update=False):
 	company, can_write = _resolve_portal_company()
 	if require_write and not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	if not name or not frappe.db.exists("Family Recurring Rule", name):
+	if not name:
+		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
+	if for_update:
+		locked = frappe.db.sql(
+			"SELECT name, company FROM `tabFamily Recurring Rule` WHERE name = %s FOR UPDATE",
+			(name,),
+			as_dict=True,
+		)
+		if not locked:
+			frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
+		if locked[0].company != company:
+			frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+	elif not frappe.db.exists("Family Recurring Rule", name):
 		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
 	doc = frappe.get_doc("Family Recurring Rule", name)
 	if doc.company != company:
@@ -311,8 +331,16 @@ def run_recurring_rule_now(name):
 	"""Executes a Family Recurring Rule immediately for today and updates run tracking."""
 	from family_erp.recurring import _should_deactivate, advance_run_date, execute_recurring_rule
 
-	doc = _get_company_recurring_rule(name, require_write=True)
+	doc = _get_company_recurring_rule(name, require_write=True, for_update=True)
 	run_dt = today()
+	if not cint(doc.is_active):
+		frappe.throw(_("Recurring Rule is inactive and cannot be executed."))
+	if doc.end_date and getdate(run_dt) > getdate(doc.end_date):
+		frappe.throw(_("Recurring Rule has passed its end date ({0}).").format(doc.end_date))
+	if cint(doc.max_occurrences) > 0 and cint(doc.repetitions_done) >= cint(doc.max_occurrences):
+		frappe.throw(_("Recurring Rule has reached its maximum occurrences ({0}).").format(doc.max_occurrences))
+
+	anchor_day = getdate(doc.start_date).day if doc.start_date else None
 	created_doctype, created_name = execute_recurring_rule(doc, posting_date=run_dt)
 	doc.last_run_date = run_dt
 	doc.last_created_doctype = created_doctype
@@ -324,13 +352,17 @@ def run_recurring_rule_now(name):
 			doc.frequency,
 			interval=doc.repeat_interval,
 			day_of_month=doc.day_of_month,
+			anchor_day=anchor_day,
 		)
-		while getdate(next_dt) <= getdate(run_dt):
+		guard = 0
+		while getdate(next_dt) <= getdate(run_dt) and guard < 4000:
+			guard += 1
 			next_dt = advance_run_date(
 				next_dt,
 				doc.frequency,
 				interval=doc.repeat_interval,
 				day_of_month=doc.day_of_month,
+				anchor_day=anchor_day,
 			)
 		doc.next_run_date = next_dt
 	if _should_deactivate(doc, doc.next_run_date):
@@ -349,12 +381,21 @@ def skip_recurring_rule(name):
 	"""Skips the current next_run_date and advances to the following scheduled date without posting."""
 	from family_erp.recurring import _should_deactivate, advance_run_date
 
-	doc = _get_company_recurring_rule(name, require_write=True)
+	doc = _get_company_recurring_rule(name, require_write=True, for_update=True)
+	if not cint(doc.is_active):
+		frappe.throw(_("Recurring Rule is inactive."))
+	if doc.end_date and doc.next_run_date and getdate(doc.next_run_date) > getdate(doc.end_date):
+		frappe.throw(_("Recurring Rule has passed its end date ({0}).").format(doc.end_date))
+	if cint(doc.max_occurrences) > 0 and cint(doc.repetitions_done) >= cint(doc.max_occurrences):
+		frappe.throw(_("Recurring Rule has reached its maximum occurrences ({0}).").format(doc.max_occurrences))
+
+	anchor_day = getdate(doc.start_date).day if doc.start_date else None
 	next_date = advance_run_date(
 		doc.next_run_date or doc.start_date or today(),
 		doc.frequency,
 		interval=doc.repeat_interval,
 		day_of_month=doc.day_of_month,
+		anchor_day=anchor_day,
 	)
 	doc.next_run_date = next_date
 	if _should_deactivate(doc, next_date):

@@ -76,6 +76,8 @@
     const txt = (document.getElementById('hcsv-text') || {}).value || '';
     const cls = (document.getElementById('hcsv-class') || {}).value || 'Stocks';
     if (!txt.trim()) { toast('Paste or upload CSV data first.', 'warning'); return; }
+    const submitBtn = document.querySelector('#holdings-csv-modal button.btn-primary');
+    if (submitBtn) submitBtn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.import_holdings_csv'), {
         method: 'POST',
@@ -91,6 +93,8 @@
       if (typeof window.loadManualHoldings === 'function') window.loadManualHoldings();
     } catch (_) {
       toast('Network error importing CSV', 'error');
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   };
 
@@ -131,7 +135,11 @@
       if (m.configured) {
         el.innerHTML = `<span style="color:var(--success-text);font-size:0.75rem;">&#10003; Outgoing email ready (${esc(m.default_account.email_id || m.default_account.name)})</span>`;
       } else {
-        el.innerHTML = `<span style="color:var(--warning-text);font-size:0.75rem;">&#9888; No default outgoing Email Account configured yet. <a href="${esc(m.setup_url)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:underline;">Configure SMTP &rarr;</a></span>`;
+        const safeSetupUrl = (typeof _core.safeUrl === 'function') ? _core.safeUrl(m.setup_url) : '';
+        const linkHtml = safeSetupUrl
+          ? ` <a href="${esc(safeSetupUrl)}" target="_blank" rel="noopener" style="color:var(--primary);text-decoration:underline;">Configure SMTP &rarr;</a>`
+          : '';
+        el.innerHTML = `<span style="color:var(--warning-text);font-size:0.75rem;">&#9888; No default outgoing Email Account configured yet.${linkHtml}</span>`;
       }
     } catch (_) {}
   };
@@ -208,7 +216,12 @@
     const out = document.getElementById('gyftr-test-out');
     if (!out) return;
     try {
-      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.preview_gyftr_email_parse?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`), { credentials: 'same-origin' });
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.preview_gyftr_email_parse'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ subject: subj, body }),
+      });
       const j = await r.json();
       const m = j.message || {};
       if (!r.ok || j.exc || !m.ok) { out.innerHTML = `<span style="color:var(--warning-text);">${esc(m.message || 'Parse failed.')}</span>`; return; }
@@ -299,7 +312,7 @@
       body.innerHTML = rules.map((r) => {
         const checked = foSet.has(r.name);
         return `<label style="display:flex;align-items:center;gap:0.5rem;padding:0.38rem 0.55rem;border:1px solid var(--border-color);border-radius:7px;background:var(--bg-soft);cursor:pointer;">
-        <input type="checkbox" ${checked ? 'checked' : ''} ${canW ? '' : 'disabled'} onchange="toggleForecastOnlyRuleUI('${escJs(r.name)}', this.checked)">
+        <input type="checkbox" ${checked ? 'checked' : ''} ${canW ? '' : 'disabled'} onchange="toggleForecastOnlyRuleUI('${escJs(r.name)}', this.checked, this)">
         <span style="flex:1;min-width:0;"><strong>${esc(r.rule_name || r.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(r.tx_type)} · ${esc(r.frequency)} · ${esc(inr(r.amount))}</div></span>
         <span class="acct-group-badge">${checked ? 'Forecast Only' : 'Auto-Post'}</span>
       </label>`;
@@ -309,7 +322,10 @@
     }
   };
 
-  window.toggleForecastOnlyRuleUI = async function (ruleName, isFo) {
+  window.toggleForecastOnlyRuleUI = async function (ruleName, isFo, chkEl) {
+    const labelEl = chkEl && chkEl.closest ? chkEl.closest('label') : null;
+    const badgeEl = labelEl ? labelEl.querySelector('.acct-group-badge') : null;
+    if (chkEl) chkEl.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_forecast_only_rule'), {
         method: 'POST',
@@ -319,13 +335,17 @@
       });
       const j = await r.json();
       if (r.ok && !j.exc) {
+        if (badgeEl) badgeEl.textContent = isFo ? 'Forecast Only' : 'Auto-Post';
         toast(isFo ? 'Marked Forecast-Only (no auto-post)' : 'Re-enabled Auto-Post', 'success');
-        window.openForecastOnlyModal();
       } else {
+        if (chkEl) chkEl.checked = !isFo;
         toast('Failed to update rule mode', 'error');
       }
     } catch (_) {
+      if (chkEl) chkEl.checked = !isFo;
       toast('Network error updating rule mode', 'error');
+    } finally {
+      if (chkEl) chkEl.disabled = false;
     }
   };
 

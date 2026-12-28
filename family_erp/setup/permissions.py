@@ -37,7 +37,7 @@ def has_cross_company_property_access(user=None):
 	return PROPERTY_MANAGER_ROLE in roles or "System Manager" in roles
 
 
-def _configure_read_role(role_name, allow_desk=False):
+def _configure_read_role(role_name, allow_desk=False, update_desk_access=True):
 	"""
 	Creates or updates a portal role with strict Read + Report permissions
 	across RESTRICTED_DOCTYPES. Keeps desk_access = 0 by default so Website Users can hold it.
@@ -48,7 +48,7 @@ def _configure_read_role(role_name, allow_desk=False):
 		role.desk_access = 1 if allow_desk else 0
 		role.insert(ignore_permissions=True)
 		print(f"Created Role: {role_name}")
-	else:
+	elif update_desk_access:
 		role = frappe.get_doc("Role", role_name)
 		role.desk_access = 1 if allow_desk else 0
 		role.flags.ignore_permissions = True
@@ -295,7 +295,15 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 	Sets password if provided.
 	"""
 	target_role = role or FAMILY_VIEWER_ROLE
-	_configure_read_role(target_role, allow_desk=allow_desk)
+	allowed_roles = {FAMILY_VIEWER_ROLE, FAMILY_PORTAL_USER_ROLE}
+	if target_role not in allowed_roles:
+		frappe.throw(
+			_("Role '{0}' cannot be provisioned via provision_family_user. Allowed roles: {1}.").format(
+				target_role, ", ".join(sorted(allowed_roles))
+			),
+			frappe.ValidationError,
+		)
+	_configure_read_role(target_role, allow_desk=allow_desk, update_desk_access=False)
 
 	if not frappe.db.exists("Company", company):
 		frappe.throw(_("Company {0} does not exist").format(company))
@@ -329,10 +337,10 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 		user_pass.flags.ignore_password_policy = True
 		user_pass.save()
 
-	# Create User Permission for Company
+	# Create User Permission for Company (scoped globally via apply_to_all_doctypes=1)
 	user_perm_name = frappe.db.get_value(
 		"User Permission",
-		{"user": email, "allow": "Company", "for_value": company},
+		{"user": email, "allow": "Company", "for_value": company, "apply_to_all_doctypes": 1},
 		"name",
 	)
 
@@ -342,12 +350,14 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 		up.allow = "Company"
 		up.for_value = company
 		up.apply_to_all_doctypes = 1
+		up.applicable_for = None
 		up.is_default = 1
 		up.flags.ignore_permissions = True
 		up.insert()
 	else:
 		up = frappe.get_doc("User Permission", user_perm_name)
 		up.apply_to_all_doctypes = 1
+		up.applicable_for = None
 		up.is_default = 1
 		up.flags.ignore_permissions = True
 		up.save()

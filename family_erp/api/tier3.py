@@ -77,17 +77,17 @@ def get_yoy_variance(fy=None):
 	exp_tot = round(sum(cur_exp.values()), 2)
 	prev_exp_tot = round(sum(prev_exp.values()), 2)
 
-	# TNEB YoY comparison (units & amount by FY)
+	# TNEB YoY comparison (units & amount by FY using assessment_date for consistency)
 	tneb_filters = {"owner_company": company}
 	cur_tneb = frappe.get_list(
 		"TNEB Meter Reading",
-		filters={**tneb_filters, "due_date": ["between", [cur_start, cur_end]]},
+		filters={**tneb_filters, "assessment_date": ["between", [cur_start, cur_end]]},
 		fields=["property", "units_consumed", "amount_to_be_paid"],
 		limit_page_length=2000,
 	)
 	prev_tneb = frappe.get_list(
 		"TNEB Meter Reading",
-		filters={**tneb_filters, "due_date": ["between", [prev_start, prev_end]]},
+		filters={**tneb_filters, "assessment_date": ["between", [prev_start, prev_end]]},
 		fields=["property", "units_consumed", "amount_to_be_paid"],
 		limit_page_length=2000,
 	)
@@ -109,7 +109,7 @@ def get_yoy_variance(fy=None):
 		pu = round(t_prev.get(p, {}).get("units", 0.0), 1)
 		ca = round(t_cur.get(p, {}).get("amount", 0.0), 2)
 		pa = round(t_prev.get(p, {}).get("amount", 0.0), 2)
-		pct_a = round(((ca - pa) / pa) * 100.0, 1) if pa > 0 else 0.0
+		pct_a = round(((ca - pa) / pa) * 100.0, 1) if pa > 0 else (100.0 if ca > 0 else 0.0)
 		tneb_rows.append({"property": p, "cur_units": cu, "prev_units": pu, "cur_amount": ca, "prev_amount": pa, "amount_pct": pct_a})
 	tneb_rows.sort(key=lambda x: -x["cur_amount"])
 
@@ -121,10 +121,10 @@ def get_yoy_variance(fy=None):
 		"summary": {
 			"cur_income": inc_tot,
 			"prev_income": prev_inc_tot,
-			"income_pct": round(((inc_tot - prev_inc_tot) / abs(prev_inc_tot)) * 100.0, 1) if prev_inc_tot else 0.0,
+			"income_pct": round(((inc_tot - prev_inc_tot) / abs(prev_inc_tot)) * 100.0, 1) if prev_inc_tot else (100.0 if inc_tot > 0 else 0.0),
 			"cur_expense": exp_tot,
 			"prev_expense": prev_exp_tot,
-			"expense_pct": round(((exp_tot - prev_exp_tot) / abs(prev_exp_tot)) * 100.0, 1) if prev_exp_tot else 0.0,
+			"expense_pct": round(((exp_tot - prev_exp_tot) / abs(prev_exp_tot)) * 100.0, 1) if prev_exp_tot else (100.0 if exp_tot > 0 else 0.0),
 			"cur_surplus": round(inc_tot - exp_tot, 2),
 			"prev_surplus": round(prev_inc_tot - prev_exp_tot, 2),
 		},
@@ -186,6 +186,8 @@ def scan_receipt_for_autofill(filename, content_base64):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	raw_b64 = str(content_base64 or "").split(",")[-1]
+	if len(raw_b64) > 14 * 1024 * 1024:
+		frappe.throw(_("Receipt exceeds 10 MB limit."))
 	try:
 		data = base64.b64decode(raw_b64, validate=True)
 	except Exception:
@@ -201,15 +203,12 @@ def scan_receipt_for_autofill(filename, content_base64):
 			import pdfplumber
 			with pdfplumber.open(io.BytesIO(data)) as pdf:
 				text = "\n".join((p.extract_text() or "") for p in pdf.pages[:3])
-			engine = "pdfplumber"
-			if not text.strip():
-				import pytesseract
-				from PIL import Image
-				with pdfplumber.open(io.BytesIO(data)) as pdf:
-					if pdf.pages:
-						img = pdf.pages[0].to_image(resolution=180).original
-						text = pytesseract.image_to_string(img)
-						engine = "pdfplumber+tesseract"
+				engine = "pdfplumber"
+				if not text.strip() and pdf.pages:
+					import pytesseract
+					img = pdf.pages[0].to_image(resolution=180).original
+					text = pytesseract.image_to_string(img)
+					engine = "pdfplumber+tesseract"
 		else:
 			import pytesseract
 			from PIL import Image
@@ -244,24 +243,41 @@ def simulate_rule_replay_90d(pattern, days=90, case_sensitive=0):
 	since_dt = str(add_days(getdate(today()), -horizon))
 
 	flags = 0 if cint(case_sensitive) else re.I
-	is_unsafe_regex = bool(re.search(r"\([^)]*[+*][^)]*\)[+*{]", pat))
-	if is_unsafe_regex:
-		rx = None
-		is_regex = False
-	else:
+	use_timeout_regex = False
+	rx = None
+	is_regex = False
+	try:
+		import regex as _regex_mod
+		rx = _regex_mod.compile(pat, flags)
+		is_regex = True
+		use_timeout_regex = True
+	except ImportError:
+		# Reject nested/alternation quantifiers that can trigger catastrophic backtracking in stdlib re
+		has_nested_quant = bool(re.search(r"\([^)]*([+*]|\{\d*,?\d*\})[^)]*\)\s*([+*?]|\{\d*,?\d*\})", pat))
+		has_alt_quant = bool(re.search(r"\([^)]*\|[^)]*\)\s*([+*]|\{\d*,?\d*\})", pat))
+		has_backref = bool(re.search(r"\\[1-9]", pat))
+		if has_nested_quant or has_alt_quant or has_backref:
+			return {"ok": False, "message": "Unsafe regex pattern rejected (nested/alternation quantifier or backreference). Use a simpler pattern."}
 		try:
 			rx = re.compile(pat, flags)
 			is_regex = True
 		except re.error:
 			rx = None
 			is_regex = False
+	except Exception:
+		rx = None
+		is_regex = False
 
 	def _matches(txt):
-		s = str(txt or "")
+		s = str(txt or "")[:500]
 		if is_regex and rx:
 			try:
+				if use_timeout_regex:
+					return bool(rx.search(s, timeout=0.05))
 				return bool(rx.search(s))
-			except re.error:
+			except TimeoutError:
+				return False
+			except Exception:
 				pass
 		return (pat in s) if cint(case_sensitive) else (pat.lower() in s.lower())
 

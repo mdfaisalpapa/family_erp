@@ -11,8 +11,22 @@ class PlannedTransaction(Document):
     @frappe.whitelist()
     def create_journal_entry(self, payment_account: str, posting_date: str | None = None):
         self.check_permission("write")
-        if self.linked_journal_entry:
-            frappe.throw(f"Already linked to Journal Entry {self.linked_journal_entry}.")
+        locked = frappe.db.sql(
+            """SELECT status, linked_journal_entry
+               FROM `tabPlanned Transaction`
+               WHERE name = %s FOR UPDATE""",
+            (self.name,),
+            as_dict=True,
+        )
+        if not locked:
+            frappe.throw(f"Planned Transaction {self.name} does not exist.")
+        if locked[0].get("linked_journal_entry"):
+            frappe.throw(f"Already linked to Journal Entry {locked[0]['linked_journal_entry']}.")
+        if locked[0].get("status") == "Paid":
+            frappe.throw(f"Planned Transaction {self.name} is already marked as Paid.")
+        amt = flt(self.amount)
+        if amt <= 0:
+            frappe.throw("Amount must be greater than zero.")
         if not payment_account:
             frappe.throw("Payment Account is required.")
         pay_meta = frappe.db.get_value("Account", payment_account, ["company", "is_group"], as_dict=True)
@@ -23,7 +37,6 @@ class PlannedTransaction(Document):
             frappe.throw("Target Account must be a non-group account belonging to this company.")
 
         post_dt = posting_date or today()
-        amt = flt(self.amount)
 
         if self.transaction_type == "Income":
             accounts = [

@@ -6,6 +6,7 @@ from frappe import _
 from frappe.utils import flt
 
 from family_erp.api.portal_common import (
+	is_clearing_account_name as _is_clearing_account_name,
 	parse_json_dict as _parse_json_dict,
 	resolve_portal_company as _resolve_portal_company,
 	validate_account_belongs_to as _validate_account_belongs_to,
@@ -33,13 +34,16 @@ def get_savings_goals():
 		limit_page_length=100,
 	)
 
-	accounts = frappe.get_all(
-		"Account",
-		filters={"company": company, "is_group": 0, "account_type": ["in", ["Bank", "Cash"]]},
-		fields=["name", "account_name", "account_type"],
-		order_by="account_name asc",
-		limit_page_length=200,
-	)
+	accounts = [
+		a for a in frappe.get_all(
+			"Account",
+			filters={"company": company, "is_group": 0, "account_type": ["in", ["Bank", "Cash"]]},
+			fields=["name", "account_name", "account_type"],
+			order_by="account_name asc",
+			limit_page_length=200,
+		)
+		if not _is_clearing_account_name(a.account_name)
+	]
 
 	acct_names = list({g.linked_account for g in goals if g.linked_account} | {a.name for a in accounts})
 	balances = {}
@@ -121,9 +125,16 @@ def save_savings_goal(goal_data):
 
 	if not title:
 		frappe.throw(_("Goal name is required."))
+	if target_amount <= 0:
+		frappe.throw(_("Target amount must be greater than zero."))
 	if not linked_account:
 		frappe.throw(_("Linked bank/cash account is required."))
 	_validate_account_belongs_to(linked_account, company, "Linked Account")
+	acct_meta = frappe.db.get_value(
+		"Account", linked_account, ["account_type", "account_name"], as_dict=True
+	)
+	if not acct_meta or acct_meta.account_type not in ("Bank", "Cash") or _is_clearing_account_name(acct_meta.account_name):
+		frappe.throw(_("Linked account must be a non-clearing Bank or Cash account."))
 
 	if goal_name_id:
 		if not frappe.db.exists("Family Savings Goal", goal_name_id):

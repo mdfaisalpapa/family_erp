@@ -3,19 +3,27 @@
 
 """Parser for GyFTR gift-card / voucher order confirmation emails (gifts@gyftr.com)."""
 
+import hashlib
 import re
 from html import unescape
 from frappe.utils import flt
 
-_ORDER_ID_RE = re.compile(r"(?:Order\s*(?:ID|No|#)|Transaction\s*ID)\s*[:#-]?\s*([A-Z0-9-]{6,40})", re.I)
-_BRAND_RE = re.compile(r"(?:Brand|Voucher|Gift\s*Card)\s*[:\-]?\s*([A-Za-z0-9 &.+/'()-]{2,60})", re.I)
+_ORDER_ID_RE = re.compile(r"(?:Order\s*(?:ID|No\.?|#)|Transaction\s*ID)\s*[:#.\-]?\s*([A-Z0-9-]{6,40})", re.I)
+_BRAND_RE = re.compile(
+	r"(?:Brand|Voucher|Gift\s*Card)(?:\s*[:\-]\s*|\s+)(?!(?:Order\s+Confirmation|Confirmation|Details|Summary|Receipt|Invoice|Delivered|Statement)\b)([A-Za-z0-9][A-Za-z0-9 &.+/'()-]{1,59})",
+	re.I,
+)
 _AMOUNT_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _FACE_VAL_RE = re.compile(r"(?:Denomination|Voucher\s*Value|Face\s*Value|MRP)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
-_DISCOUNT_RE = re.compile(r"(?:Discount|Instant\s*Discount|Cashback|Savings?)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
+_DISCOUNT_RE = re.compile(
+	r"(?:Discount|Instant\s*Discount|Cashback|Savings?)\s*[:\-]?\s*(?!up\s+to\b)(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)",
+	re.I,
+)
 _PAID_RE = re.compile(r"(?:Amount\s*Paid|Total\s*Paid|Net\s*Payable|Total\s*Amount|Paid)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _MULTI_VOUCHER_RE = re.compile(
 	r"([A-Za-z0-9 &.+/\-'()]+?)\s+Code\s+\S+\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
-	r"(?:\s+(?:PIN|Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
+	r"(?:\s+(PIN|Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?"
+	r"(?:\s+(Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
 	re.I,
 )
 
@@ -54,17 +62,30 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 	# 1. Real GyFTR multi-voucher format
 	multi_hits = _MULTI_VOUCHER_RE.findall(plain_body)
 	vouchers = []
-	for raw_brand, raw_val, raw_ref in multi_hits:
+	for raw_brand, raw_val, first_label, first_ref, alt_label, alt_ref in multi_hits:
 		amt = _to_float(raw_val)
 		if amt <= 0:
 			continue
 		brand = _clean_brand(raw_brand)
-		voucher_ref = (raw_ref or "").strip() or outer_order_id
+		first_label_up = (first_label or "").strip().upper()
+		first_ref_clean = (first_ref or "").strip()
+		alt_ref_clean = (alt_ref or "").strip()
+		if alt_ref_clean:
+			ref_id = alt_ref_clean
+		elif first_ref_clean:
+			if first_label_up == "PIN":
+				digest = hashlib.sha256(first_ref_clean.encode("utf-8")).hexdigest()[:16]
+				ref_id = f"PINSHA:{digest}"
+			else:
+				ref_id = first_ref_clean
+		else:
+			ref_id = ""
+		voucher_ref = ref_id or outer_order_id
 		vouchers.append({
 			"tx_date": str(tx_date or "").strip(),
 			"tx_type": "Expense",
 			"order_id": outer_order_id,
-			"voucher_ref_id": (raw_ref or "").strip(),
+			"voucher_ref_id": ref_id,
 			"reference_no": voucher_ref,
 			"brand": brand,
 			"face_value": amt,
@@ -74,6 +95,37 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 			"narration": f"GyFTR {brand} (Face ₹{amt:g})",
 		})
 	if vouchers:
+		disc_m = _DISCOUNT_RE.search(text)
+		paid_m = _PAID_RE.search(text)
+		total_face = round(sum(v["face_value"] for v in vouchers), 2)
+		total_disc = _to_float(disc_m.group(1)) if disc_m else 0.0
+		total_paid = _to_float(paid_m.group(1)) if paid_m else 0.0
+		if total_paid > 0 and total_paid < total_face:
+			if total_disc <= 0:
+				total_disc = round(total_face - total_paid, 2)
+		elif total_disc > 0 and total_disc < total_face:
+			total_paid = round(total_face - total_disc, 2)
+		else:
+			total_disc = 0.0
+			total_paid = total_face
+		if total_disc > 0 and total_face > 0:
+			disc_left = total_disc
+			paid_left = total_paid
+			for i, v in enumerate(vouchers):
+				if i == len(vouchers) - 1:
+					v_disc = round(disc_left, 2)
+					v_paid = round(paid_left, 2)
+				else:
+					ratio = v["face_value"] / total_face
+					v_disc = round(total_disc * ratio, 2)
+					v_paid = round(v["face_value"] - v_disc, 2)
+					disc_left -= v_disc
+					paid_left -= v_paid
+				v["discount"] = v_disc
+				v["amount"] = v_paid
+				v["amount_paid"] = v_paid
+				if v_disc > 0:
+					v["narration"] = f"GyFTR {v['brand']} (Face ₹{v['face_value']:g}, Disc ₹{v_disc:g})"
 		return vouchers
 
 	# 2. Fallback: single-voucher order confirmation summary
@@ -99,6 +151,9 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 		else:
 			candidate_max = max(all_amts) if all_amts else 0.0
 			face_value = round(max(amount_paid + discount, candidate_max), 2)
+	if discount >= face_value and not paid_m:
+		# Avoid promotional blurbs (e.g. "Save/Discount up to Rs. 5,000") clamping amount_paid to 0
+		discount = 0.0
 	if amount_paid <= 0:
 		amount_paid = round(max(0.0, face_value - discount), 2)
 	if discount <= 0 and face_value > amount_paid:

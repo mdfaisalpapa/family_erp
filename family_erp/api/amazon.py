@@ -89,14 +89,17 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	from family_erp.utils.rules_engine import evaluate_rules
 
 	if isinstance(transactions, str):
-		transactions = json.loads(transactions)
+		try:
+			transactions = frappe.parse_json(transactions)
+		except Exception:
+			frappe.throw(_("Invalid JSON in transactions payload."), frappe.ValidationError)
 	if not isinstance(transactions, list) or not transactions:
 		frappe.throw(_("transactions must be a non-empty list"))
 	if isinstance(live_balances, str):
 		try:
-			live_balances = json.loads(live_balances)
+			live_balances = frappe.parse_json(live_balances)
 		except Exception:
-			live_balances = None
+			frappe.throw(_("Invalid JSON in live_balances payload."), frappe.ValidationError)
 	if not isinstance(live_balances, dict):
 		live_balances = {}
 
@@ -122,8 +125,20 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	voucher_account = (
 		_pick_amazon_account(company, "Amazon Voucher", holder, strict=bool(holder))
 		or _pick_amazon_account(company, "Gift", holder, strict=bool(holder))
-		or pay_account
+		or None
 	)
+	has_voucher_rows = any(
+		str((tx or {}).get("payment_mode") or "").strip().lower() == "voucher"
+		for tx in transactions
+		if isinstance(tx, dict)
+	)
+	if has_voucher_rows and not voucher_account:
+		frappe.throw(
+			_("No Amazon Voucher / Gift account found for holder '{0}' in {1}. Create a dedicated voucher account before importing voucher rows.").format(
+				holder or "(blank)", company
+			),
+			frappe.ValidationError,
+		)
 
 	streams = {"Amazon Pay": [], "Voucher": []}
 	skipped = 0
@@ -167,16 +182,20 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 
 		matched_rule = None
 		try:
-			matched_rule = evaluate_rules(
-				{
-					"description": narration,
-					"transaction_type": tx_type,
-					"amount": amount,
-					"source_account": row_target_account,
-				},
-				company=company,
+			rule_input = {
+				"description": narration,
+				"transaction_type": tx_type,
+				"amount": amount,
+			}
+			if tx_type == "Income":
+				rule_input["destination_account"] = row_target_account
+			else:
+				rule_input["source_account"] = row_target_account
+			matched_rule = evaluate_rules(rule_input, company=company)
+		except Exception as exc:
+			frappe.logger("family_erp").warning(
+				f"Amazon rule evaluation failed for '{narration[:60]}' ({company}): {exc}"
 			)
-		except Exception:
 			matched_rule = None
 
 		matched_payload = (matched_rule or {}).get("payload") or {}
@@ -211,26 +230,50 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		frappe.db.commit()
 		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped, "skipped_details": skipped_details}
 
-	# Clear only previous unimported Amazon Tampermonkey logs for the exact target account(s) being replaced
-	replace_accounts = [
+	# Deduplicate/merge against existing Amazon Tampermonkey staged rows by row_hash
+	# instead of deleting prior unimported logs (preserving user edits/categorizations/skips).
+	target_accounts = [
 		(voucher_account if mode == "Voucher" else pay_account)
 		for mode, rows in streams.items()
 		if rows and (voucher_account if mode == "Voucher" else pay_account)
 	]
-	if replace_accounts:
-		old_logs = frappe.get_all(
-			"Email Statement Log",
-			filters={
-				"company": company,
-				"from_address": "tampermonkey@amazon.in",
-				"target_account": ["in", replace_accounts],
-				"status": ["!=", "Imported"],
-				"rows_imported": 0,
-			},
-			pluck="name",
+	existing_hashes = set()
+	if target_accounts:
+		existing_rows = frappe.db.sql(
+			"""SELECT sr.row_hash
+			   FROM `tabStatement Staged Row` sr
+			   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+			   WHERE l.company = %s
+			     AND l.from_address = 'tampermonkey@amazon.in'
+			     AND l.target_account IN %s
+			     AND COALESCE(sr.row_hash, '') != ''""",
+			(company, tuple(target_accounts)),
+			pluck=True,
 		)
-		for old_name in old_logs:
-			frappe.delete_doc("Email Statement Log", old_name, ignore_permissions=True)
+		existing_hashes = set(existing_rows)
+
+	deduped_streams = {"Amazon Pay": [], "Voucher": []}
+	for mode, rows in streams.items():
+		for r in rows:
+			rh = r.get("row_hash")
+			if rh and rh in existing_hashes:
+				skipped += 1
+				skipped_details.append({
+					"tx_date": r.get("tx_date", ""),
+					"amount": r.get("amount", 0),
+					"narration": (r.get("narration") or "")[:60],
+					"reason": "Already staged in prior Amazon sync",
+				})
+				continue
+			r["line_no"] = len(deduped_streams[mode]) + 1
+			deduped_streams[mode].append(r)
+			if rh:
+				existing_hashes.add(rh)
+	streams = deduped_streams
+	total_added = sum(len(v) for v in streams.values())
+	if not total_added:
+		frappe.db.commit()
+		return {"ok": True, "log_name": None, "log_names": [], "added": 0, "skipped": skipped, "skipped_details": skipped_details}
 
 	log_names = []
 	holder_suffix = f" - {account_holder.strip()}" if (account_holder or "").strip() else ""

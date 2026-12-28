@@ -10,7 +10,12 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, add_months, cint, flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	is_clearing_account_name as _is_clearing_account_name,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 
 
 # ---------- 1. Bank Reconciliation (BRS) using built-in Journal Entry.clearance_date ----------
@@ -39,9 +44,9 @@ def get_brs_entries(account, from_date=None, to_date=None, status="all"):
 	)
 	book_balance = round(sign * flt(book_raw[0].net if book_raw else 0), 2)
 
-	# Cleared balance (all submitted JEs where clearance_date <= to_dt)
-	clr_raw = frappe.db.sql(
-		"""SELECT COALESCE(SUM(jea.debit_in_account_currency - jea.credit_in_account_currency), 0) AS net
+	# Cleared balance (all submitted JEs + Payment Entries where clearance_date <= to_dt)
+	clr_je = frappe.db.sql(
+		"""SELECT COALESCE(SUM(jea.debit - jea.credit), 0) AS net
 		   FROM `tabJournal Entry Account` jea
 		   INNER JOIN `tabJournal Entry` je ON je.name = jea.parent
 		   WHERE je.company = %s AND je.docstatus = 1 AND jea.account = %s
@@ -49,43 +54,116 @@ def get_brs_entries(account, from_date=None, to_date=None, status="all"):
 		(company, account, to_dt),
 		as_dict=True,
 	)
-	bank_balance = round(sign * flt(clr_raw[0].net if clr_raw else 0), 2)
+	clr_pe_in = frappe.db.sql(
+		"""SELECT COALESCE(SUM(base_received_amount), 0) AS amt
+		   FROM `tabPayment Entry`
+		   WHERE company = %s AND docstatus = 1 AND paid_to = %s
+		     AND clearance_date IS NOT NULL AND clearance_date <= %s""",
+		(company, account, to_dt),
+		as_dict=True,
+	)
+	clr_pe_out = frappe.db.sql(
+		"""SELECT COALESCE(SUM(base_paid_amount), 0) AS amt
+		   FROM `tabPayment Entry`
+		   WHERE company = %s AND docstatus = 1 AND paid_from = %s
+		     AND clearance_date IS NOT NULL AND clearance_date <= %s""",
+		(company, account, to_dt),
+		as_dict=True,
+	)
+	clr_net = (
+		flt(clr_je[0].net if clr_je else 0)
+		+ flt(clr_pe_in[0].amt if clr_pe_in else 0)
+		- flt(clr_pe_out[0].amt if clr_pe_out else 0)
+	)
+	bank_balance = round(sign * clr_net, 2)
 
-	where = ["je.company = %s", "je.docstatus = 1", "jea.account = %s", "je.posting_date >= %s", "je.posting_date <= %s"]
-	params = [company, account, from_dt, to_dt]
+	je_where = ["je.company = %s", "je.docstatus = 1", "jea.account = %s", "je.posting_date >= %s", "je.posting_date <= %s"]
+	je_params = [company, account, from_dt, to_dt]
+	pe_clr_cond = ""
 	if status == "uncleared":
-		where.append("je.clearance_date IS NULL")
+		je_where.append("je.clearance_date IS NULL")
+		pe_clr_cond = "AND pe.clearance_date IS NULL"
 	elif status == "cleared":
-		where.append("je.clearance_date IS NOT NULL")
+		je_where.append("je.clearance_date IS NOT NULL")
+		pe_clr_cond = "AND pe.clearance_date IS NOT NULL"
 
-	rows = frappe.db.sql(
-		f"""SELECT je.name AS voucher_no, je.posting_date, je.clearance_date,
+	# Compute uncleared_in / uncleared_out via unbounded SQL aggregate (not the LIMIT 300 slice)
+	unclr_je_rows = frappe.db.sql(
+		"""SELECT SUM(jea.debit) - SUM(jea.credit) AS net_dr
+		   FROM `tabJournal Entry` je
+		   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+		   WHERE je.company = %s AND je.docstatus = 1 AND jea.account = %s
+		     AND je.posting_date >= %s AND je.posting_date <= %s
+		     AND je.clearance_date IS NULL
+		   GROUP BY je.name""",
+		(company, account, from_dt, to_dt),
+		as_dict=True,
+	)
+	unclr_pe_rows = frappe.db.sql(
+		"""SELECT
+		     CASE WHEN pe.paid_to = %s THEN pe.base_received_amount ELSE 0 END -
+		     CASE WHEN pe.paid_from = %s THEN pe.base_paid_amount ELSE 0 END AS net_dr
+		   FROM `tabPayment Entry` pe
+		   WHERE pe.company = %s AND pe.docstatus = 1
+		     AND (pe.paid_to = %s OR pe.paid_from = %s)
+		     AND pe.posting_date >= %s AND pe.posting_date <= %s
+		     AND pe.clearance_date IS NULL""",
+		(account, account, company, account, account, from_dt, to_dt),
+		as_dict=True,
+	)
+	uncleared_in = 0.0
+	uncleared_out = 0.0
+	for ur in (unclr_je_rows + unclr_pe_rows):
+		u_net = round(sign * flt(ur.net_dr), 2)
+		if u_net >= 0:
+			uncleared_in += u_net
+		else:
+			uncleared_out += abs(u_net)
+
+	je_rows = frappe.db.sql(
+		f"""SELECT je.name AS voucher_no, 'Journal Entry' AS voucher_type, je.posting_date, je.clearance_date,
 		           je.cheque_no, COALESCE(je.user_remark, '') AS description,
-		           SUM(jea.debit_in_account_currency) AS debit,
-		           SUM(jea.credit_in_account_currency) AS credit
+		           SUM(jea.debit) AS debit,
+		           SUM(jea.credit) AS credit
 		    FROM `tabJournal Entry` je
 		    INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-		    WHERE {' AND '.join(where)}
+		    WHERE {' AND '.join(je_where)}
 		    GROUP BY je.name, je.posting_date, je.clearance_date, je.cheque_no, je.user_remark
 		    ORDER BY je.posting_date DESC, je.creation DESC
 		    LIMIT 300""",
-		tuple(params),
+		tuple(je_params),
+		as_dict=True,
+	)
+	pe_rows = frappe.db.sql(
+		f"""SELECT pe.name AS voucher_no, 'Payment Entry' AS voucher_type, pe.posting_date, pe.clearance_date,
+		           pe.reference_no AS cheque_no,
+		           COALESCE(NULLIF(pe.remarks, ''), CONCAT(pe.payment_type, ' - ', COALESCE(pe.party, ''))) AS description,
+		           CASE WHEN pe.paid_to = %s THEN pe.base_received_amount ELSE 0 END AS debit,
+		           CASE WHEN pe.paid_from = %s THEN pe.base_paid_amount ELSE 0 END AS credit
+		    FROM `tabPayment Entry` pe
+		    WHERE pe.company = %s AND pe.docstatus = 1
+		      AND (pe.paid_to = %s OR pe.paid_from = %s)
+		      AND pe.posting_date >= %s AND pe.posting_date <= %s
+		      {pe_clr_cond}
+		    ORDER BY pe.posting_date DESC, pe.creation DESC
+		    LIMIT 300""",
+		(account, account, company, account, account, from_dt, to_dt),
 		as_dict=True,
 	)
 
-	uncleared_in = 0.0
-	uncleared_out = 0.0
+	combined = sorted(
+		list(je_rows) + list(pe_rows),
+		key=lambda x: (str(x.posting_date), x.voucher_no),
+		reverse=True,
+	)[:300]
+
 	items = []
-	for r in rows:
+	for r in combined:
 		net = round(sign * (flt(r.debit) - flt(r.credit)), 2)
 		is_clr = bool(r.clearance_date)
-		if not is_clr:
-			if net >= 0:
-				uncleared_in += net
-			else:
-				uncleared_out += abs(net)
 		items.append({
 			"voucher_no": r.voucher_no,
+			"voucher_type": r.voucher_type,
 			"posting_date": str(r.posting_date),
 			"clearance_date": str(r.clearance_date) if r.clearance_date else "",
 			"cheque_no": r.cheque_no or "",
@@ -164,65 +242,89 @@ def get_credit_card_cycles(company=None):
 
 	d30 = str(add_days(getdate(today()), -30))
 	cards = []
-	for acc in accounts:
-		bal_raw = frappe.db.sql(
-			"""SELECT COALESCE(SUM(credit - debit), 0) AS owed
-			   FROM `tabGL Entry`
-			   WHERE company = %s AND account = %s AND is_cancelled = 0""",
-			(company, acc.name),
-			as_dict=True,
-		)
-		current_owed = round(flt(bal_raw[0].owed if bal_raw else 0), 2)
-
-		last_log = frappe.db.sql(
-			"""SELECT name, received_on, rows_parsed, rows_imported
-			   FROM `tabEmail Statement Log`
-			   WHERE company = %s AND target_account = %s AND status != 'Unmatched'
-			   ORDER BY received_on DESC
-			   LIMIT 1""",
-			(company, acc.name),
-			as_dict=True,
-		)
-		last_stmt_date = None
-		if last_log:
-			max_dt = frappe.db.sql(
-				"""SELECT MAX(tx_date) AS mx FROM `tabStatement Staged Row` WHERE parent = %s""",
-				(last_log[0].name,),
+	if accounts:
+		acct_names = tuple(a.name for a in accounts)
+		bal_map = {
+			r.account: round(flt(r.owed), 2)
+			for r in frappe.db.sql(
+				"""SELECT account, COALESCE(SUM(credit - debit), 0) AS owed
+				   FROM `tabGL Entry`
+				   WHERE company = %s AND account IN %s AND is_cancelled = 0
+				   GROUP BY account""",
+				(company, acct_names),
 				as_dict=True,
 			)
-			last_stmt_date = str(max_dt[0].mx) if (max_dt and max_dt[0].mx) else str(last_log[0].received_on)[:10]
-
-		unbilled_since = last_stmt_date or d30
-		cyc = frappe.db.sql(
-			"""SELECT COALESCE(SUM(credit), 0) AS spend, COALESCE(SUM(debit), 0) AS paid
-			   FROM `tabGL Entry`
-			   WHERE company = %s AND account = %s AND is_cancelled = 0 AND posting_date > %s""",
-			(company, acc.name, unbilled_since),
+		}
+		m30_map = {
+			r.account: r
+			for r in frappe.db.sql(
+				"""SELECT account, COALESCE(SUM(credit), 0) AS spend, COALESCE(SUM(debit), 0) AS paid
+				   FROM `tabGL Entry`
+				   WHERE company = %s AND account IN %s AND is_cancelled = 0 AND posting_date >= %s
+				   GROUP BY account""",
+				(company, acct_names, d30),
+				as_dict=True,
+			)
+		}
+		# Use MAX(sr.tx_date) across all matched logs for each card so bulk uploads sharing the same received_on
+		# never pick an older statement PDF arbitrarily; fall back to MAX(l.received_on) if no staged rows exist.
+		latest_stmt_rows = frappe.db.sql(
+			"""SELECT COALESCE(NULLIF(sr.target_account, ''), l.target_account) AS acct,
+			          MAX(sr.tx_date) AS max_tx_date
+			   FROM `tabStatement Staged Row` sr
+			   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+			   WHERE l.company = %s AND l.status != 'Unmatched'
+			     AND COALESCE(NULLIF(sr.target_account, ''), l.target_account) IN %s
+			   GROUP BY acct""",
+			(company, acct_names),
 			as_dict=True,
 		)
-		unbilled_spend = round(flt(cyc[0].spend if cyc else 0), 2)
-		payments_since = round(flt(cyc[0].paid if cyc else 0), 2)
-
-		m30 = frappe.db.sql(
-			"""SELECT COALESCE(SUM(credit), 0) AS spend, COALESCE(SUM(debit), 0) AS paid
-			   FROM `tabGL Entry`
-			   WHERE company = %s AND account = %s AND is_cancelled = 0 AND posting_date >= %s""",
-			(company, acc.name, d30),
+		last_stmt_map = {
+			r.acct: str(r.max_tx_date)
+			for r in latest_stmt_rows
+			if r.max_tx_date
+		}
+		fallback_logs = frappe.db.sql(
+			"""SELECT target_account, MAX(received_on) AS max_rec
+			   FROM `tabEmail Statement Log`
+			   WHERE company = %s AND target_account IN %s AND status != 'Unmatched'
+			   GROUP BY target_account""",
+			(company, acct_names),
 			as_dict=True,
 		)
-		spend_30d = round(flt(m30[0].spend if m30 else 0), 2)
-		paid_30d = round(flt(m30[0].paid if m30 else 0), 2)
+		for fl in fallback_logs:
+			if fl.target_account not in last_stmt_map and fl.max_rec:
+				last_stmt_map[fl.target_account] = str(fl.max_rec)[:10]
 
-		cards.append({
-			"account": acc.name,
-			"account_name": acc.account_name or acc.name,
-			"current_owed": current_owed,
-			"last_stmt_date": last_stmt_date or "",
-			"unbilled_spend": unbilled_spend,
-			"payments_since": payments_since,
-			"spend_30d": spend_30d,
-			"paid_30d": paid_30d,
-		})
+		min_since = min((last_stmt_map.get(a.name) or d30) for a in accounts)
+		unbilled_rows = frappe.db.sql(
+			"""SELECT account, posting_date, credit, debit
+			   FROM `tabGL Entry`
+			   WHERE company = %s AND account IN %s AND is_cancelled = 0 AND posting_date > %s""",
+			(company, acct_names, min_since),
+			as_dict=True,
+		)
+		unbilled_map = {}
+		for ur in unbilled_rows:
+			since_dt = last_stmt_map.get(ur.account) or d30
+			if str(ur.posting_date) > since_dt:
+				slot = unbilled_map.setdefault(ur.account, {"spend": 0.0, "paid": 0.0})
+				slot["spend"] += flt(ur.credit)
+				slot["paid"] += flt(ur.debit)
+
+		for acc in accounts:
+			m30 = m30_map.get(acc.name)
+			ub = unbilled_map.get(acc.name) or {"spend": 0.0, "paid": 0.0}
+			cards.append({
+				"account": acc.name,
+				"account_name": acc.account_name or acc.name,
+				"current_owed": bal_map.get(acc.name, 0.0),
+				"last_stmt_date": last_stmt_map.get(acc.name, ""),
+				"unbilled_spend": round(ub["spend"], 2),
+				"payments_since": round(ub["paid"], 2),
+				"spend_30d": round(flt(m30.spend if m30 else 0), 2),
+				"paid_30d": round(flt(m30.paid if m30 else 0), 2),
+			})
 
 	return {
 		"ok": True,
@@ -254,11 +356,26 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 	monthly_exp = abs(flt(monthly_expense))
 	infl_rate = max(flt(inflation), 0.0)
 
-	liquid_accounts = set(
-		frappe.get_all(
+	liquid_accounts = {
+		a.name for a in frappe.get_all(
 			"Account",
 			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-			pluck="name",
+			fields=["name", "account_name"],
+		)
+		if not _is_clearing_account_name(a.account_name)
+	}
+	cc_accounts = set(
+		frappe.db.sql(
+			"""SELECT name FROM `tabAccount`
+			   WHERE company = %s AND is_group = 0 AND disabled = 0
+			     AND (account_type = 'Credit Card'
+			       OR (root_type = 'Liability' AND (
+			         LOWER(account_name) LIKE '%%credit card%%'
+			         OR LOWER(account_name) LIKE '%%card%%'
+			         OR LOWER(COALESCE(parent_account, '')) LIKE '%%credit card%%'
+			       )))""",
+			(company,),
+			pluck=True,
 		)
 	)
 
@@ -326,17 +443,12 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			continue
 
 		cur = getdate(r.next_run_date or r.start_date or today_d)
+		anchor_day = getdate(r.start_date).day if r.start_date else None
 		done = cint(r.repetitions_done)
 		max_occ = cint(r.max_occurrences)
-		guard_past = 0
-		while cur <= today_d and guard_past < 500:
-			if max_occ > 0 and done >= max_occ:
-				break
-			guard_past += 1
-			done += 1
-			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
-
 		rule_end = getdate(r.end_date) if r.end_date else None
+
+		# Include overdue / due-today unposted occurrences clamped to today_str
 		guard = 0
 		while cur <= end_d and guard < 4000:
 			guard += 1
@@ -344,15 +456,17 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 				break
 			if max_occ > 0 and done >= max_occ:
 				break
+			eff_date_str = today_str if cur < today_d else str(cur)
+			due_tag = " [Overdue]" if cur < today_d else ""
 			events.append({
-				"date": str(cur),
-				"title": f"{r.rule_name or r.name} ({r.frequency})",
+				"date": eff_date_str,
+				"title": f"{r.rule_name or r.name} ({r.frequency}){due_tag}",
 				"source": "Recurring",
 				"amount": impact,
 				"sort_priority": 2,
 			})
 			done += 1
-			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month)
+			cur = advance_run_date(cur, r.frequency, interval=r.repeat_interval, day_of_month=r.day_of_month, anchor_day=anchor_day)
 
 	# 3. Open Planned Transactions (Planned / Pending / Overdue)
 	planned_txs = frappe.get_all(
@@ -374,7 +488,7 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			if not liquid_accounts or tgt_acc in liquid_accounts or pay_acc in liquid_accounts:
 				impact = amt
 		elif tx_tp == "Expense":
-			if not liquid_accounts or pay_acc in liquid_accounts or tgt_acc in liquid_accounts:
+			if not liquid_accounts or not pay_acc or pay_acc in liquid_accounts or pay_acc in cc_accounts or tgt_acc in liquid_accounts:
 				impact = -amt
 		else:
 			pay_liq = pay_acc in liquid_accounts if pay_acc else False
@@ -398,9 +512,9 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			"sort_priority": 1,
 		})
 
-	# 4. Active Lease Agreements (skip synthetic rent inflow if an active Income recurring rule already covers this property/amount)
+	# 4. Active Lease Agreements (skip synthetic rent inflow only if an active Income recurring rule references this property/lease)
 	income_rules_meta = [
-		(str(r.rule_name or "").lower(), flt(r.amount))
+		(str(r.rule_name or "").lower(), str(r.name or "").lower())
 		for r in rules
 		if (r.tx_type or "") == "Income"
 	]
@@ -415,9 +529,11 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 		if rent <= 0:
 			continue
 		prop_low = str(l.property or "").strip().lower()
+		lease_low = str(l.name or "").strip().lower()
 		already_in_recurring = any(
-			("rent" in rname) and (prop_low and prop_low in rname or abs(ramt - rent) <= 1.0)
-			for rname, ramt in income_rules_meta
+			(lease_low and (lease_low in rname or lease_low == rid))
+			or ("rent" in rname and prop_low and prop_low in rname)
+			for rname, rid in income_rules_meta
 		)
 		if already_in_recurring:
 			continue
@@ -493,17 +609,17 @@ def toggle_forecast_only_rule(rule_name, forecast_only=1):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	if not frappe.db.exists("Family Recurring Rule", {"name": rule_name, "company": company}):
 		frappe.throw(_("Recurring rule not found."), frappe.DoesNotExistError)
-	raw = frappe.db.get_default(_forecast_only_key(company)) or "[]"
-	try:
-		s = set(json.loads(raw)) if isinstance(raw, str) else set()
-	except Exception:
-		s = set()
-	if cint(forecast_only):
-		s.add(str(rule_name))
-	else:
-		s.discard(str(rule_name))
-	frappe.db.set_default(_forecast_only_key(company), json.dumps(sorted(s)))
-	return {"ok": True, "rule_name": rule_name, "forecast_only": bool(cint(forecast_only)), "rules": sorted(s)}
+
+	def _updater(cur):
+		s = set(cur) if isinstance(cur, list) else set()
+		if cint(forecast_only):
+			s.add(str(rule_name))
+		else:
+			s.discard(str(rule_name))
+		return sorted(s)
+
+	updated = _locked_update_default_json(_forecast_only_key(company), _updater, default=[])
+	return {"ok": True, "rule_name": rule_name, "forecast_only": bool(cint(forecast_only)), "rules": updated}
 
 
 def _predict_excl_key(company):
@@ -547,13 +663,26 @@ def toggle_predict_exclusion(kind, ref_id, excluded=1, reset=0):
 	ref_id = str(ref_id or "").strip()
 	if kind not in ("account", "voucher", "rule") or not ref_id:
 		frappe.throw(_("Invalid exclusion parameters."))
-	excl = _read_predict_exclusions(company)
 	bucket = {"account": "accounts", "voucher": "vouchers", "rule": "rules"}[kind]
-	if cint(excluded):
-		excl[bucket].add(ref_id)
-	else:
-		excl[bucket].discard(ref_id)
-	_write_predict_exclusions(company, excl)
+	limits = {"accounts": 500, "vouchers": 1000, "rules": 200}
+
+	def _updater(cur):
+		d = cur if isinstance(cur, dict) else {}
+		for k in ("accounts", "vouchers", "rules"):
+			d[k] = list(d.get(k) or [])
+		s = set(d[bucket])
+		if cint(excluded):
+			s.add(ref_id)
+		else:
+			s.discard(ref_id)
+		d[bucket] = sorted(s)[:limits[bucket]]
+		return d
+
+	_locked_update_default_json(
+		_predict_excl_key(company),
+		_updater,
+		default={"accounts": [], "vouchers": [], "rules": []},
+	)
 	return predict_monthly_expense(6)
 
 
@@ -674,13 +803,14 @@ def predict_monthly_expense(months=6):
 	# Subtract monthly equivalent of included active liquid recurring expense rules to prevent double-counting.
 	# Rules whose target expense account is already excluded, or that don't hit a liquid Bank/Cash account
 	# (and therefore aren't emitted by build_liquid_cashflow_events), must NOT be subtracted.
-	liquid_accounts = set(
-		frappe.get_all(
+	liquid_accounts = {
+		a.name for a in frappe.get_all(
 			"Account",
 			filters={"company": company, "is_group": 0, "disabled": 0, "account_type": ["in", ["Bank", "Cash"]]},
-			pluck="name",
+			fields=["name", "account_name"],
 		)
-	)
+		if not _is_clearing_account_name(a.account_name)
+	}
 	rec_rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "tx_type": "Expense"},
@@ -890,7 +1020,7 @@ def get_merchant_insights(months=6):
 
 	rows = frappe.db.sql(
 		"""SELECT je.name, je.posting_date, COALESCE(je.user_remark, '') AS remark,
-		          SUM(jea.debit_in_account_currency) AS amount,
+		          SUM(jea.debit - jea.credit) AS amount,
 		          MIN(acc.account_name) AS account_name
 		   FROM `tabJournal Entry` je
 		   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
@@ -898,8 +1028,8 @@ def get_merchant_insights(months=6):
 		   WHERE je.company = %s AND je.docstatus = 1
 		     AND je.posting_date >= %s
 		     AND acc.root_type = 'Expense'
-		     AND jea.debit_in_account_currency > 0
 		   GROUP BY je.name, je.posting_date, je.user_remark
+		   HAVING ABS(SUM(jea.debit - jea.credit)) >= 0.01
 		   ORDER BY je.posting_date DESC
 		   LIMIT 3000""",
 		(company, since_dt),
@@ -910,7 +1040,7 @@ def get_merchant_insights(months=6):
 	for r in rows:
 		name = normalize_merchant(r.remark or r.account_name)
 		amt = flt(r.amount)
-		if amt <= 0:
+		if abs(amt) < 0.01:
 			continue
 		m = merchants.setdefault(name, {
 			"merchant": name,
@@ -921,8 +1051,9 @@ def get_merchant_insights(months=6):
 			"txs": [],
 		})
 		m["total"] += amt
-		m["count"] += 1
-		m["txs"].append({"date": str(r.posting_date), "amount": amt})
+		if amt > 0:
+			m["count"] += 1
+			m["txs"].append({"date": str(r.posting_date), "amount": amt})
 
 	top_list = []
 	hikes = []

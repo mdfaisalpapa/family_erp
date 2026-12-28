@@ -13,10 +13,17 @@ SERVICE_ITEMS = {
 
 def ensure_service_item(item_code, item_name):
 	if not frappe.db.exists("Item", item_code):
+		item_group = "Services"
+		if not frappe.db.exists("Item Group", item_group):
+			item_group = (
+				frappe.db.get_value("Item Group", {"is_group": 0}, "name")
+				or frappe.db.get_value("Item Group", {"parent_item_group": ("in", ("", None))}, "name")
+				or "All Item Groups"
+			)
 		item = frappe.new_doc("Item")
 		item.item_code = item_code
 		item.item_name = item_name
-		item.item_group = "Services"
+		item.item_group = item_group
 		item.stock_uom = "Nos"
 		item.is_stock_item = 0
 		item.include_item_in_manufacturing = 0
@@ -72,7 +79,7 @@ class TenantMonthlyBill(Document):
 		)
 		if flt(self.eb_units) > 0 and flt(self.eb_rate) > 0 and (not flt(self.eb_amount) or inputs_changed):
 			self.eb_amount = round(flt(self.eb_units) * flt(self.eb_rate), 2)
-		elif not self.eb_amount:
+		elif inputs_changed or not self.eb_amount:
 			self.eb_amount = 0.0
 
 		self.total_amount = round(
@@ -84,9 +91,19 @@ class TenantMonthlyBill(Document):
 		)
 
 	def on_submit(self):
-		prev_user = frappe.session.user
+		bill_lines = [
+			("Monthly Rent", flt(self.rent_amount), f"Monthly Rent for {self.billing_month}"),
+			("Electricity Charges", flt(self.eb_amount), f"EB Units: {self.eb_units} @ {self.eb_rate}/unit"),
+			("Water Charges", flt(self.water_amount), "Water Charges"),
+			("Other Property Charges", flt(self.other_charges), self.other_charges_note or "Other Charges"),
+		]
+		positive_lines = [row for row in bill_lines if row[1] > 0]
+		if not positive_lines:
+			frappe.throw(_("At least one positive charge line is required to submit a Tenant Monthly Bill."))
+
+		prev_ignore_perms = frappe.flags.ignore_permissions
 		try:
-			frappe.set_user("Administrator")
+			frappe.flags.ignore_permissions = True
 			for code, name in SERVICE_ITEMS.items():
 				ensure_service_item(code, name)
 
@@ -108,46 +125,38 @@ class TenantMonthlyBill(Document):
 				si.debit_to = debit_to
 			si.remarks = f"{self.name}: Rent & Utilities bill for {self.billing_month} ({self.property})"
 
-			bill_lines = [
-				("Monthly Rent", flt(self.rent_amount), f"Monthly Rent for {self.billing_month}"),
-				("Electricity Charges", flt(self.eb_amount), f"EB Units: {self.eb_units} @ {self.eb_rate}/unit"),
-				("Water Charges", flt(self.water_amount), "Water Charges"),
-				("Other Property Charges", flt(self.other_charges), self.other_charges_note or "Other Charges"),
-			]
-
-			for item_code, rate, desc in bill_lines:
-				if rate > 0:
-					item_row = {
-						"item_code": item_code,
-						"qty": 1,
-						"uom": "Nos",
-						"stock_uom": "Nos",
-						"conversion_factor": 1.0,
-						"rate": rate,
-						"description": desc,
-						"cost_center": cost_center,
-					}
-					if income_account:
-						item_row["income_account"] = income_account
-					si.append("items", item_row)
+			for item_code, rate, desc in positive_lines:
+				item_row = {
+					"item_code": item_code,
+					"qty": 1,
+					"uom": "Nos",
+					"stock_uom": "Nos",
+					"conversion_factor": 1.0,
+					"rate": rate,
+					"description": desc,
+					"cost_center": cost_center,
+				}
+				if income_account:
+					item_row["income_account"] = income_account
+				si.append("items", item_row)
 
 			si.flags.ignore_permissions = True
 			si.insert()
 			si.submit()
 		finally:
-			frappe.set_user(prev_user)
+			frappe.flags.ignore_permissions = prev_ignore_perms
 
 		self.db_set("sales_invoice", si.name)
 
 	def on_cancel(self):
 		self.ignore_linked_doctypes = ("Sales Invoice",)
 		if self.sales_invoice and frappe.db.exists("Sales Invoice", self.sales_invoice):
-			prev_user = frappe.session.user
+			prev_ignore_perms = frappe.flags.ignore_permissions
 			try:
-				frappe.set_user("Administrator")
+				frappe.flags.ignore_permissions = True
 				si_doc = frappe.get_doc("Sales Invoice", self.sales_invoice)
 				if si_doc.docstatus == 1:
 					si_doc.flags.ignore_permissions = True
 					si_doc.cancel()
 			finally:
-				frappe.set_user(prev_user)
+				frappe.flags.ignore_permissions = prev_ignore_perms

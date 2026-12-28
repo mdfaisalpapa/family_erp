@@ -12,7 +12,11 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, today
 
-from family_erp.api.portal_common import resolve_portal_company as _resolve_portal_company
+from family_erp.api.portal_common import (
+	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	locked_update_default_json as _locked_update_default_json,
+	resolve_portal_company as _resolve_portal_company,
+)
 from family_erp.setup.permissions import has_cross_company_property_access
 
 
@@ -27,10 +31,11 @@ def get_financial_ratios():
 
 	liq = flt(
 		frappe.db.sql(
-			"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
-			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
-			     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0""",
+			f"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
+			    FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			    WHERE gle.company = %s AND gle.is_cancelled = 0
+			      AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0
+			      AND {LIQUID_ACCOUNT_NOT_CLEARING_SQL}""",
 			(company,),
 		)[0][0]
 	)
@@ -152,16 +157,7 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			return 0.0
 
 	key = f"family_holdings::{company}"
-	try:
-		items = json.loads(frappe.db.get_default(key) or "[]")
-		if not isinstance(items, list):
-			items = []
-	except Exception:
-		items = []
-	by_name = {str(x.get("name") or "").strip().lower(): i for i, x in enumerate(items)}
-
-	added = 0
-	updated = 0
+	parsed_rows = []
 	for row in reader:
 		name = _pick(row, ["instrument", "symbol", "scheme name", "scheme", "fund name", "security", "name"])
 		if not name:
@@ -171,6 +167,8 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 		cost_total = _num(_pick(row, ["invested", "cost basis", "cost value", "purchase value"]))
 		cur_val = _num(_pick(row, ["cur. val", "current value", "market value", "valuation", "value"]))
 		ltp = _num(_pick(row, ["ltp", "nav", "last price", "price"]))
+		if cur_val < 0 or cost_total < 0:
+			frappe.throw(_("Negative value found for holding '{0}' in CSV.").format(name), frappe.ValidationError)
 		if cur_val <= 0 and qty > 0 and ltp > 0:
 			cur_val = qty * ltp
 		if cost_total <= 0 and qty > 0 and avg_cost > 0:
@@ -184,39 +182,61 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			cls = "Mutual Fund"
 		elif any(k in low_n for k in ("sgb", "gold", "bees")):
 			cls = "Gold / SGB"
+		parsed_rows.append((name[:80], cls, cost_total, cur_val, qty))
 
-		entry = {
-			"id": uuid.uuid4().hex[:10],
-			"name": name[:80],
-			"asset_class": cls,
-			"institution": "CSV Import",
-			"cost_basis": round(cost_total, 2),
-			"current_value": round(cur_val, 2),
-			"units": round(qty, 4) if qty > 0 else 0,
-			"updated_on": str(today()),
-			"notes": "Imported from CSV",
-		}
+	# Aggregate duplicate-named rows inside the uploaded CSV so none overwrite each other
+	aggregated = {}
+	for name, cls, cost_total, cur_val, qty in parsed_rows:
 		lk = name.lower()
-		if lk in by_name:
-			idx = by_name[lk]
-			entry["id"] = items[idx].get("id") or entry["id"]
-			entry["scheme_code"] = items[idx].get("scheme_code") or ""
-			items[idx] = entry
-			updated += 1
+		if lk in aggregated:
+			aggregated[lk]["cost_basis"] += cost_total
+			aggregated[lk]["current_value"] += cur_val
+			aggregated[lk]["units"] += max(0.0, qty)
 		else:
-			items.append(entry)
-			by_name[lk] = len(items) - 1
-			added += 1
+			aggregated[lk] = {
+				"id": uuid.uuid4().hex[:10],
+				"name": name,
+				"asset_class": cls,
+				"institution": "CSV Import",
+				"cost_basis": cost_total,
+				"current_value": cur_val,
+				"units": max(0.0, qty),
+				"updated_on": str(today()),
+				"notes": "Imported from CSV",
+			}
 
-	frappe.db.set_default(key, json.dumps(items))
-	return {"ok": True, "added": added, "updated": updated, "total_holdings": len(items)}
+	stats = {"added": 0, "updated": 0, "total": 0}
+
+	def _merge(cur):
+		items = cur if isinstance(cur, list) else []
+		by_name = {str(x.get("name") or "").strip().lower(): i for i, x in enumerate(items)}
+		for lk, entry in aggregated.items():
+			entry["cost_basis"] = round(entry["cost_basis"], 2)
+			entry["current_value"] = round(entry["current_value"], 2)
+			entry["units"] = round(entry["units"], 4) if entry["units"] > 0 else 0
+			if lk in by_name:
+				idx = by_name[lk]
+				entry["id"] = items[idx].get("id") or entry["id"]
+				entry["scheme_code"] = items[idx].get("scheme_code") or ""
+				items[idx] = entry
+				stats["updated"] += 1
+			else:
+				items.append(entry)
+				by_name[lk] = len(items) - 1
+				stats["added"] += 1
+		stats["total"] = len(items)
+		return items
+
+	_locked_update_default_json(key, _merge, default=[])
+	return {"ok": True, "added": stats["added"], "updated": stats["updated"], "total_holdings": stats["total"]}
 
 
 # ---------- 3. SMTP / Outgoing Email Readiness Check ----------
 @frappe.whitelist()
 def get_email_digest_status():
-	"""Check whether an outgoing Email Account is configured (never exposes passwords/keys)."""
+	"""Check whether an outgoing Email Account is configured (never exposes passwords/keys; hides email_id from non-System Managers)."""
 	_resolve_portal_company()
+	is_sm = "System Manager" in set(frappe.get_roles(frappe.session.user))
 	accts = frappe.get_all(
 		"Email Account",
 		filters={"enable_outgoing": 1},
@@ -225,6 +245,12 @@ def get_email_digest_status():
 		ignore_permissions=True,
 	)
 	default_out = next((a for a in accts if a.default_outgoing), None)
+	if default_out and not is_sm:
+		default_out = {
+			"name": default_out.name,
+			"default_outgoing": default_out.default_outgoing,
+			"service": default_out.service,
+		}
 	return {
 		"ok": True,
 		"configured": bool(default_out),
@@ -291,9 +317,23 @@ def save_gyftr_config(voucher_account, discount_account):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	for a in (voucher_account, discount_account):
-		if a and frappe.db.get_value("Account", a, "company") != company:
-			frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
+	for a, expected_root, label in (
+		(voucher_account, "Asset", "Voucher Account"),
+		(discount_account, "Income", "Discount/Cashback Account"),
+	):
+		if not a:
+			continue
+		meta = frappe.db.get_value(
+			"Account", a, ["company", "is_group", "root_type"], as_dict=True
+		)
+		if not meta:
+			frappe.throw(_("{0} '{1}' does not exist.").format(label, a), frappe.ValidationError)
+		if meta.company != company:
+			frappe.throw(_("{0} does not belong to your company.").format(label), frappe.PermissionError)
+		if meta.is_group:
+			frappe.throw(_("{0} '{1}' cannot be a group account.").format(label, a), frappe.ValidationError)
+		if meta.root_type != expected_root:
+			frappe.throw(_("{0} '{1}' must be an {2} account.").format(label, a, expected_root), frappe.ValidationError)
 	payload = {"voucher_account": str(voucher_account or "").strip(), "discount_account": str(discount_account or "").strip()}
 	frappe.db.set_default(_gyftr_key(company), json.dumps(payload))
 	return {"ok": True, **payload}
@@ -370,7 +410,7 @@ def seed_budgets_from_median(top_n=10):
 	existing = set(
 		frappe.get_all(
 			"Family Budget Limit",
-			filters={"company": company, "is_active": 1},
+			filters={"company": company, "is_active": 1, "period_type": "Monthly"},
 			pluck="expense_account",
 			ignore_permissions=True,
 		)
@@ -388,9 +428,11 @@ def seed_budgets_from_median(top_n=10):
 		else:
 			mo_vals = [max(0.0, v) for v in mb.values()]
 		mo_med = _median(mo_vals) if mo_vals else 0.0
-		# Round up to nearest ₹500 (minimum ₹500)
+		if mo_med <= 0:
+			continue
+		# Round up to nearest ₹500
 		import math
-		limit_amt = max(500.0, float(math.ceil(mo_med / 500.0) * 500))
+		limit_amt = float(math.ceil(mo_med / 500.0) * 500)
 		doc = frappe.get_doc({
 			"doctype": "Family Budget Limit",
 			"company": company,
@@ -468,7 +510,7 @@ def get_property_yield_summary(fy=None):
 	rec_inc = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"is_active": 1, "tx_type": "Income"},
-		fields=["company", "rule_name", "amount", "frequency"],
+		fields=["company", "rule_name", "amount", "frequency", "repeat_interval"],
 		ignore_permissions=True,
 	)
 
@@ -490,9 +532,11 @@ def get_property_yield_summary(fy=None):
 		t["amt"] += flt(tr.amount_to_be_paid)
 		t["units"] += flt(tr.units_consumed)
 
-	# Gather Real Estate manual holdings (to compute Yield %)
+	# Gather Real Estate manual holdings (to compute Yield % without double-counting across multiple properties)
 	est_val_by_prop = {}
+	matched_holding_ids = set()
 	checked_companies = {p.owner_company for p in properties if p.owner_company} | ({portal_company} if portal_company else set())
+	props_sorted = sorted(properties, key=lambda p: -len(str(p.property_name or p.name or "")))
 	for comp in checked_companies:
 		try:
 			items = json.loads(frappe.db.get_default(f"family_holdings::{comp}") or "[]")
@@ -500,11 +544,16 @@ def get_property_yield_summary(fy=None):
 			items = []
 		for h in items:
 			if (h.get("asset_class") or "").lower() == "real estate" and flt(h.get("current_value")) > 0:
+				hid = h.get("id") or f"{comp}::{h.get('name')}"
+				if hid in matched_holding_ids:
+					continue
 				hname = str(h.get("name") or "").lower()
-				for p in properties:
+				for p in props_sorted:
 					pn = str(p.property_name or p.name or "").lower()
 					if pn and pn in hname:
 						est_val_by_prop[p.name] = est_val_by_prop.get(p.name, 0.0) + flt(h.get("current_value"))
+						matched_holding_ids.add(hid)
+						break
 
 	# Gather FY GL Expenses tagged with Property Cost Center (Property Tax, Water Tax, Maintenance)
 	cc_list = [p.cost_center for p in properties if p.cost_center]
@@ -536,7 +585,16 @@ def get_property_yield_summary(fy=None):
 					continue
 				rn_low = str(rr.rule_name or "").lower()
 				if "rent" in rn_low and pn_low and (pn_low in rn_low or any(len(tok) >= 5 and tok not in ("house", "phase", "floor", "ground", "first", "second") and tok in rn_low for tok in pn_low.split())):
-					mult = 12.0 if (rr.frequency or "Monthly").lower() == "monthly" else 1.0
+					freq_low = (rr.frequency or "Monthly").lower()
+					iv = max(1, frappe.utils.cint(getattr(rr, "repeat_interval", 1) or 1))
+					if freq_low == "daily":
+						mult = 365.0 / iv
+					elif freq_low == "weekly":
+						mult = 52.0 / iv
+					elif freq_low == "monthly":
+						mult = 12.0 / iv
+					else:
+						mult = 1.0 / iv
 					ann_rent += flt(rr.amount) * mult
 		tneb_info = tneb_by_prop.get(p.name, {"amt": 0.0, "units": 0.0})
 		tax_maint = flt(exp_by_cc.get(p.cost_center, 0.0)) if p.cost_center else 0.0
