@@ -114,7 +114,7 @@ def get_upcoming_due(days_ahead=30, company=None):
 			}
 		)
 
-	# 2b. Credit Card Dues (from live ledger balance via get_credit_card_cycles)
+	# 2b. Credit Card Dues (strictly from statement Total Amount Due minus payments after statement date; unbilled spend excluded)
 	try:
 		from family_erp.api.planning import get_credit_card_cycles
 
@@ -128,8 +128,11 @@ def get_upcoming_due(days_ahead=30, company=None):
 		except Exception:
 			cc_stmt_meta = {}
 		for card in cc_data.get("cards") or []:
-			owed = round(flt(card.get("current_owed") or 0), 2)
-			if owed < 1.0:
+			stmt_due_rem = card.get("statement_due_remaining")
+			if stmt_due_rem is None:
+				continue
+			due_amt = round(flt(stmt_due_rem), 2)
+			if due_amt < 1.0:
 				continue
 			acct = card.get("account") or ""
 			cfg = cc_cfg.get(acct) or {}
@@ -170,15 +173,18 @@ def get_upcoming_due(days_ahead=30, company=None):
 			sub_parts = []
 			if last_stmt:
 				sub_parts.append(f"Stmt {last_stmt}")
+			paid_since = round(flt(card.get("payments_since") or 0), 2)
+			if paid_since >= 1.0:
+				sub_parts.append(f"Paid ₹{paid_since:,.2f} after stmt")
 			if due_source:
 				sub_parts.append(due_source)
 			items.append(
 				{
 					"kind": "Credit Card",
 					"title": card.get("account_name") or acct,
-					"subtitle": " · ".join(sub_parts) or "Outstanding card balance",
+					"subtitle": " · ".join(sub_parts) or "Statement due",
 					"due_date": str(due_dt),
-					"amount": owed,
+					"amount": due_amt,
 					"overdue": due_dt < start_dt,
 					"ref": acct,
 					"tab": "accounts",

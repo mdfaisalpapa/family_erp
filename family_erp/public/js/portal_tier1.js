@@ -545,7 +545,12 @@
       const cards = m.cards || [];
       _ccSettingsCache = (js.message && js.message.settings) || {};
       const canW = Boolean(js.message && js.message.can_write);
-      if (badge) badge.textContent = `Total Owed: ${inr(m.total_owed || 0)}`;
+      if (badge) {
+        const stmtTot = (m.total_statement_due !== undefined && m.total_statement_due !== null) ? Number(m.total_statement_due || 0) : null;
+        badge.textContent = stmtTot !== null
+          ? `Stmt Due: ${inr(stmtTot)} · Total Owed: ${inr(m.total_owed || 0)}`
+          : `Total Owed: ${inr(m.total_owed || 0)}`;
+      }
       if (!cards.length) {
         grid.innerHTML = '<div style="color:var(--text-muted);">No Credit Card liability accounts found.</div>';
         return;
@@ -557,19 +562,26 @@
         const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
         const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
         const stmtDue = c.statement_due_date || '';
+        const stmtDueRem = (c.statement_due_remaining !== undefined && c.statement_due_remaining !== null)
+          ? Math.max(0, Number(c.statement_due_remaining || 0))
+          : null;
+        const hasPendingDue = stmtDueRem !== null ? stmtDueRem >= 1 : false;
         let dueDays = null;
-        if (stmtDue) {
-          const t0 = new Date(); t0.setHours(0, 0, 0, 0);
-          const td = new Date(stmtDue + 'T00:00:00');
-          if (!isNaN(td.getTime())) dueDays = Math.round((td - t0) / 86400000);
-        } else {
-          dueDays = _daysUntilDayOfMonth(cfg.due_day);
+        if (hasPendingDue) {
+          if (stmtDue) {
+            const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+            const td = new Date(stmtDue + 'T00:00:00');
+            if (!isNaN(td.getTime())) dueDays = Math.round((td - t0) / 86400000);
+          } else {
+            dueDays = _daysUntilDayOfMonth(cfg.due_day);
+          }
         }
         const cyc = _cycleProgress(cfg.stmt_day);
         const dueBadge = dueDays !== null
           ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">${dueDays < 0 ? `Overdue ${Math.abs(dueDays)}d` : `Due in ${dueDays}d`}</span>`
           : '';
-        const dueText = stmtDue ? ` · Due ${esc(stmtDue)}` : (cfg.due_day ? ` · Due ${cfg.due_day}th` : '');
+        const dueText = (hasPendingDue && stmtDue) ? ` · Due ${esc(stmtDue)}` : (hasPendingDue && cfg.due_day ? ` · Due ${cfg.due_day}th` : '');
+        const payAmt = hasPendingDue ? stmtDueRem : owed;
         return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
@@ -578,9 +590,13 @@
             </div>
             ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
           </div>
+          ${stmtDueRem !== null ? `<div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <span style="font-size:0.74rem;color:var(--text-muted);">Statement Due</span>
+            <strong style="font-size:1.05rem;font-variant-numeric:tabular-nums;color:${hasPendingDue ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(stmtDueRem))}</strong>
+          </div>` : ''}
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
-            <strong style="font-size:1.1rem;font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
+            <strong style="font-size:${stmtDueRem !== null ? '0.92rem' : '1.1rem'};font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--text-primary)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
           </div>
           ${cyc ? `<div>
             <div style="display:flex;justify-content:space-between;font-size:0.7rem;color:var(--text-muted);margin-bottom:0.15rem;"><span>Cycle progress: Day ${cyc.day} of 30</span><span>${cyc.pct}%</span></div>
@@ -596,7 +612,7 @@
             <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
             <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
           </div>
-          ${canW && owed > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="event.stopPropagation(); payCreditCardUI('${escJs(c.account)}', ${owed})">Pay Card &rarr;</button>` : ''}
+          ${canW && payAmt > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="event.stopPropagation(); payCreditCardUI('${escJs(c.account)}', ${payAmt})">${hasPendingDue ? 'Pay Stmt Due' : 'Pay Card'} &rarr;</button>` : ''}
         </div>`;
       }).join('');
     } catch (_) {

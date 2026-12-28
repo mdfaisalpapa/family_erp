@@ -144,6 +144,140 @@ _NOISE_SENDERS = {
 }
 
 
+def _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+    """Handle single or bulk (.eml-attached) SBI UniPay / BBPS bill payment emails.
+
+    Maps From (SBI Faisal / Saba / Ibbu) and To (exact CC account, using statement dues to
+    disambiguate multi-card banks) and skips Failure notifications.
+    Returns True if processed and logged, else False.
+    """
+    import json
+    from family_erp.api.planning import get_credit_card_cycles
+    from family_erp.tasks.parsers.sbi_unipay import (
+        is_sbi_unipay_message,
+        match_unipay_from_account,
+        match_unipay_to_account,
+        parse_sbi_unipay_attachments,
+    )
+
+    body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
+    atts = msg.get("attachments") or []
+    if not is_sbi_unipay_message(subject=subj_txt, from_address=outer_email, body=body_txt, attachments=atts):
+        return False
+
+    received_date = str(msg.get("received_on") or "")[:10]
+    success_items, failed_items = parse_sbi_unipay_attachments(
+        atts,
+        outer_subject=subj_txt,
+        outer_from=outer_email,
+        received_on=received_date,
+        body=body_txt,
+    )
+    if not success_items and not failed_items:
+        return False
+
+    bank_accounts = frappe.get_all(
+        "Account",
+        filters={"company": inbox_company, "is_group": 0, "disabled": 0, "account_type": "Bank"},
+        fields=["name", "account_name"],
+    )
+    try:
+        from_map = json.loads(frappe.db.get_default(f"family_unipay_from_map::{inbox_company}") or "{}")
+    except Exception:
+        from_map = {}
+    try:
+        biller_map = json.loads(frappe.db.get_default(f"family_unipay_biller_map::{inbox_company}") or "{}")
+    except Exception:
+        biller_map = {}
+    cc_cards = (get_credit_card_cycles(company=inbox_company) or {}).get("cards") or []
+
+    staged = []
+    skipped = 0
+    seen_occ = {}
+    matched_from = []
+    unmatched_notes = []
+
+    for idx, it in enumerate(success_items, start=1):
+        from_acct = match_unipay_from_account(
+            bank_accounts,
+            recipient_email=it.get("recipient_email") or "",
+            outer_subject=subj_txt,
+            outer_from=outer_email,
+            custom_map=from_map,
+        )
+        to_acct, to_reason = match_unipay_to_account(
+            it.get("biller_name") or "",
+            it.get("amount") or 0.0,
+            cc_cards,
+            custom_biller_map=biller_map,
+        )
+        if from_acct and from_acct not in matched_from:
+            matched_from.append(from_acct)
+        if not from_acct:
+            unmatched_notes.append(f"Row {idx}: unmatched SBI source account")
+        if not to_acct:
+            unmatched_notes.append(f"Row {idx}: {to_reason}")
+
+        dup_why = ""
+        if from_acct:
+            base_rh = _compute_row_hash(from_acct, it, occurrence=1)
+            occ = seen_occ.get(base_rh, 0) + 1
+            seen_occ[base_rh] = occ
+            rh = _compute_row_hash(from_acct, it, occurrence=occ)
+            dup_why = _duplicate_reason(from_acct, it, rh, occurrence=occ, company=inbox_company)
+        else:
+            rh = _compute_row_hash("", it, occurrence=idx)
+
+        if dup_why:
+            skipped += 1
+        base_note = f"Alert: SBI UniPay ({it['biller_name']}) | {to_reason}"
+        staged.append({
+            "line_no": idx,
+            "tx_date": it["tx_date"],
+            "tx_type": "Transfer",
+            "orig_tx_type": "Expense",
+            "amount": it["amount"],
+            "narration": it["narration"],
+            "target_account": from_acct or None,
+            "suggested_account": to_acct or "",
+            "reference_no": it["reference_no"],
+            "row_hash": rh,
+            "stage_status": "Duplicate" if dup_why else "Pending",
+            "notes": _merge_row_note(base_note, dup_why),
+        })
+
+    err_parts = list(unmatched_notes)
+    if failed_items:
+        f_refs = ", ".join(x.get("reference_no") or f"₹{x.get('amount')}" for x in failed_items)
+        err_parts.append(f"Skipped {len(failed_items)} failed notification(s): {f_refs}")
+
+    if not staged:
+        status = "Ignored"
+    elif skipped == len(staged):
+        status = "Imported"
+    elif matched_from:
+        status = "Parsed"
+    else:
+        status = "Unmatched"
+
+    u_log = frappe.get_doc({
+        "doctype": "Email Statement Log",
+        "message_id": mid,
+        "received_on": msg.get("received_on"),
+        "from_address": (msg.get("from_address") or "").strip(),
+        "subject": subj_txt,
+        "company": inbox_company,
+        "target_account": matched_from[0] if matched_from else None,
+        "status": status,
+        "error_log": " | ".join(err_parts)[:500],
+        "rows_parsed": len(staged),
+        "rows_skipped": skipped,
+        "staged_rows": staged,
+    })
+    u_log.insert(ignore_permissions=True)
+    return True
+
+
 def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
     """Handle attachment-free GyFTR, tx alert, and balance alert emails.
 
@@ -426,6 +560,9 @@ def poll_and_import_alerts(company=None):
                 if rules and _match_rule(rules, msg):
                     continue
                 subj_txt = (msg.get("subject") or "").strip()
+                if _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    processed += 1
+                    continue
                 if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
                     processed += 1
             except Exception as exc:
@@ -492,6 +629,9 @@ def poll_and_import_statements(company=None):
                     matched = _match_rule(rules, msg)
 
                 if sender_trusted and (not matched):
+                    if _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                        processed += 1
+                        continue
                     if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
                         processed += 1
                         continue

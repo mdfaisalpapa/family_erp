@@ -296,7 +296,17 @@ def get_credit_card_cycles(company=None):
 			if fl.target_account not in last_stmt_map and fl.max_rec:
 				last_stmt_map[fl.target_account] = str(fl.max_rec)[:10]
 
-		min_since = min((last_stmt_map.get(a.name) or d30) for a in accounts)
+		try:
+			import json as _json
+			stmt_meta_map = _json.loads(frappe.db.get_default(f"family_cc_stmt_meta::{company}") or "{}")
+		except Exception:
+			stmt_meta_map = {}
+
+		effective_stmt_map = {
+			a.name: ((stmt_meta_map.get(a.name) or {}).get("statement_date") or last_stmt_map.get(a.name) or d30)
+			for a in accounts
+		}
+		min_since = min(effective_stmt_map.values())
 		unbilled_rows = frappe.db.sql(
 			"""SELECT account, posting_date, credit, debit
 			   FROM `tabGL Entry`
@@ -306,31 +316,30 @@ def get_credit_card_cycles(company=None):
 		)
 		unbilled_map = {}
 		for ur in unbilled_rows:
-			since_dt = last_stmt_map.get(ur.account) or d30
+			since_dt = effective_stmt_map.get(ur.account) or d30
 			if str(ur.posting_date) > since_dt:
 				slot = unbilled_map.setdefault(ur.account, {"spend": 0.0, "paid": 0.0})
 				slot["spend"] += flt(ur.credit)
 				slot["paid"] += flt(ur.debit)
 
-		try:
-			import json as _json
-			stmt_meta_map = _json.loads(frappe.db.get_default(f"family_cc_stmt_meta::{company}") or "{}")
-		except Exception:
-			stmt_meta_map = {}
-
 		for acc in accounts:
 			m30 = m30_map.get(acc.name)
 			ub = unbilled_map.get(acc.name) or {"spend": 0.0, "paid": 0.0}
 			smeta = stmt_meta_map.get(acc.name) or {}
+			raw_stmt_amt = smeta.get("total_amount_due")
+			stmt_amt = round(max(0.0, flt(raw_stmt_amt)), 2) if raw_stmt_amt is not None else None
+			paid_since = round(ub["paid"], 2)
+			stmt_due_rem = round(max(0.0, stmt_amt - paid_since), 2) if stmt_amt is not None else None
 			cards.append({
 				"account": acc.name,
 				"account_name": acc.account_name or acc.name,
 				"current_owed": bal_map.get(acc.name, 0.0),
 				"last_stmt_date": smeta.get("statement_date") or last_stmt_map.get(acc.name, ""),
 				"statement_due_date": smeta.get("due_date") or "",
-				"statement_amount_due": smeta.get("total_amount_due"),
+				"statement_amount_due": stmt_amt,
+				"statement_due_remaining": stmt_due_rem,
 				"unbilled_spend": round(ub["spend"], 2),
-				"payments_since": round(ub["paid"], 2),
+				"payments_since": paid_since,
 				"spend_30d": round(flt(m30.spend if m30 else 0), 2),
 				"paid_30d": round(flt(m30.paid if m30 else 0), 2),
 			})
@@ -339,6 +348,10 @@ def get_credit_card_cycles(company=None):
 		"ok": True,
 		"cards": cards,
 		"total_owed": round(sum(c["current_owed"] for c in cards if c["current_owed"] > 0), 2),
+		"total_statement_due": round(
+			sum(c["statement_due_remaining"] for c in cards if (c.get("statement_due_remaining") or 0) > 0),
+			2,
+		),
 	}
 
 

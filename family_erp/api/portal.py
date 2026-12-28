@@ -2694,12 +2694,14 @@ def _compute_budgets(company, month=None):
 
 
 @frappe.whitelist()
-def get_accounts_overview(as_on_date=None):
+def get_accounts_overview(as_on_date=None, include_archived=0):
 	"""Returns non-group accounts with live balances (Dr-Cr for Asset, Cr-Dr for Liability/Equity) and pin status."""
 	company, can_write = _resolve_portal_company()
 	prefs = _get_user_preferences(frappe.session.user, company)
 	pinned_set = set(prefs["pinned_accounts"])
 	effective_as_on = str(getdate(as_on_date)) if as_on_date else today()
+	show_archived = bool(cint(include_archived))
+	having_clause = "" if show_archived else "HAVING acc.disabled = 0 OR ABS(raw_dr_cr) >= 0.01"
 
 	rows = frappe.db.sql(
 		f"""
@@ -2727,7 +2729,7 @@ def get_accounts_overview(as_on_date=None):
 				OR acc.root_type IN ('Asset', 'Liability', 'Income', 'Expense', 'Equity')
 			)
 		GROUP BY acc.name, acc.account_name, acc.account_type, acc.root_type, acc.parent_account, acc.disabled
-		HAVING acc.disabled = 0 OR ABS(raw_dr_cr) >= 0.01
+		{having_clause}
 		ORDER BY acc.root_type ASC, acc.account_type DESC, acc.account_name ASC
 		""",
 		{"company": company, "as_on_date": effective_as_on},
@@ -2738,8 +2740,9 @@ def get_accounts_overview(as_on_date=None):
 	for r in rows:
 		raw_val = flt(r.raw_dr_cr, 2)
 		bal = flt(-raw_val, 2) if r.root_type in ("Liability", "Equity", "Income") else raw_val
-		# Skip inactive/unused non-liquid zero accounts with 0 transactions
-		if not _is_liquid_account(r) and r.tx_count == 0 and abs(bal) < 0.01:
+		is_archived = bool(cint(r.disabled))
+		# Skip inactive/unused non-liquid zero accounts with 0 transactions (unless archived)
+		if not is_archived and not _is_liquid_account(r) and r.tx_count == 0 and abs(bal) < 0.01:
 			continue
 		items.append({
 			"name": r.name,
@@ -2752,10 +2755,68 @@ def get_accounts_overview(as_on_date=None):
 			"tx_count": int(r.tx_count),
 			"last_date": str(r.last_date) if r.last_date else None,
 			"is_pinned": r.name in pinned_set,
+			"disabled": int(is_archived),
+			"is_archived": is_archived,
 		})
 
-	items.sort(key=lambda x: (0 if x["is_pinned"] else 1, x["group_label"], x["account_name"]))
+	items.sort(key=lambda x: (0 if x["is_pinned"] else 1, 1 if x["is_archived"] else 0, x["group_label"], x["account_name"]))
 	return {"items": items, "can_write": can_write, "company": company}
+
+
+@frappe.whitelist(methods=["POST"])
+def toggle_account_archive(account, archive=1):
+	"""Archive (disable) a zero-balance leaf Account, or unarchive (re-enable) an archived Account."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	acc_doc = _validate_account_belongs_to(account, company, "Account")
+	doc = frappe.get_doc("Account", acc_doc.name)
+	if cint(doc.is_group):
+		frappe.throw(_("Group accounts cannot be archived."))
+
+	do_archive = bool(cint(archive))
+	raw_res = frappe.db.sql(
+		"""
+		SELECT ROUND(COALESCE(SUM(debit - credit), 0), 2)
+		FROM `tabGL Entry`
+		WHERE account = %s AND company = %s AND is_cancelled = 0
+		""",
+		(doc.name, company),
+	)
+	raw_bal = flt(raw_res[0][0] if raw_res else 0, 2)
+	live_bal = flt(-raw_bal, 2) if doc.root_type in ("Liability", "Equity", "Income") else raw_bal
+
+	if do_archive and abs(raw_bal) >= 0.01:
+		frappe.throw(
+			_("Only zero-balance accounts can be archived. Current balance for {0} is ₹{1:,.2f}.").format(
+				doc.account_name or doc.name, live_bal
+			)
+		)
+
+	prev_ignore = frappe.flags.ignore_permissions
+	try:
+		frappe.flags.ignore_permissions = True
+		doc.disabled = 1 if do_archive else 0
+		doc.flags.ignore_permissions = True
+		doc.save()
+	finally:
+		frappe.flags.ignore_permissions = prev_ignore
+
+	prefs = _get_user_preferences(frappe.session.user, company)
+	pinned = list(prefs["pinned_accounts"])
+	if do_archive and doc.name in pinned:
+		pinned = [p for p in pinned if p != doc.name]
+		save_preferences(pinned_accounts=pinned)
+
+	return {
+		"ok": True,
+		"account": doc.name,
+		"account_name": doc.account_name or doc.name,
+		"is_archived": do_archive,
+		"balance": live_bal,
+		"pinned_accounts": pinned,
+	}
 
 
 @frappe.whitelist(methods=["POST"])

@@ -346,6 +346,7 @@
                   <label style="display:flex;align-items:center;gap:0.45rem;padding:0.24rem 0;cursor:pointer;font-size:0.82rem;white-space:nowrap;"><input type="checkbox" value="nonzero" onchange="toggleAcctOverviewStatusFilter(this.value)"><span>Non-Zero Balance</span></label>
                   <label style="display:flex;align-items:center;gap:0.45rem;padding:0.24rem 0;cursor:pointer;font-size:0.82rem;white-space:nowrap;"><input type="checkbox" value="zero" onchange="toggleAcctOverviewStatusFilter(this.value)"><span>Zero Balance</span></label>
                   <label style="display:flex;align-items:center;gap:0.45rem;padding:0.24rem 0;cursor:pointer;font-size:0.82rem;white-space:nowrap;"><input type="checkbox" value="has_tx" onchange="toggleAcctOverviewStatusFilter(this.value)"><span>Has Transactions</span></label>
+                  <label style="display:flex;align-items:center;gap:0.45rem;padding:0.24rem 0;cursor:pointer;font-size:0.82rem;white-space:nowrap;"><input type="checkbox" value="archived" onchange="toggleAcctOverviewStatusFilter(this.value)"><span>Archived</span></label>
                 </div>
               </details>
               <div style="display:inline-flex;align-items:center;gap:0.25rem;">
@@ -2758,6 +2759,7 @@
     let speechRec = null;
     let isListening = false;
     let accountsOverviewCache = [];
+    let archivedAccountsCache = [];
     let budgetsCache = [];
     let preferencesCache = {
       quick_amounts: '100,250,500,1000,2000,5000',
@@ -10110,9 +10112,12 @@ function _hasRuleForLog(log) {
       try {
         const range = (typeof _getDashMonthRange === 'function') ? _getDashMonthRange() : null;
         const targetDate = asOnDate || (range && range.toDate) || '';
-        const res = await fetch(apiUrl('get_accounts_overview', targetDate ? { as_on_date: targetDate } : {}), { credentials: 'same-origin' });
+        const params = Object.assign({ include_archived: 1 }, targetDate ? { as_on_date: targetDate } : {});
+        const res = await fetch(apiUrl('get_accounts_overview', params), { credentials: 'same-origin' });
         const json = await res.json();
-        accountsOverviewCache = (json.message && json.message.items) ? json.message.items : [];
+        const allItems = (json.message && json.message.items) ? json.message.items : [];
+        accountsOverviewCache = allItems.filter(a => !a.is_archived || Math.abs(Number(a.balance || 0)) >= 0.01);
+        archivedAccountsCache = allItems.filter(a => !!a.is_archived);
         window._accountsOverviewAsOn = targetDate;
         _populateAccountTypeFilter();
         renderAccountsOverview();
@@ -10126,7 +10131,8 @@ function _hasRuleForLog(log) {
       pinned: 'Pinned Only',
       nonzero: 'Non-Zero Balance',
       zero: 'Zero Balance',
-      has_tx: 'Has Transactions'
+      has_tx: 'Has Transactions',
+      archived: 'Archived'
     };
 
     function _populateAccountTypeFilter() {
@@ -10270,11 +10276,13 @@ function _hasRuleForLog(log) {
       const wantNonZero = acctOverviewStatusFilters.includes('nonzero');
       const wantZero = acctOverviewStatusFilters.includes('zero');
       const wantHasTx = acctOverviewStatusFilters.includes('has_tx');
-      const filtered = accountsOverviewCache
+      const wantArchived = acctOverviewStatusFilters.includes('archived');
+      const sourcePool = wantArchived ? archivedAccountsCache : accountsOverviewCache;
+      const filtered = sourcePool
         .filter(a => {
           if (acctOverviewSelectedTypes.length) {
             if (!acctOverviewSelectedTypes.includes(a.group_label)) return false;
-          } else if (!searchTerms.length && (a.group_label === 'Income' || a.group_label === 'Expense' || a.group_label === 'Equity')) {
+          } else if (!wantArchived && !searchTerms.length && (a.group_label === 'Income' || a.group_label === 'Expense' || a.group_label === 'Equity')) {
             return false;
           }
           if (wantPinned && !pinnedSet.has(a.name)) return false;
@@ -10302,15 +10310,27 @@ function _hasRuleForLog(log) {
         return;
       }
       el.innerHTML = filtered.map(a => {
+        const isArchived = !!a.is_archived;
+        const isZero = Math.abs(Number(a.balance || 0)) < 0.01;
         const isPinned = pinnedSet.has(a.name);
-        const pinBtn = '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" title="' + (isPinned ? 'Unpin account' : 'Pin account to top &amp; Home Key Accounts') + '" onclick="event.stopPropagation(); togglePinAccount(this.dataset.acct)">' + (isPinned ? '&#128204; Pinned' : '&#128204; Pin') + '</button>';
-        const adjBtn = CAN_WRITE
-          ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
-            '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openAdjustModal(this.dataset.acct)">Adjust</button>'
+        const archivedBadge = isArchived
+          ? '<span class="acct-group-badge" style="background:var(--bg-subtle,rgba(148,163,184,0.18));color:var(--text-muted);">Archived</span>'
           : '';
-        return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}" style="flex-wrap:wrap;">' +
+        const pinBtn = isArchived
+          ? ''
+          : '<button type="button" class="pin-btn ' + (isPinned ? 'pinned' : '') + '" data-acct="' + escHtml(a.name) + '" title="' + (isPinned ? 'Unpin account' : 'Pin account to top &amp; Home Key Accounts') + '" onclick="event.stopPropagation(); togglePinAccount(this.dataset.acct)">' + (isPinned ? '&#128204; Pinned' : '&#128204; Pin') + '</button>';
+        const adjBtn = CAN_WRITE
+          ? (isArchived
+              ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" onclick="event.stopPropagation(); toggleArchiveAccount(this.dataset.acct, 0, this.dataset.label)">Unarchive</button>'
+              : '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
+                '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openAdjustModal(this.dataset.acct)">Adjust</button>' +
+                (isZero
+                  ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;color:var(--text-muted);" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" title="Archive zero-balance account" onclick="event.stopPropagation(); toggleArchiveAccount(this.dataset.acct, 1, this.dataset.label)">Archive</button>'
+                  : ''))
+          : '';
+        return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}" style="flex-wrap:wrap;' + (isArchived ? 'opacity:0.78;' : '') + '">' +
           '<div style="flex:1 1 200px;">' +
-            '<div><strong>' + escHtml(a.account_name) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span></div>' +
+            '<div><strong>' + escHtml(a.account_name) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span>' + archivedBadge + '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">' + a.tx_count + ' entries' + (a.last_date ? ' &bull; Last: ' + escHtml(fmtDate(a.last_date)) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.45rem;">' +
@@ -10320,6 +10340,44 @@ function _hasRuleForLog(log) {
           '</div>' +
         '</div>';
       }).join('');
+    }
+
+    async function toggleArchiveAccount(accountName, archiveFlag, label) {
+      const doArchive = Number(archiveFlag) === 1;
+      const disp = label || accountName;
+      if (doArchive && !confirm('Archive "' + disp + '"?\n\nIt has a zero balance and will be hidden from active lists and dropdowns. You can restore it anytime via Status → Archived.')) {
+        return;
+      }
+      try {
+        const res = await fetch('/api/method/family_erp.api.portal.toggle_account_archive', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
+          credentials: 'same-origin',
+          body: JSON.stringify({ account: accountName, archive: doArchive ? 1 : 0, company: PORTAL_COMPANY })
+        });
+        const json = await res.json();
+        if (!res.ok || json.exc) {
+          let msg = doArchive ? 'Could not archive account' : 'Could not unarchive account';
+          if (json._server_messages) {
+            try {
+              const arr = JSON.parse(json._server_messages);
+              const first = JSON.parse(arr[0]);
+              if (first && first.message) msg = String(first.message).replace(/<[^>]+>/g, '');
+            } catch (_) {}
+          }
+          showToast(msg, 'error');
+          return;
+        }
+        if (json.message && Array.isArray(json.message.pinned_accounts)) {
+          preferencesCache.pinned_accounts = json.message.pinned_accounts;
+        }
+        showToast(doArchive ? ('Archived "' + disp + '"') : ('Restored "' + disp + '"'), 'success');
+        await loadAccountsOverview();
+        if (typeof loadDashboard === 'function') loadDashboard();
+        if (typeof loadCreditCardCycles === 'function') loadCreditCardCycles();
+      } catch (e) {
+        showToast('Network error updating account status', 'error');
+      }
     }
 
     async function togglePinAccount(accountName) {
@@ -12806,7 +12864,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras.js?v=28"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=13"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=14"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=8"></script>

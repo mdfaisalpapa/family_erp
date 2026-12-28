@@ -276,3 +276,126 @@ class TestNewFeatures(unittest.TestCase):
 		finally:
 			if orig_resp is not None:
 				frappe.local.response = orig_resp
+
+	def test_toggle_account_archive_guards(self):
+		from types import SimpleNamespace
+		from unittest.mock import MagicMock, patch
+		from family_erp.api import portal
+
+		acc_leaf = SimpleNamespace(name="Bank - Old - FH", account_name="Bank - Old", root_type="Asset", is_group=0)
+		fake_doc = MagicMock()
+		fake_doc.name = acc_leaf.name
+		fake_doc.account_name = acc_leaf.account_name
+		fake_doc.root_type = acc_leaf.root_type
+		fake_doc.is_group = 0
+		fake_doc.disabled = 0
+
+		mock_frappe = MagicMock()
+		mock_frappe.flags = SimpleNamespace(ignore_permissions=False)
+		mock_frappe.session = SimpleNamespace(user="test@example.com")
+		mock_frappe.get_doc.return_value = fake_doc
+		mock_frappe.throw.side_effect = lambda msg, *a, **kw: (_ for _ in ()).throw(ValueError(msg))
+
+		with (
+			patch.object(portal, "frappe", mock_frappe),
+			patch.object(portal, "_", side_effect=lambda s: s),
+			patch.object(portal, "flt", side_effect=lambda v, p=None: round(float(v or 0), p) if p is not None else float(v or 0)),
+			patch.object(portal, "_resolve_portal_company", return_value=("Faisal Household", True)),
+			patch.object(portal, "_validate_account_belongs_to", return_value=acc_leaf),
+			patch.object(portal, "_get_user_preferences", return_value={"pinned_accounts": [acc_leaf.name]}),
+			patch.object(portal, "save_preferences") as mock_save_prefs,
+		):
+			# Non-zero balance must block archiving
+			mock_frappe.db.sql.return_value = [(250.0,)]
+			with self.assertRaises(ValueError):
+				portal.toggle_account_archive(acc_leaf.name, archive=1)
+			fake_doc.save.assert_not_called()
+
+			# Zero balance archives & unpins
+			mock_frappe.db.sql.return_value = [(0.0,)]
+			res = portal.toggle_account_archive(acc_leaf.name, archive=1)
+			self.assertTrue(res["ok"])
+			self.assertTrue(res["is_archived"])
+			self.assertEqual(fake_doc.disabled, 1)
+			fake_doc.save.assert_called_once()
+			mock_save_prefs.assert_called_once_with(pinned_accounts=[])
+
+			# Unarchive re-enables
+			res2 = portal.toggle_account_archive(acc_leaf.name, archive=0)
+			self.assertTrue(res2["ok"])
+			self.assertFalse(res2["is_archived"])
+			self.assertEqual(fake_doc.disabled, 0)
+
+	def test_sbi_unipay_parser_and_mapping(self):
+		from family_erp.tasks.parsers.sbi_unipay import (
+			match_unipay_from_account,
+			match_unipay_to_account,
+			parse_sbi_unipay_email,
+		)
+
+		ok = parse_sbi_unipay_email(
+			subject="SBI Unipay - Bill Payment Success notification",
+			body=(
+				"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
+				"Your bill payment transaction through SBI Unipay has been successfully processed. "
+				"Biller Name: HDFC Credit Card Transaction Amount : 943.00 "
+				"Transaction Date : 21-12-2026 06:41:25 AM "
+				"Transaction reference No.: SB41635555A4FD6AME77 "
+				"For any queries please write to us at support.unipay@sbi.co.in."
+			),
+			to_address="mdfaisalpapa@gmail.com",
+		)
+		self.assertEqual(ok["status"], "Success")
+		self.assertEqual(ok["tx_date"], "2026-12-21")
+		self.assertEqual(ok["amount"], 943.0)
+		self.assertEqual(ok["biller_name"], "HDFC Credit Card")
+		self.assertEqual(ok["reference_no"], "SB41635555A4FD6AME77")
+
+		fail = parse_sbi_unipay_email(
+			subject="SBI Unipay - Bill Payment Failure Notification",
+			body=(
+				"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
+				"Your transaction of Rs. 50000 for HDFC Credit Card under reference no. SB416335AB04F973M43A is Failed."
+			),
+			received_on="2026-12-01",
+		)
+		self.assertEqual(fail["status"], "Failed")
+		self.assertEqual(fail["reference_no"], "SB416335AB04F973M43A")
+
+		banks = ["Bank - SBI Faisal - FH", "Bank - SBI Saba - FH", "Bank - SBI Ibbu - FH"]
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="saba.frims@gmail.com"), "Bank - SBI Saba - FH")
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="md.ibrahim.bin.faisal@gmail.com"), "Bank - SBI Ibbu - FH")
+		self.assertEqual(match_unipay_from_account(banks, outer_subject="SBI Faisal UNIPAY Bulk Transactions"), "Bank - SBI Faisal - FH")
+
+		cards = [
+			{"account": "Credit Card - Hdfc Infinia - FH", "account_name": "Credit Card - Hdfc Infinia", "statement_amount_due": 12211.0, "statement_due_remaining": 12211.0},
+			{"account": "Credit Card - HDFC TATA Neu - FH", "account_name": "Credit Card - HDFC TATA Neu", "statement_amount_due": 943.0, "statement_due_remaining": 943.0},
+			{"account": "Credit Card - SBI CB - FH", "account_name": "Credit Card - SBI CB", "statement_amount_due": 38000.0, "statement_due_remaining": 38000.0},
+			{"account": "Credit Card - SBI Simply Click - FH", "account_name": "Credit Card - SBI Simply Click", "statement_amount_due": 0.0, "statement_due_remaining": 0.0},
+			{"account": "Credit Card - AU Bank - FH", "account_name": "Credit Card - AU Bank", "statement_amount_due": 10013.0, "statement_due_remaining": 10013.0},
+		]
+		self.assertEqual(match_unipay_to_account("HDFC Credit Card", 943.0, cards)[0], "Credit Card - HDFC TATA Neu - FH")
+		self.assertEqual(match_unipay_to_account("HDFC Credit Card", 10000.0, cards)[0], "Credit Card - Hdfc Infinia - FH")
+		self.assertEqual(match_unipay_to_account("HDFC Credit Card", 500.0, cards)[0], "")
+		self.assertEqual(match_unipay_to_account("SBI Card", 36000.0, cards)[0], "Credit Card - SBI CB - FH")
+		self.assertEqual(match_unipay_to_account("AU Bank Credit Card", 10556.33, cards)[0], "Credit Card - AU Bank - FH")
+
+		from family_erp.tasks.parsers.sbi_unipay import parse_sbi_unipay_attachments
+		inline_bulk = (
+			"From: donotreply.bbps@alerts.sbi.bank.in To: saba.frims@gmail.com "
+			"Subject: SBI Unipay - Bill Payment Success notification Date: Wed, 02 Dec 2026 06:46:00 +0530 "
+			"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
+			"Biller Name: Kotak Mahindra Bank Credit Card Transaction Amount : 13618.44 "
+			"Transaction Date : 02-12-2026 06:46:00 AM Transaction reference No.: SB416336BEC650A0M2EB "
+			"Best Regards, SBI Unipay "
+			"From: donotreply.bbps@alerts.sbi.bank.in To: saba.frims@gmail.com "
+			"Subject: SBI Unipay - Bill Payment Failure Notification Date: Wed, 02 Dec 2026 06:22:10 +0530 "
+			"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
+			"Your transaction of Rs. 13618.44 for Kotak Mahindra Bank Credit Card under reference no. SB416336625EC191M6AB is Failed."
+		)
+		s_items, f_items = parse_sbi_unipay_attachments([], outer_subject="Bulk", body=inline_bulk)
+		self.assertEqual(len(s_items), 1)
+		self.assertEqual(s_items[0]["reference_no"], "SB416336BEC650A0M2EB")
+		self.assertEqual(s_items[0]["recipient_email"], "saba.frims@gmail.com")
+		self.assertEqual(len(f_items), 1)
+		self.assertEqual(f_items[0]["reference_no"], "SB416336625EC191M6AB")
