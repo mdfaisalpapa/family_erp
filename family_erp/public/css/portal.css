@@ -484,6 +484,26 @@ html[data-theme="dark"] .tx-badge-Transfer {
   background: rgba(129, 140, 248, 0.18);
   color: #b4bcf9;
 }
+html[data-theme="dark"] .tx-badge-TransferIn {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+}
+html[data-theme="dark"] .tx-badge-TransferOut {
+  background: rgba(251, 146, 60, 0.18);
+  color: #fdba74;
+}
+html[data-theme="dark"] .tx-badge-Refund {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+html[data-theme="dark"] .tx-badge-Settlement {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+}
+html[data-theme="dark"] .tx-badge-Advance {
+  background: rgba(129, 140, 248, 0.18);
+  color: #b4bcf9;
+}
 html[data-theme="dark"] .tx-badge-Family {
   background: rgba(192, 132, 252, 0.18);
   color: #dcbdf9;
@@ -1290,10 +1310,81 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
   font-size: 0.7rem;
   font-weight: 700;
   text-transform: uppercase;
+  white-space: nowrap;
+}
+.tx-narr {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-top: 0.1rem;
+  line-height: 1.38;
+  word-break: break-word;
+}
+.tx-narr-toggle {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.02rem 0.36rem;
+  font-size: 0.67rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--primary-light);
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  cursor: pointer;
+  vertical-align: baseline;
+}
+.tx-narr-toggle:hover {
+  background: var(--bg-soft);
+  border-color: var(--primary-light);
+}
+.tx-narr-raw {
+  margin-top: 0.28rem;
+  padding: 0.32rem 0.5rem;
+  font-size: 0.71rem;
+  line-height: 1.38;
+  color: var(--text-muted);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.tx-narr-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.42rem;
+}
+.tx-narr-meta-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  padding: 0.14rem 0.45rem;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--bg-soft);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  word-break: break-all;
+}
+.tx-narr-meta-chip strong {
+  color: var(--text-main);
+  font-weight: 700;
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
 }
 .tx-badge-Expense, .tx-badge-Withdrawal { background: var(--danger-bg); color: var(--danger-text); }
 .tx-badge-Income, .tx-badge-Deposit { background: var(--success-bg); color: var(--success-text); }
 .tx-badge-Transfer { background: #e0e7ff; color: #3730a3; }
+.tx-badge-TransferIn { background: #e0f2fe; color: #0369a1; }
+.tx-badge-TransferOut { background: #ffedd5; color: #c2410c; }
+.tx-badge-Refund { background: #fef3c7; color: #92400e; }
+.tx-badge-Settlement { background: #ccfbf1; color: #0f766e; }
+.tx-badge-Advance { background: #e0e7ff; color: #3730a3; }
 .clickable-tx-row {
   cursor: pointer;
   transition: border-color 0.12s ease, background 0.12s ease;

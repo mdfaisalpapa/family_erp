@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=21">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=25">
 </head>
 <body>
   <div id="portal-offline-banner" class="offline-banner" role="status" aria-live="polite" style="display:none;">You're offline &mdash; showing cached view. Changes require a connection.</div>
@@ -2828,18 +2828,54 @@
 
     function txTypeLabel(txType) {
       const t = (txType || '').trim();
-      if (t === 'Expense' || t === 'Withdrawal') return 'Expenditure';
+      if (t === 'Expense' || t === 'Withdrawal') return 'Expense';
       if (t === 'Income' || t === 'Deposit') return 'Income';
+      if (t === 'TransferIn') return 'In';
+      if (t === 'TransferOut') return 'Out';
       if (t === 'Transfer') return 'Transfer';
       return t || 'Entry';
     }
 
+    function _looksLikeFamilyRefund(txObj) {
+      if (!txObj) return false;
+      const desc = String(txObj.description || '');
+      if (/\b(?:refund|cancel+ed|cashback|reversal)\b|\bCRV\s+POS\b/i.test(desc)) return true;
+      const isDirectBankTransfer = /\b(?:UPI\/CR|IMPS\/CR|NEFT|RTGS)\b/i.test(desc);
+      if (!isDirectBankTransfer) {
+        const funding = String(txObj.family_funding_account || txObj.to_account || '');
+        if (/^(?:Credit Card|Amazon Pay|Amazon Voucher|Wallet)\s*-/i.test(funding)) return true;
+      }
+      return false;
+    }
+
+    function _familyTxBadgeInfo(familyTxType, txObj) {
+      const ft = String(familyTxType || '').trim();
+      if (ft === 'Expense Paid on Behalf') return { cls: 'Expense', label: 'Expense' };
+      if (ft === 'Settlement Received') {
+        return _looksLikeFamilyRefund(txObj)
+          ? { cls: 'Refund', label: 'Refund' }
+          : { cls: 'Settlement', label: 'Settlement' };
+      }
+      if (ft === 'Refund on Behalf') return { cls: 'Refund', label: 'Refund' };
+      if (ft === 'Advance Given') return { cls: 'Advance', label: 'Advance' };
+      return null;
+    }
+
     function txBadgeHtml(txType, txObj) {
       const raw = (txType || 'Transfer').trim();
-      const isConfirmedRefund = Boolean(txObj && (txObj.is_refund || txObj.refund_of_voucher));
-      const base = isConfirmedRefund
-        ? '<span class="tx-badge" style="background:#fef3c7;color:#92400e;border:1px solid #fde68a;">Refund</span>'
-        : '<span class="tx-badge tx-badge-' + escHtml(raw) + '">' + escHtml(txTypeLabel(raw)) + '</span>';
+      const famInfo = (txObj && txObj.family_tx_type) ? _familyTxBadgeInfo(txObj.family_tx_type, txObj) : null;
+      const isConfirmedRefund = Boolean(
+        raw === 'Refund' ||
+        (txObj && (txObj.is_refund || txObj.refund_of_voucher))
+      );
+      let base;
+      if (isConfirmedRefund) {
+        base = '<span class="tx-badge tx-badge-Refund">Refund</span>';
+      } else if (famInfo) {
+        base = '<span class="tx-badge tx-badge-' + famInfo.cls + '">' + escHtml(famInfo.label) + '</span>';
+      } else {
+        base = '<span class="tx-badge tx-badge-' + escHtml(raw) + '">' + escHtml(txTypeLabel(raw)) + '</span>';
+      }
       let extra = '';
       if (txObj && txObj.is_split) {
         extra += ' <span class="tx-badge" style="background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe;">Split</span>';
@@ -2849,6 +2885,138 @@
         extra += ' <span class="tx-badge" style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;"' + famTip + '>Family</span>';
       }
       return base + extra;
+    }
+
+    function parseTxNarration(raw, txObj) {
+      const orig = String(raw || '').trim();
+      const propLabel = txObj && txObj.property_tx_label ? String(txObj.property_tx_label).trim() : '';
+      const propName = txObj && txObj.property_name ? String(txObj.property_name).trim() : '';
+      if (!orig && !propLabel) return { raw: '', summary: '', meta: [], isTrimmed: false };
+      let s = orig.replace(/\s+/g, ' ').trim();
+      const meta = [];
+      const addMeta = (label, value) => {
+        const v = String(value || '').trim();
+        if (!v) return;
+        if (meta.some(m => m.label === label && m.value === v)) return;
+        meta.push({ label: label, value: v });
+      };
+      if (propName) addMeta('Property', propName);
+
+      // Extract FT-YYYY-NNNNN prefix (Family Transaction)
+      s = s.replace(/^(FT-\d{4}-\d+)\s*:\s*/i, (_, ftId) => {
+        addMeta('Family Tx', ftId);
+        return '';
+      });
+      // Extract [Firefly #123] prefix
+      s = s.replace(/^\[Firefly\s*#?(\d+)\]\s*/i, (_, ffId) => {
+        addMeta('Firefly', '#' + ffId);
+        return '';
+      });
+      // Extract [Refund of: VOUCHER]
+      s = s.replace(/\s*\[Refund of:\s*([A-Za-z0-9._-]+)\]\s*/gi, (_, v) => {
+        addMeta('Refund Of', v);
+        return ' ';
+      });
+      // Extract [Ref: ...]
+      s = s.replace(/\s*\[Ref:\s*([^\]]+)\]\s*/gi, (_, r) => {
+        addMeta('Ref', r);
+        return ' ';
+      });
+      // Extract [SHIP TO:...]
+      s = s.replace(/\s*\[SHIP\s*TO\s*:?\s*([^\]]+)\]\s*/gi, (_, st) => {
+        addMeta('Ship To', st);
+        return ' ';
+      });
+      // Extract | Prev (...) from Amazon voucher sync
+      s = s.replace(/\s*\|?\s*\bPrev\s*\(([^)]+)\)/gi, (_, prev) => {
+        addMeta('Prev Order', prev);
+        return ' ';
+      });
+      // Strip trailing | Cat: ... | Tags: ... import metadata
+      s = s.replace(/\s*\|\s*(?:Cat|Tags)\s*:.*$/i, '');
+
+      s = s.replace(/\s+/g, ' ').trim();
+      // Strip leading statement date (e.g. 26-11-26, 26/11/2026, 2026-11-26)
+      s = s.replace(/^(?:\d{2}[-\/]\d{2}[-\/]\d{2,4}|\d{4}[-\/]\d{2}[-\/]\d{2})\s+/, '');
+      // Strip trailing bank PDF statement columns (e.g. " - 2969.00 0 101397.88")
+      s = s.replace(/\s*(?:-\s*)?(?:\d+(?:\.\d{2})?\s+){1,}\d+\.\d{2}\s*$/, '');
+      // Strip generic "Voucher - " prefix when followed by description
+      s = s.replace(/^(?:Amazon\s+)?Voucher\s*[-:]\s*/i, '');
+      s = s.trim();
+
+      // Summarize structured UPI/IMPS slash-delimited bank strings
+      const upiMatch = /^UPI\/(?:(CR|DR)\/)?(\d{6,})\/([^/]+)(?:\/([^/]*))?(?:\/([^/]*))?/i.exec(s);
+      if (upiMatch) {
+        const party = (upiMatch[3] || '').trim();
+        const vpa = (upiMatch[5] || '').trim();
+        const cleanVpa = vpa && !/^(?:UPI|NA|N\/A|\d+)$/i.test(vpa) ? vpa : '';
+        if (party) {
+          addMeta('UTR', upiMatch[2]);
+          s = 'UPI \u00b7 ' + party + (cleanVpa ? ' (' + cleanVpa + ')' : '');
+        }
+      } else {
+        const railMatch = /^(IMPS|NEFT|RTGS)\/(?:(?:CR|DR)\/)?([A-Za-z0-9]{6,})\/([^/]+)/i.exec(s);
+        if (railMatch) {
+          const party = (railMatch[3] || '').trim();
+          if (party) {
+            addMeta('UTR', railMatch[2]);
+            s = railMatch[1].toUpperCase() + ' \u00b7 ' + party;
+          }
+        }
+      }
+
+      // Shorten pipe-separated product titles (e.g. Amazon items: "Product Name | Size S | ...")
+      if (s.includes(' | ')) {
+        const firstSeg = s.split(' | ')[0].trim();
+        if (firstSeg.length >= 12) s = firstSeg;
+      }
+
+      // Clean stray leading/trailing punctuation
+      s = s.replace(/^[\s\-|:;,]+|[\s\-|:;,]+$/g, '').replace(/\s+/g, ' ').trim();
+      if (!s) s = orig;
+
+      const MAX_LEN = 110;
+      let summary = propLabel || s;
+      if (summary.length > MAX_LEN) {
+        const cut = summary.slice(0, MAX_LEN);
+        const sp = cut.lastIndexOf(' ');
+        summary = (sp > 60 ? cut.slice(0, sp) : cut).replace(/[\s\-|:;,]+$/, '') + '\u2026';
+      }
+
+      const normOrig = orig.replace(/\s+/g, ' ').trim();
+      const isTrimmed = Boolean(orig && summary !== normOrig);
+      return { raw: orig, summary: summary, meta: meta, isTrimmed: isTrimmed };
+    }
+
+    function toggleTxNarration(btn) {
+      const box = btn && btn.closest('.tx-narr');
+      if (!box) return;
+      const rawEl = box.querySelector('.tx-narr-raw');
+      if (!rawEl) return;
+      const expanding = rawEl.style.display === 'none';
+      rawEl.style.display = expanding ? 'block' : 'none';
+      btn.textContent = expanding ? 'Less' : 'Full';
+      btn.setAttribute('aria-expanded', expanding ? 'true' : 'false');
+    }
+
+    function renderTxNarrationHtml(raw, opts) {
+      const o = opts || {};
+      const parsed = parseTxNarration(raw, o.tx);
+      if (!parsed.raw && !parsed.summary) return '';
+      if (o.compact) {
+        return '<span title="' + escHtml(parsed.raw) + '">' + escHtml(parsed.summary) + '</span>';
+      }
+      const styleAttr = o.style ? ' style="' + escHtml(o.style) + '"' : '';
+      const toggleHtml = parsed.isTrimmed
+        ? '<button type="button" class="tx-narr-toggle" aria-expanded="false" onclick="event.stopPropagation(); toggleTxNarration(this)">Full</button>'
+        : '';
+      const rawHtml = parsed.isTrimmed
+        ? '<div class="tx-narr-raw" style="display:none;" onclick="event.stopPropagation()">' + escHtml(parsed.raw) + '</div>'
+        : '';
+      return '<div class="tx-narr"' + styleAttr + '>' +
+        '<span class="tx-narr-summary">' + escHtml(parsed.summary) + '</span>' +
+        toggleHtml + rawHtml +
+      '</div>';
     }
 
     function showToast(msg, type) {
@@ -6886,11 +7054,25 @@ function _hasRuleForLog(log) {
       }).join('');
     }
 
-    function _acctLinkHtml(acctId, acctLabel, stopProp) {
-      const label = escHtml(acctLabel || acctId || '-');
-      if (!acctId) return label;
+    function shortAccountName(name) {
+      const orig = String(name || '').trim();
+      if (!orig) return '';
+      const stripped = orig
+        .replace(/^(?:Bank|Credit Card|Cash|Wallet|Investment|Loan)\s*-\s*/i, '')
+        .replace(/^Due\s+(?:from|to)\s+/i, '')
+        .trim();
+      return stripped || orig;
+    }
+
+    function _acctLinkHtml(acctId, acctLabel, stopProp, opts) {
+      const rawLabel = String(acctLabel || acctId || '-');
+      const useFull = Boolean(opts && opts.full);
+      const displayLabel = useFull ? rawLabel : (shortAccountName(rawLabel) || rawLabel);
+      const titleAttr = (displayLabel !== rawLabel) ? ' title="' + escHtml(rawLabel) + '"' : '';
+      const label = escHtml(displayLabel);
+      if (!acctId) return '<span' + titleAttr + '>' + label + '</span>';
       const onClick = (stopProp ? 'event.stopPropagation(); ' : '') + 'openBankAccount(this.dataset.acct)';
-      return '<button type="button" class="acct-link-btn" data-acct="' + escHtml(acctId) + '" onclick="' + onClick + '">' + label + '</button>';
+      return '<button type="button" class="acct-link-btn" data-acct="' + escHtml(acctId) + '"' + titleAttr + ' onclick="' + onClick + '">' + label + '</button>';
     }
 
     let prevAccountStatementTab = 'dashboard';
@@ -6914,15 +7096,36 @@ function _hasRuleForLog(log) {
     }
 
     function _getTxAccountType(tx, accountName) {
+      let baseType = '';
       if (tx && Array.isArray(tx.splits) && tx.splits.length) {
         const hit = tx.splits.find(s => s.account === accountName && s.tx_type);
-        if (hit) return hit.tx_type;
+        if (hit) baseType = hit.tx_type;
       }
-      if (tx && Array.isArray(tx.je_lines) && tx.je_lines.length) {
+      if (!baseType && tx && Array.isArray(tx.je_lines) && tx.je_lines.length) {
         const hit = tx.je_lines.find(l => l.account === accountName && l.tx_type);
-        if (hit) return hit.tx_type;
+        if (hit) baseType = hit.tx_type;
       }
-      return (tx && (tx.type || tx.tx_type)) || 'Transfer';
+      if (!baseType) {
+        baseType = (tx && (tx.type || tx.tx_type)) || 'Transfer';
+      }
+      if (baseType === 'Transfer' && accountName) {
+        const amts = _getTxAccountAmounts(tx, accountName);
+        const netIn = Math.round((amts.debit - amts.credit) * 100) / 100;
+        const isDueFrom = /^Due\s+from\s+/i.test(accountName);
+        const isDueTo = /^Due\s+to\s+/i.test(accountName);
+        if ((isDueFrom || isDueTo) && !(tx && tx.family_tx_type) && netIn !== 0) {
+          // On Due from (Asset): Dr = Expense paid on behalf; Cr = Settlement/Refund
+          // On Due to (Liability): Cr = Expense paid on behalf; Dr = Settlement/Refund
+          const isExpenseSide = isDueFrom ? (netIn > 0) : (netIn < 0);
+          if (isExpenseSide) return 'Expense';
+          const descLower = String((tx && tx.description) || '').toLowerCase();
+          const hasRefundHint = Boolean((tx && (tx.is_refund || tx.refund_of_voucher)) || /\brefund\b/.test(descLower));
+          return hasRefundHint ? 'Refund' : 'Settlement';
+        }
+        if (netIn > 0) return 'TransferIn';
+        if (netIn < 0) return 'TransferOut';
+      }
+      return baseType;
     }
 
     function _getTxAccountAmounts(tx, accountName) {
@@ -7020,7 +7223,9 @@ function _hasRuleForLog(log) {
       const group = (acctInfo && acctInfo.group_label) ? acctInfo.group_label : '';
       const balText = acctInfo ? fmtInr(acctInfo.balance) : '-';
 
-      document.getElementById('aqd-title').textContent = label;
+      const aqdTitleEl = document.getElementById('aqd-title');
+      aqdTitleEl.textContent = shortAccountName(label) || label;
+      aqdTitleEl.title = label;
       document.getElementById('aqd-group').textContent = group || accountName;
       const balElInit = document.getElementById('aqd-balance');
       balElInit.textContent = balText;
@@ -7300,7 +7505,7 @@ function _hasRuleForLog(log) {
         '<thead><tr><th>Date</th><th>Particulars</th><th>Type</th><th class="num">Debit</th><th class="num">Credit</th><th class="num">Closing Bal</th></tr></thead>' +
         '<tbody>' + rows.map(tx => {
           const part = _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) +
-            (tx.description ? '<div style="font-size:0.74rem;color:var(--text-muted);">' + escHtml(tx.description) + '</div>' : '');
+            ((tx.description || tx.property_tx_label) ? renderTxNarrationHtml(tx.description, { tx: tx }) : '');
           const closingNegStyle = (tx._stmt_closing !== null && tx._stmt_closing < 0) ? 'color:var(--danger-text, #dc2626);' : '';
           return '<tr class="clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
             '<td style="white-space:nowrap;">' + escHtml(fmtDate(tx.posting_date)) + '</td>' +
@@ -7320,7 +7525,7 @@ function _hasRuleForLog(log) {
               '<span style="font-size:0.76rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + '</span>' +
             '</div>' +
             '<div style="font-weight:600;font-size:0.86rem;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
-            (tx.description ? '<div style="font-size:0.76rem;color:var(--text-muted);margin-top:0.1rem;">' + escHtml(tx.description) + '</div>' : '') +
+            ((tx.description || tx.property_tx_label) ? renderTxNarrationHtml(tx.description, { style: 'font-size:0.76rem;', tx: tx }) : '') +
           '</div>' +
           '<div style="text-align:right;flex-shrink:0;">' +
             '<div style="font-weight:800;font-size:0.95rem;">' + fmtInr(tx._stmt_debit || tx._stmt_credit || tx.amount) + '</div>' +
@@ -7363,8 +7568,10 @@ function _hasRuleForLog(log) {
       }
       el.innerHTML = keyAccounts.map(a => {
         const pinMark = pinnedSet.has(a.name) ? '&#128204; ' : '';
+        const shortName = shortAccountName(a.account_name) || a.account_name;
+        const nameTip = (shortName !== a.account_name) ? ' title="' + escHtml(a.account_name) + '"' : '';
         return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}">' +
-          '<div style="min-width:0;flex:1;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + pinMark + escHtml(a.account_name) + '</div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
+          '<div style="min-width:0;flex:1;"><div style="font-weight:600;font-size:0.88rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"' + nameTip + '>' + pinMark + escHtml(shortName) + '</div><div style="font-size:0.72rem;color:var(--text-muted);">' + escHtml(a.group_label) + '</div></div>' +
           '<div class="acct-bal" style="font-weight:700; white-space:nowrap; display:inline-flex; align-items:center; gap:0.35rem;">' + fmtHomeInr(a.balance) + '<span class="row-chevron" aria-hidden="true">&rsaquo;</span></div>' +
         '</div>';
       }).join('');
@@ -7604,7 +7811,7 @@ function _hasRuleForLog(log) {
           return '<div class="recent-tx-row clickable-tx-row" data-voucher="' + escHtml(tx.name) + '" onclick="openTxDetailModal(this.dataset.voucher)">' +
             '<div style="min-width:0;flex:1;">' +
               '<div style="font-weight:600;font-size:0.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
-              '<div style="font-size:0.74rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(fmtDate(tx.posting_date)) + (tx.description ? ' &bull; ' + escHtml(tx.description) : '') + '</div>' +
+              '<div style="font-size:0.74rem;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escHtml(fmtDate(tx.posting_date)) + ((tx.description || tx.property_tx_label) ? ' &bull; ' + renderTxNarrationHtml(tx.description, { compact: true, tx: tx }) : '') + '</div>' +
             '</div>' +
             '<div style="display:flex;align-items:center;gap:0.45rem;flex-shrink:0;">' +
               txBadgeHtml(tx.type || tx.tx_type, tx) +
@@ -7655,6 +7862,7 @@ function _hasRuleForLog(log) {
         if (!items.length && !append) {
           listEl.innerHTML = '<div style="background:white;border:1px solid var(--border-color);border-radius:12px;padding:2rem;text-align:center;color:var(--text-muted);">No matching transactions found.<div style="margin-top:0.75rem;"><button type="button" class="btn btn-outline" style="padding:0.32rem 0.75rem;font-size:0.8rem;" onclick="clearAllTxFiltersUI()">Clear All Filters</button></div></div>';
         } else {
+          const perspectiveAcct = activeAccounts.length === 1 ? activeAccounts[0] : '';
           const frag = items.map(tx => {
             txCacheByVoucher[tx.name] = tx;
             const ruleBtn = CAN_WRITE
@@ -7671,11 +7879,11 @@ function _hasRuleForLog(log) {
               '<div class="tx-card-main" style="flex:1 1 260px;">' +
                 '<div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.25rem;flex-wrap:wrap;">' +
                   bulkChk +
-                  txBadgeHtml(tx.type || tx.tx_type, tx) +
+                  txBadgeHtml(perspectiveAcct ? _getTxAccountType(tx, perspectiveAcct) : (tx.type || tx.tx_type), tx) +
                   '<span style="font-size:0.8rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + ' &bull; ' + escHtml(tx.name) + attBadge + '</span>' +
                 '</div>' +
                 '<div style="font-weight:600;font-size:0.9rem;">' + _acctLinkHtml(tx.from_account, tx.from_account_name, true) + ' &rarr; ' + _acctLinkHtml(tx.to_account, tx.to_account_name, true) + '</div>' +
-                (tx.description ? '<div style="font-size:0.8rem;color:var(--text-muted);margin-top:0.15rem;">' + escHtml(tx.description) + '</div>' : '') +
+                ((tx.description || tx.property_tx_label) ? renderTxNarrationHtml(tx.description, { style: 'font-size:0.8rem;margin-top:0.15rem;', tx: tx }) : '') +
                 renderTxTagPills(tx.name, tx.tags || []) +
               '</div>' +
               '<div class="tx-card-right" style="display:flex;align-items:center;gap:0.75rem;">' +
@@ -7919,7 +8127,7 @@ function _hasRuleForLog(log) {
             const amtVal = sideAmtKey ? s[sideAmtKey] : s.amount;
             const legBadge = s.tx_type ? ' <span class="tx-badge tx-badge-' + escHtml(s.tx_type) + '" style="font-size:0.65rem;padding:0.08rem 0.35rem;">' + escHtml(txTypeLabel(s.tx_type)) + '</span>' : '';
             return '<div style="display:flex;justify-content:space-between;gap:0.5rem;align-items:baseline;">' +
-              '<span>' + _acctLinkHtml(s.account, s.account_name || s.account, false) + legBadge + '</span>' +
+              '<span>' + _acctLinkHtml(s.account, s.account_name || s.account, false, { full: true }) + legBadge + '</span>' +
               '<span style="font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">' + fmtInr(amtVal) + '</span>' +
             '</div>';
           }).join('');
@@ -7928,13 +8136,27 @@ function _hasRuleForLog(log) {
             ? renderSplitListHtml(crLines, 'credit')
             : ((splitList && isIncomeSplit)
               ? renderSplitListHtml(splitList)
-              : _acctLinkHtml(tx.from_account, (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : ''), false));
+              : _acctLinkHtml(tx.from_account, (tx.from_account_name || '-') + (tx.from_account && tx.from_account !== tx.from_account_name ? ' (' + tx.from_account + ')' : ''), false, { full: true }));
           document.getElementById('txd-to').innerHTML = isCompoundSplit
             ? renderSplitListHtml(drLines, 'debit')
             : ((splitList && !isIncomeSplit)
               ? renderSplitListHtml(splitList)
-              : _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false));
-      document.getElementById('txd-desc').textContent = tx.description || '-';
+              : _acctLinkHtml(tx.to_account, (tx.to_account_name || '-') + (tx.to_account && tx.to_account !== tx.to_account_name ? ' (' + tx.to_account + ')' : ''), false, { full: true }));
+      const descEl = document.getElementById('txd-desc');
+      const parsedDesc = parseTxNarration(tx.description, tx);
+      if (!parsedDesc.raw && !parsedDesc.summary) {
+        descEl.textContent = '-';
+      } else {
+        const metaChipsHtml = parsedDesc.meta.length
+          ? '<div class="tx-narr-meta-row">' + parsedDesc.meta.map(m =>
+              '<span class="tx-narr-meta-chip"><strong>' + escHtml(m.label) + '</strong> ' + escHtml(m.value) + '</span>'
+            ).join('') + '</div>'
+          : '';
+        const rawBlockHtml = parsedDesc.isTrimmed
+          ? '<div class="tx-narr-raw" style="margin-top:0.45rem;">' + escHtml(parsedDesc.raw) + '</div>'
+          : '';
+        descEl.innerHTML = '<div>' + escHtml(parsedDesc.summary) + '</div>' + metaChipsHtml + rawBlockHtml;
+      }
       const passRewBtn = document.getElementById('txd-pass-reward-btn');
       if (passRewBtn) {
         passRewBtn.style.display = (tx.is_family_tx && tx.family_company && Number(tx.amount) > 0) ? 'inline-flex' : 'none';
@@ -9563,8 +9785,8 @@ function _hasRuleForLog(log) {
           : '';
         return '<div class="acct-row">' +
           '<div style="min-width:0;">' +
-            '<div style="font-weight:600;font-size:0.85rem;">' + escHtml(tx.from_account_name) + ' &rarr; ' + escHtml(tx.to_account_name) + '</div>' +
-            '<div style="font-size:0.75rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + (tx.description ? ' &bull; ' + escHtml(tx.description) : '') + '</div>' +
+            '<div style="font-weight:600;font-size:0.85rem;" title="' + escHtml(tx.from_account_name + ' -> ' + tx.to_account_name) + '">' + escHtml(shortAccountName(tx.from_account_name)) + ' &rarr; ' + escHtml(shortAccountName(tx.to_account_name)) + '</div>' +
+            '<div style="font-size:0.75rem;color:var(--text-muted);">' + escHtml(fmtDate(tx.posting_date)) + ((tx.description || tx.property_tx_label) ? ' &bull; ' + renderTxNarrationHtml(tx.description, { compact: true, tx: tx }) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.5rem;">' +
             '<strong>' + fmtInr(tx.amount) + '</strong>' + doneBtn +
@@ -10500,9 +10722,11 @@ function _hasRuleForLog(log) {
                   ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;color:var(--text-muted);" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" title="Archive zero-balance account" onclick="event.stopPropagation(); toggleArchiveAccount(this.dataset.acct, 1, this.dataset.label)">Archive</button>'
                   : ''))
           : '';
+        const shortAcct = shortAccountName(a.account_name) || a.account_name;
+        const acctTip = (shortAcct !== a.account_name) ? ' title="' + escHtml(a.account_name) + '"' : '';
         return '<div class="acct-row acct-row-clickable" role="button" tabindex="0" data-acct="' + escHtml(a.name) + '" onclick="openBankAccount(this.dataset.acct)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();openBankAccount(this.dataset.acct);}" style="flex-wrap:wrap;' + (isArchived ? 'opacity:0.78;' : '') + '">' +
           '<div style="flex:1 1 200px;">' +
-            '<div><strong>' + escHtml(a.account_name) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span>' + archivedBadge + '</div>' +
+            '<div><strong' + acctTip + '>' + escHtml(shortAcct) + '</strong><span class="acct-group-badge">' + escHtml(a.group_label) + '</span>' + archivedBadge + '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);">' + a.tx_count + ' entries' + (a.last_date ? ' &bull; Last: ' + escHtml(fmtDate(a.last_date)) : '') + '</div>' +
           '</div>' +
           '<div style="display:flex;align-items:center;gap:0.45rem;">' +

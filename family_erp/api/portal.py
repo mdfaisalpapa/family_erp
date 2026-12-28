@@ -57,7 +57,139 @@ def _normalize_narration_for_match(text):
 	return re.sub(r"\s+", " ", s).strip()
 
 
-def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
+_ID_TOKEN_RE = re.compile(r"\b\d[\d-]{6,}\d\b")
+_BRACKET_PROP_RE = re.compile(r"\[([^\[\]|]+)(?:\|[^\]]*)?\]")
+_FIREFLY_TAGS_RE = re.compile(r"\|\s*Tags:\s*([^|]+)", re.IGNORECASE)
+
+_PROPERTY_EXP_PATTERNS = (
+	(re.compile(r"\bmunicipal\s+tax\b", re.IGNORECASE), "Municipal Tax"),
+	(re.compile(r"\bwater\s+tax\b|\bcmwssb\b|\bmetro\s+water\b|\bwater\s+(?:bill|charges?|supply)\b", re.IGNORECASE), "Water Tax"),
+	(re.compile(r"\bproperty\s+tax\b|\bprop\.?\s+tax\b", re.IGNORECASE), "Property Tax"),
+	(re.compile(r"\btneb\b|\btnpdcl\b|\belectricity\b|\beb\s+(?:bill|charges?)\b", re.IGNORECASE), "TNEB"),
+	(re.compile(r"\bmaintenance\b|\bcam\b|\bassociation\b", re.IGNORECASE), "Maintenance"),
+	(re.compile(r"\brepairs?\b|\bplumbing\b|\belectrical\b|\bpainting\b|\bextra\s+work\b", re.IGNORECASE), "Repairs"),
+	(re.compile(r"\barrear\s+rent\b|\brent\b", re.IGNORECASE), "Rent"),
+	(re.compile(r"\binsurance\b", re.IGNORECASE), "Insurance"),
+	(re.compile(r"\b(?:taxes?|tax)\b", re.IGNORECASE), "Tax"),
+)
+
+
+def _get_property_match_index():
+	cc_map = {}
+	name_map = {}
+	id_map = {}
+	try:
+		props = frappe.get_all(
+			"Property",
+			fields=[
+				"name",
+				"property_name",
+				"cost_center",
+				"eb_consumer_no",
+				"water_consumer_no",
+				"property_tax_assessment_no",
+				"water_tax_assessment_no",
+			],
+			limit_page_length=200,
+		)
+	except Exception:
+		return {"cc_map": cc_map, "name_map": name_map, "id_map": id_map}
+
+	def _register_ids(raw_val, prop_label):
+		if not raw_val:
+			return
+		for tok in re.split(r"[,;/\s]+", str(raw_val)):
+			digits = re.sub(r"\D", "", tok)
+			if len(digits) >= 8:
+				id_map.setdefault(digits, prop_label)
+
+	for p in props:
+		label = (p.get("property_name") or p.get("name") or "").strip()
+		if not label:
+			continue
+		name_map[label.lower()] = label
+		if p.get("name"):
+			name_map[str(p.get("name")).strip().lower()] = label
+		if p.get("cost_center"):
+			cc_map[str(p.get("cost_center")).strip()] = label
+		for f_key in ("eb_consumer_no", "water_consumer_no", "property_tax_assessment_no", "water_tax_assessment_no"):
+			_register_ids(p.get(f_key), label)
+
+	try:
+		eb_rows = frappe.get_all("Property EB Service", fields=["parent", "service_no"], limit_page_length=500)
+		for er in eb_rows:
+			parent_key = str(er.get("parent") or "").strip().lower()
+			label = name_map.get(parent_key)
+			if label:
+				_register_ids(er.get("service_no"), label)
+	except Exception:
+		pass
+
+	return {"cc_map": cc_map, "name_map": name_map, "id_map": id_map}
+
+
+def _detect_property_name(jea_rows, desc_text, tags_list, prop_idx):
+	if not prop_idx:
+		return ""
+	cc_map = prop_idx.get("cc_map") or {}
+	id_map = prop_idx.get("id_map") or {}
+	name_map = prop_idx.get("name_map") or {}
+
+	# 1. Exact Cost Center match on JE lines
+	for r in jea_rows or ():
+		cc = str(r.get("cost_center") or "").strip() if hasattr(r, "get") else ""
+		if cc and cc in cc_map:
+			return cc_map[cc]
+
+	# 2. Assessment / TNEB / Water consumer ID match inside narration
+	if desc_text and id_map:
+		for tok in _ID_TOKEN_RE.findall(str(desc_text)):
+			digits = re.sub(r"\D", "", tok)
+			if digits in id_map:
+				return id_map[digits]
+
+	# 3. Exact tag or bracket token match (e.g. [PC ST1 | TNEB: ...] or | Tags: ...,Elements,...)
+	if name_map:
+		candidates = [str(t or "").strip().lower() for t in (tags_list or ()) if t]
+		if desc_text:
+			for bm in _BRACKET_PROP_RE.findall(str(desc_text)):
+				candidates.append(bm.strip().lower())
+			for tm in _FIREFLY_TAGS_RE.findall(str(desc_text)):
+				for part in tm.split(","):
+					candidates.append(part.strip().lower())
+		for cand in candidates:
+			if cand and cand in name_map:
+				return name_map[cand]
+
+	return ""
+
+
+def _detect_property_tx_label(desc_text, tags_list, to_account_name, property_name):
+	if not property_name:
+		return ""
+
+	def _match_type(text):
+		if not text:
+			return ""
+		for pat, lbl in _PROPERTY_EXP_PATTERNS:
+			if pat.search(text):
+				if lbl == "Tax" and re.search(r"\b(?:prof(?:essional)?|income)\s+tax\b", text, re.IGNORECASE):
+					continue
+				return lbl
+		return ""
+
+	exp_type = _match_type(str(desc_text or ""))
+	if not exp_type and tags_list:
+		exp_type = _match_type(" , ".join(str(t or "") for t in tags_list))
+	if not exp_type and to_account_name:
+		exp_type = _match_type(str(to_account_name))
+
+	if not exp_type:
+		return ""
+	return f"{exp_type} for {property_name}"
+
+
+def _infer_je_details(je, jea_rows, attachments_count, family_tx=None, prop_idx=None):
 	debits = [r for r in jea_rows if flt(r.debit) > 0]
 	credits = [r for r in jea_rows if flt(r.credit) > 0]
 
@@ -108,7 +240,15 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 	tags_list = _parse_csv_list(je.get("_user_tags"))
 	refund_of_voucher = _extract_refund_of_voucher(desc_text)
 	has_refund_tag = any(t.lower() == "refund" for t in tags_list)
-	is_refund = bool(has_refund_tag or refund_of_voucher)
+	credits_expense = (
+		not family_tx
+		and ("Expense" in credit_roots)
+		and ("Expense" not in debit_roots)
+		and ("Income" not in credit_roots)
+		and bool(debits)
+		and debit_roots.issubset({"Asset", "Liability"})
+	)
+	is_refund = bool(has_refund_tag or refund_of_voucher or credits_expense)
 
 	is_split = len(debits) > 1 or len(credits) > 1
 	splits = []
@@ -173,6 +313,9 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 		if flt(r.debit) > 0 or flt(r.credit) > 0
 	]
 
+	property_name = _detect_property_name(jea_rows, desc_text, tags_list, prop_idx)
+	property_tx_label = _detect_property_tx_label(desc_text, tags_list, to_account_name, property_name)
+
 	return {
 		"name": je.name,
 		"voucher": je.name,
@@ -189,6 +332,8 @@ def _infer_je_details(je, jea_rows, attachments_count, family_tx=None):
 		"description": desc_text,
 		"attachments_count": attachments_count,
 		"tags": tags_list,
+		"property_name": property_name,
+		"property_tx_label": property_tx_label,
 		"is_refund": is_refund,
 		"refund_of_voucher": refund_of_voucher,
 		"is_family_tx": bool(family_tx),
@@ -213,6 +358,7 @@ def _hydrate_je_list(je_rows):
 		SELECT
 			jea.parent,
 			jea.account,
+			jea.cost_center,
 			jea.debit,
 			jea.credit,
 			acc.account_name,
@@ -262,8 +408,10 @@ def _hydrate_je_list(je_rows):
 		if ft.counterparty_journal_entry:
 			ft_map[ft.counterparty_journal_entry] = ft
 
+	prop_idx = _get_property_match_index()
+
 	return [
-		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0), ft_map.get(je.name))
+		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0), ft_map.get(je.name), prop_idx=prop_idx)
 		for je in je_rows
 	]
 
