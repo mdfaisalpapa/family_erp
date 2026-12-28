@@ -3377,7 +3377,10 @@
         const summary = `${label}: direct=${m.imported_direct || 0}, uncategorized=${m.imported_uncategorized || 0}, held_transfer=${m.held_transfer || 0}, held_match=${m.held_possible_match || 0}, held_target=${m.held_missing_target || 0}, logs_closed=${m.logs_closed || 0}` + (m.errors ? `, errors=${m.errors}` : '');
         if (st) st.textContent = summary;
         showToast(summary, m.errors ? 'error' : 'success');
-        if (!dryRun) await loadStatementData();
+        if (!dryRun) {
+          await loadStatementData();
+          if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('hybrid-import');
+        }
       } catch (e) {
         if (st) st.textContent = e.message || 'Error';
         showToast(e.message || 'Error', 'error');
@@ -4569,6 +4572,7 @@ function _hasRuleForLog(log) {
           showToast(`Imported ${res.imported || 0} row(s)`, 'success');
         }
         await loadStatementData();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('statement-import');
       } catch (e) {
         showToast(e.message || 'Failed to import staged rows', 'error');
       }
@@ -4849,6 +4853,171 @@ function _hasRuleForLog(log) {
       }
     }
 
+    /* --- Native Ledger Event Bus + Dirty-View Tracker + Cross-Tab & Server Sync --- */
+    const _LEDGER_VIEW_KEYS = [
+      'dashboard', 'transactions',
+      'accounts-all', 'accounts-cards', 'accounts-brs', 'accounts-holdings', 'accounts-loans', 'accounts-rewards',
+      'budget',
+      'balance-sheet', 'income-expense', 'cashflow-forecast', 'merchants-bills',
+      'tax-pack', 'yoy-variance', 'family-consolidated', 'estate-health',
+      'account-statement'
+    ];
+    const _ledgerDirtyViews = new Set();
+    let _ledgerRefreshTimer = null;
+    let _ledgerVersionSeen = null;
+    let _ledgerBc = null;
+    const _LEDGER_PING_KEY = 'family_erp_ledger_ping';
+
+    function _getActiveLedgerViews() {
+      const active = [];
+      const tabEl = document.querySelector('.tab-content.active');
+      if (!tabEl) return ['dashboard'];
+      const tabId = tabEl.id.replace('tab-', '');
+      if (tabId === 'dashboard' || tabId === 'transactions' || tabId === 'budget' || tabId === 'account-statement') {
+        active.push(tabId);
+      } else if (tabId === 'accounts' || tabId === 'reports') {
+        const subEl = tabEl.querySelector('.sub-panel.active');
+        if (subEl) active.push(subEl.id.replace('tab-', ''));
+      }
+      return active;
+    }
+
+    function _refreshLedgerView(key) {
+      if (!key) return;
+      _ledgerDirtyViews.delete(key);
+      try {
+        if (key === 'dashboard') {
+          if (typeof loadDashboard === 'function') loadDashboard();
+          if (typeof loadRecentTransactions === 'function') loadRecentTransactions();
+        } else if (key === 'transactions') {
+          if (typeof loadTransactions === 'function') loadTransactions(false);
+        } else if (key === 'accounts-all') {
+          if (typeof loadAccountsOverview === 'function') loadAccountsOverview();
+        } else if (key === 'accounts-cards') {
+          if (typeof window.loadCreditCardCycles === 'function') window.loadCreditCardCycles();
+        } else if (key === 'accounts-brs') {
+          if (typeof window.initBrsTab === 'function') window.initBrsTab();
+        } else if (key === 'accounts-holdings') {
+          if (typeof window.loadManualHoldings === 'function') window.loadManualHoldings();
+          if (typeof window.loadPortfolioAnalyticsUI === 'function') window.loadPortfolioAnalyticsUI();
+        } else if (key === 'accounts-loans') {
+          if (typeof window.loadLoansTab === 'function') window.loadLoansTab();
+        } else if (key === 'accounts-rewards') {
+          if (typeof window.loadRewardCardsUI === 'function') window.loadRewardCardsUI();
+        } else if (key === 'budget') {
+          if (typeof loadBudgets === 'function') loadBudgets();
+        } else if (key === 'balance-sheet') {
+          if (typeof loadBalanceSheet === 'function') loadBalanceSheet();
+        } else if (key === 'income-expense') {
+          const fySel = document.getElementById('ie-fy-select');
+          if (fySel && !fySel.options.length && typeof initIeFySelector === 'function') initIeFySelector();
+          if (typeof loadIeFySummary === 'function') loadIeFySummary();
+          if (typeof loadDashboard === 'function') loadDashboard();
+        } else if (key === 'cashflow-forecast') {
+          if (typeof window.loadCashflowForecast === 'function') window.loadCashflowForecast();
+        } else if (key === 'merchants-bills') {
+          if (typeof window.loadMerchantInsights === 'function') window.loadMerchantInsights();
+        } else if (key === 'tax-pack') {
+          if (typeof window.loadTaxPack === 'function') window.loadTaxPack();
+        } else if (key === 'yoy-variance') {
+          if (typeof window.loadYoyVariance === 'function') window.loadYoyVariance();
+        } else if (key === 'family-consolidated') {
+          if (typeof window.loadConsolidatedFamily === 'function') window.loadConsolidatedFamily();
+          if (typeof window.loadFinancialRatios === 'function') window.loadFinancialRatios();
+        } else if (key === 'estate-health') {
+          if (typeof window.loadEstateAndHealthTab === 'function') window.loadEstateAndHealthTab();
+        } else if (key === 'account-statement') {
+          if (typeof refreshActiveAccountStatement === 'function') refreshActiveAccountStatement();
+        }
+      } catch (err) {
+        console.error('Ledger refresh error for', key, err);
+      }
+    }
+
+    function _consumeLedgerDirty(key) {
+      if (!_ledgerDirtyViews.has(key)) return false;
+      _refreshLedgerView(key);
+      return true;
+    }
+
+    window.notifyLedgerChanged = function (source, opts) {
+      const fromRemote = Boolean(opts && opts.fromRemote);
+      const ts = Date.now();
+      _LEDGER_VIEW_KEYS.forEach(k => _ledgerDirtyViews.add(k));
+      try {
+        window.dispatchEvent(new CustomEvent('family:ledger-changed', {
+          detail: { source: source || 'mutation', company: PORTAL_COMPANY, ts }
+        }));
+      } catch (_) {}
+      if (!fromRemote) {
+        const msg = { source: source || 'mutation', company: PORTAL_COMPANY, ts };
+        try {
+          if (_ledgerBc) _ledgerBc.postMessage(msg);
+          else localStorage.setItem(_LEDGER_PING_KEY, JSON.stringify(msg));
+        } catch (_) {}
+      }
+      if (_ledgerRefreshTimer) clearTimeout(_ledgerRefreshTimer);
+      _ledgerRefreshTimer = setTimeout(() => {
+        _ledgerRefreshTimer = null;
+        _getActiveLedgerViews().forEach(k => _refreshLedgerView(k));
+      }, 120);
+    };
+
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        _ledgerBc = new BroadcastChannel('family_erp_ledger');
+        _ledgerBc.onmessage = (ev) => {
+          const d = ev && ev.data;
+          if (d && d.company === PORTAL_COMPANY) {
+            window.notifyLedgerChanged('cross-tab:' + (d.source || 'sync'), { fromRemote: true });
+          }
+        };
+      }
+    } catch (_) {}
+    window.addEventListener('storage', (ev) => {
+      if (ev.key !== _LEDGER_PING_KEY || !ev.newValue) return;
+      try {
+        const d = JSON.parse(ev.newValue);
+        if (d && d.company === PORTAL_COMPANY) {
+          window.notifyLedgerChanged('cross-tab:' + (d.source || 'sync'), { fromRemote: true });
+        }
+      } catch (_) {}
+    });
+
+    async function _checkLedgerVersion(forceInit) {
+      if (document.hidden || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+      try {
+        const res = await fetch(apiUrl('get_ledger_version'), { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const j = await res.json();
+        const ver = j && j.message && j.message.version ? String(j.message.version) : '';
+        if (!ver) return;
+        if (_ledgerVersionSeen === null || forceInit) {
+          _ledgerVersionSeen = ver;
+          return;
+        }
+        if (ver !== _ledgerVersionSeen) {
+          _ledgerVersionSeen = ver;
+          window.notifyLedgerChanged('server-sync', { fromRemote: true });
+        }
+      } catch (_) {}
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) _checkLedgerVersion(false);
+    });
+    setInterval(() => _checkLedgerVersion(false), 30000);
+    if (window.frappe && frappe.realtime && typeof frappe.realtime.on === 'function') {
+      try {
+        frappe.realtime.on('family_ledger_updated', (data) => {
+          if (!data || !data.company || data.company === PORTAL_COMPANY) {
+            if (data && data.version) _ledgerVersionSeen = String(data.version);
+            window.notifyLedgerChanged('realtime', { fromRemote: true });
+          }
+        });
+      } catch (_) {}
+    }
+
     function showSubTab(parentTabId, subTabId, pillBtn) {
       const parentEl = document.getElementById('tab-' + parentTabId);
       if (!parentEl) return;
@@ -4859,6 +5028,10 @@ function _hasRuleForLog(log) {
       const subPanel = document.getElementById('tab-' + subTabId);
       if (subPanel) subPanel.classList.add('active');
       if (typeof syncMobileSectionSwitcher === 'function') syncMobileSectionSwitcher(parentTabId);
+      if (_consumeLedgerDirty(subTabId)) {
+        _savePortalNavState({ tab: parentTabId, subTab: subTabId });
+        return;
+      }
       if (subTabId === 'income-expense') {
         const fySel = document.getElementById('ie-fy-select');
         if (fySel && !fySel.options.length) {
@@ -5134,7 +5307,10 @@ function _hasRuleForLog(log) {
         showSubTab(primaryId, subId);
       } else if (primaryId !== 'settings') {
         const activeSub = panel ? panel.querySelector('.sub-panel.active') : null;
-        _savePortalNavState({ tab: primaryId, subTab: activeSub ? activeSub.id.replace('tab-', '') : null });
+        const activeSubKey = activeSub ? activeSub.id.replace('tab-', '') : null;
+        _savePortalNavState({ tab: primaryId, subTab: activeSubKey });
+        if (activeSubKey) _consumeLedgerDirty(activeSubKey);
+        else _consumeLedgerDirty(primaryId);
       }
       if (primaryId === 'automation') {
         const activeAutoBtn = document.querySelector('.automation-tab-btn.active');
@@ -7567,9 +7743,7 @@ function _hasRuleForLog(log) {
           return;
         }
         showToast('Cancelled ' + voucherNo, 'success');
-        loadDashboard();
-        loadRecentTransactions();
-        loadTransactions(false);
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('cancel-tx');
       } catch (e) {
         showToast('Error cancelling transaction', 'error');
       }
@@ -7995,8 +8169,8 @@ function _hasRuleForLog(log) {
         const splitChk = document.getElementById('txd-split-toggle');
         if (splitChk && splitChk.checked) splitChk.checked = false;
         _syncSplitVisibility('edit');
-        if (fromLbl) fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card)';
-        _fillEditSelect(fromSel, formOptionsCache.bank_cash, curFrom);
+        if (fromLbl) fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card/Clearing)';
+        _fillEditSelect(fromSel, _getFamilyFundingAccountOptions(), curFrom);
       } else {
         if (famFields) famFields.style.display = 'none';
         if (toGroup) toGroup.style.display = 'block';
@@ -8581,12 +8755,7 @@ function _hasRuleForLog(log) {
         const updMirrors = (json.message && Array.isArray(json.message.mirrored_entries)) ? json.message.mirrored_entries : [];
         const updMirrorTxt = updMirrors.length ? ' (+ mirrored: ' + updMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
         showToast('Updated transaction ' + json.message.voucher + updMirrorTxt, 'success');
-        await Promise.allSettled([
-          typeof loadDashboard === 'function' ? loadDashboard() : Promise.resolve(),
-          typeof loadRecentTransactions === 'function' ? loadRecentTransactions() : Promise.resolve(),
-          typeof loadTransactions === 'function' ? loadTransactions(false) : Promise.resolve()
-        ]);
-        await refreshActiveAccountStatement();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('edit-tx');
       } catch (err) {
         showToast('Error updating transaction', 'error');
       } finally {
@@ -8688,10 +8857,7 @@ function _hasRuleForLog(log) {
         }
         closeTxDetailModal();
         showToast('Passed ' + fmtInr(benefitAmt) + ' reward benefit to ' + tx.family_company, 'success');
-        loadDashboard();
-        loadRecentTransactions();
-        loadTransactions(false);
-        refreshActiveAccountStatement();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('reward-benefit');
       } catch (err) {
         showToast('Error posting reward benefit', 'error');
       }
@@ -8759,10 +8925,7 @@ function _hasRuleForLog(log) {
         const delMirrors = (json.message && Array.isArray(json.message.cancelled_mirrored)) ? json.message.cancelled_mirrored : [];
         const delMirrorTxt = delMirrors.length ? ' (+ cancelled mirrored: ' + delMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
         showToast('Deleted ' + vno + delMirrorTxt, 'success');
-        loadDashboard();
-        loadRecentTransactions();
-        loadTransactions(false);
-        refreshActiveAccountStatement();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('delete-tx');
       } catch (err) {
         showToast('Error deleting transaction', 'error');
       }
@@ -8911,8 +9074,8 @@ function _hasRuleForLog(log) {
         const splitChk = document.getElementById('tx-split-toggle');
         if (splitChk && splitChk.checked) splitChk.checked = false;
         _syncSplitVisibility('new');
-        fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card)';
-        fillSelect(fromSel, formOptionsCache.bank_cash, false);
+        fromLbl.textContent = 'Primary Funding Account (Bank/Cash/Card/Clearing)';
+        fillSelect(fromSel, _getFamilyFundingAccountOptions(), false);
       } else {
         famBox.style.display = 'none';
         toGroup.style.display = 'block';
@@ -8939,6 +9102,18 @@ function _hasRuleForLog(log) {
       if (window._txModalContextAccount && hasModalAccountOption(ctxField, window._txModalContextAccount)) {
         setModalAccountValue(ctxField, window._txModalContextAccount, false);
       }
+    }
+
+    function _getFamilyFundingAccountOptions() {
+      const base = (formOptionsCache && formOptionsCache.bank_cash) ? formOptionsCache.bank_cash : [];
+      const extra = ((formOptionsCache && formOptionsCache.other_assets_liabilities) ? formOptionsCache.other_assets_liabilities : [])
+        .filter(a => {
+          const t = String(a.account_type || '').toLowerCase();
+          const n = String(a.account_name || a.name || '').toLowerCase();
+          return t === 'temporary' || n.includes('suspense') || n.includes('clearing');
+        });
+      const seen = new Set(base.map(a => a.name));
+      return base.concat(extra.filter(a => !seen.has(a.name)));
     }
 
     /* --- Pico-style Single-Line Transaction Assistant --- */
@@ -9343,10 +9518,7 @@ function _hasRuleForLog(log) {
           const savedMirrorTxt = savedMirrors.length ? ' (+ mirrored: ' + savedMirrors.map(m => m.company + ' ' + m.name).join(', ') + ')' : '';
           showToast('Saved ' + (json.message && json.message.name ? json.message.name : 'transaction') + savedMirrorTxt, 'success');
           closeTxModal();
-          loadDashboard();
-          loadRecentTransactions();
-          loadTransactions(false);
-          refreshActiveAccountStatement();
+          if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('create-tx');
         }
       } catch (err) {
         showToast('Network error saving transaction', 'error');
@@ -10373,8 +10545,7 @@ function _hasRuleForLog(log) {
         }
         showToast(doArchive ? ('Archived "' + disp + '"') : ('Restored "' + disp + '"'), 'success');
         await loadAccountsOverview();
-        if (typeof loadDashboard === 'function') loadDashboard();
-        if (typeof loadCreditCardCycles === 'function') loadCreditCardCycles();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('archive-account');
       } catch (e) {
         showToast('Network error updating account status', 'error');
       }
@@ -10443,10 +10614,7 @@ function _hasRuleForLog(log) {
           : (json.message && json.message.message ? json.message.message : 'No change');
         showToast(msg, 'success');
         closeAdjustModal();
-        loadAccountsOverview();
-        loadDashboard();
-        loadRecentTransactions();
-        loadTransactions(false);
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('adjust-balance');
       } catch (err) {
         showToast('Network error adjusting balance', 'error');
       } finally {
@@ -12531,6 +12699,7 @@ function _hasRuleForLog(log) {
       loadTransactions(false);
       syncBsToggleAllLabel();
       syncIeToggleAllLabel();
+      _checkLedgerVersion(true);
     });
   </script>
 
@@ -12861,14 +13030,14 @@ function _hasRuleForLog(log) {
     }
   </script>
   <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
-  <script src="/assets/family_erp/js/portal_extras.js?v=28"></script>
+  <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=14"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_ops.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=6"></script>
 </body>
 </html>

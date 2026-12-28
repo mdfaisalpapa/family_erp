@@ -399,3 +399,25 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(s_items[0]["recipient_email"], "saba.frims@gmail.com")
 		self.assertEqual(len(f_items), 1)
 		self.assertEqual(f_items[0]["reference_no"], "SB416336625EC191M6AB")
+
+	def test_ledger_events_hooks(self):
+		from types import SimpleNamespace
+		from unittest.mock import MagicMock, patch
+		from family_erp.utils import ledger_events
+
+		mock_frappe = MagicMock()
+		with patch.object(ledger_events, "frappe", mock_frappe):
+			ft = SimpleNamespace(
+				doctype="Family Transaction",
+				name="FT-2026-99999",
+				company="",
+				primary_company="Faisal Household",
+				family_company="Farida Begum",
+			)
+			ledger_events.on_ledger_doc_change(ft, "on_submit")
+			self.assertEqual(mock_frappe.cache.set_value.call_count, 2)
+			self.assertEqual(mock_frappe.publish_realtime.call_count, 2)
+			keys = {c.args[0] for c in mock_frappe.cache.set_value.call_args_list}
+			self.assertEqual(keys, {"family_ledger_version::Faisal Household", "family_ledger_version::Farida Begum"})
+			mock_frappe.cache.get_value.return_value = "123456789"
+			self.assertEqual(ledger_events.get_ledger_version_token("Faisal Household"), "123456789")

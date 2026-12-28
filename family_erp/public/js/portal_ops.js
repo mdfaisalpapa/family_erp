@@ -171,6 +171,7 @@
         if (paid) _tnebPaidMap[readingName] = { paid_on: localIsoDate(), voucher: '' };
         else delete _tnebPaidMap[readingName];
         if (typeof window.renderTnebTable === 'function') window.renderTnebTable();
+        if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('tneb-paid');
         toast(paid ? 'Marked TNEB bill Paid ✓' : 'Marked TNEB bill Unpaid', 'success');
       } else {
         toast('Failed to update TNEB paid status', 'error');

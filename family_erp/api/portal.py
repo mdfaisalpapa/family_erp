@@ -4542,6 +4542,15 @@ from family_erp.api.tneb import (  # noqa: F401
 
 
 @frappe.whitelist()
+def get_ledger_version():
+	"""Return lightweight cache-backed ledger mutation token for the resolved portal company."""
+	from family_erp.utils.ledger_events import get_ledger_version_token
+
+	company, _can_write = _resolve_portal_company()
+	return {"ok": True, "company": company, "version": get_ledger_version_token(company)}
+
+
+@frappe.whitelist()
 def get_balance_sheet_data(as_on_date=None):
 	"""Return grouped Balance Sheet snapshot as of `as_on_date` (defaults to today)."""
 	from family_erp.www.family.index import _populate_balance_sheet

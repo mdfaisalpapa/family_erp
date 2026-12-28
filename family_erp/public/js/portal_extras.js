@@ -858,8 +858,11 @@
         is_active: 1,
       });
       toast(`Budget created for ${name}: ${inr(limitAmt)}/mo`, 'success');
-      if (typeof loadBudgets === 'function') loadBudgets();
-      if (typeof loadDashboard === 'function') loadDashboard();
+      if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('budget-create');
+      else {
+        if (typeof loadBudgets === 'function') loadBudgets();
+        if (typeof loadDashboard === 'function') loadDashboard();
+      }
       const panel = document.getElementById('budget-suggestions-panel');
       if (panel) panel.style.display = 'none';
     } catch (e) {
@@ -2147,8 +2150,11 @@
       }
       document.getElementById('cover-budget-modal').classList.remove('open');
       if (window.showToast) showToast(`Moved ${inr(amount)} successfully`, 'success');
-      if (typeof window.loadBudgets === 'function') window.loadBudgets();
-      if (typeof window.loadDashboard === 'function') window.loadDashboard();
+      if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('budget-cover');
+      else {
+        if (typeof window.loadBudgets === 'function') window.loadBudgets();
+        if (typeof window.loadDashboard === 'function') window.loadDashboard();
+      }
     } catch (_) {
       if (window.showToast) showToast('Network error moving budget amount.', 'error');
     } finally {

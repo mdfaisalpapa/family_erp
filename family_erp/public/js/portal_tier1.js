@@ -165,7 +165,8 @@
     if (m) m.classList.remove('open');
     toast(`Posted ${ok}/${names.length} due recurring rule(s)`, ok === names.length ? 'success' : 'warning');
     window.loadHomeTier1Widgets();
-    if (typeof window.loadDashboard === 'function') window.loadDashboard();
+    if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('recurring-post');
+    else if (typeof window.loadDashboard === 'function') window.loadDashboard();
   };
 
   window.loadHomeTier1Widgets = async function () {

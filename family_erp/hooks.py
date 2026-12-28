@@ -159,13 +159,20 @@ after_install = "family_erp.setup.install.after_install"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"Journal Entry": {
+		"on_submit": "family_erp.utils.ledger_events.on_ledger_doc_change",
+		"on_cancel": "family_erp.utils.ledger_events.on_ledger_doc_change",
+	},
+	"Family Transaction": {
+		"on_submit": "family_erp.utils.ledger_events.on_ledger_doc_change",
+		"on_cancel": "family_erp.utils.ledger_events.on_ledger_doc_change",
+	},
+	"Quick Expense": {
+		"on_submit": "family_erp.utils.ledger_events.on_ledger_doc_change",
+		"on_cancel": "family_erp.utils.ledger_events.on_ledger_doc_change",
+	},
+}
 
 # Scheduled Tasks
 # ---------------
