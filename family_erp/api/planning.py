@@ -312,14 +312,23 @@ def get_credit_card_cycles(company=None):
 				slot["spend"] += flt(ur.credit)
 				slot["paid"] += flt(ur.debit)
 
+		try:
+			import json as _json
+			stmt_meta_map = _json.loads(frappe.db.get_default(f"family_cc_stmt_meta::{company}") or "{}")
+		except Exception:
+			stmt_meta_map = {}
+
 		for acc in accounts:
 			m30 = m30_map.get(acc.name)
 			ub = unbilled_map.get(acc.name) or {"spend": 0.0, "paid": 0.0}
+			smeta = stmt_meta_map.get(acc.name) or {}
 			cards.append({
 				"account": acc.name,
 				"account_name": acc.account_name or acc.name,
 				"current_owed": bal_map.get(acc.name, 0.0),
-				"last_stmt_date": last_stmt_map.get(acc.name, ""),
+				"last_stmt_date": smeta.get("statement_date") or last_stmt_map.get(acc.name, ""),
+				"statement_due_date": smeta.get("due_date") or "",
+				"statement_amount_due": smeta.get("total_amount_due"),
 				"unbilled_spend": round(ub["spend"], 2),
 				"payments_since": round(ub["paid"], 2),
 				"spend_30d": round(flt(m30.spend if m30 else 0), 2),

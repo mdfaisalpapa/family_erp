@@ -556,16 +556,25 @@
         const owed = Math.max(0, Number(c.current_owed || 0));
         const utilPct = lim > 0 ? Math.min(100, Math.round((owed / lim) * 100)) : null;
         const utilCls = utilPct !== null ? (utilPct >= 75 ? 'over' : (utilPct >= 40 ? 'warning' : 'ok')) : '';
-        const dueDays = _daysUntilDayOfMonth(cfg.due_day);
+        const stmtDue = c.statement_due_date || '';
+        let dueDays = null;
+        if (stmtDue) {
+          const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+          const td = new Date(stmtDue + 'T00:00:00');
+          if (!isNaN(td.getTime())) dueDays = Math.round((td - t0) / 86400000);
+        } else {
+          dueDays = _daysUntilDayOfMonth(cfg.due_day);
+        }
         const cyc = _cycleProgress(cfg.stmt_day);
         const dueBadge = dueDays !== null
-          ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">Due in ${dueDays}d</span>`
+          ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">${dueDays < 0 ? `Overdue ${Math.abs(dueDays)}d` : `Due in ${dueDays}d`}</span>`
           : '';
+        const dueText = stmtDue ? ` · Due ${esc(stmtDue)}` : (cfg.due_day ? ` · Due ${cfg.due_day}th` : '');
         return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
               <strong>${esc(c.account_name)}</strong> ${dueBadge}
-              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${cfg.stmt_day}th` : ''}${cfg.due_day ? ` · Due ${cfg.due_day}th` : ''}</div>
+              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${cfg.stmt_day}th` : ''}${dueText}</div>
             </div>
             ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
           </div>

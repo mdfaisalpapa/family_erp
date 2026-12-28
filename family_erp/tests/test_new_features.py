@@ -192,6 +192,73 @@ class TestNewFeatures(unittest.TestCase):
 			fn = getattr(ib, fn_name)
 			self.assertEqual(fn([], dummy_rule, []), [])
 
+	def test_extract_cc_statement_meta_all_banks(self):
+		from family_erp.tasks.parsers.indian_banks import extract_cc_statement_meta
+
+		cases = [
+			(
+				"HDFC",
+				[
+					"Infinia Credit Card Statement\n"
+					"Statement Date 12 Dec, 2026\n"
+					"PREVIOUS STATEMENT DUES FINANCE CHARGES TOTAL AMOUNT DUE\n"
+					"RECEIVED (Current Billing Cycle)\n"
+					"_ C12,211.00\n"
+					"(Including Cash) AVAILABLE CREDIT LIMIT MINIMUM DUE DUE DATE\n"
+					"C620.00 01 Jan, 2027\n"
+				],
+				{"statement_date": "2026-12-12", "due_date": "2027-01-01", "total_amount_due": 12211.0},
+			),
+			(
+				"SBI",
+				[
+					"*Total Amount Due ( ` )\n"
+					"38,000.00\n"
+					"Credit Limit( ` ) (including cash) Cash Limit ( ` )(as part of credit limit) Statement Date\n"
+					"4,01,000.00 1,20,300.00 07 Dec 2026\n"
+					"Available Credit Limit ( ` ) Available Cash Limit ( ` ) Payment Due Date\n"
+					"3,64,569.66 1,20,300.00 27 Dec 2026\n"
+				],
+				{"statement_date": "2026-12-07", "due_date": "2026-12-27", "total_amount_due": 38000.0},
+			),
+			(
+				"Axis",
+				[
+					"Total Payment Due Minimum Payment Due Statement Period Payment Due Date Statement Generation Date\n"
+					"393.00 Dr 100.00 Dr 14/10/2026 - 12/11/2026 02/12/2026 12/11/2026\n"
+				],
+				{"statement_date": "2026-11-12", "due_date": "2026-12-02", "total_amount_due": 393.0},
+			),
+			(
+				"Kotak",
+				["Billing Date 15-Nov-2026\nDue Date 03-Dec-2026\nTotal Amount Due (TAD) ₹ 13,618.44\n"],
+				{"statement_date": "2026-11-15", "due_date": "2026-12-03", "total_amount_due": 13618.44},
+			),
+			(
+				"AU",
+				[
+					"Statement for your credit card ending with 9198 (16 Oct - 15 Nov 2026)\n"
+					"Payment due date 05 Dec 2026 Pay Now EMIs ₹0.00\n"
+					"Total amount due ₹11,556.33\n"
+				],
+				{"statement_date": "2026-11-15", "due_date": "2026-12-05", "total_amount_due": 11556.33},
+			),
+			(
+				"SC",
+				["Statement Date : 13 Jan 2026\nPayment Due Date : 04 Feb 2026\nTotal Payment Due (INR) : 1,009.80\n"],
+				{"statement_date": "2026-01-13", "due_date": "2026-02-04", "total_amount_due": 1009.8},
+			),
+			(
+				"DBS",
+				["Statement Cycle: 18 April 2026\nTotal Amount Due: `0.00\nPayment Due Date:08 May 2026\n"],
+				{"statement_date": "2026-04-18", "due_date": "2026-05-08", "total_amount_due": 0.0},
+			),
+		]
+		for label, pages, expected in cases:
+			with self.subTest(bank=label):
+				self.assertEqual(extract_cc_statement_meta(pages), expected)
+		self.assertIsNone(extract_cc_statement_meta([]))
+
 	def test_csv_response_helper(self):
 		from types import SimpleNamespace
 		import frappe

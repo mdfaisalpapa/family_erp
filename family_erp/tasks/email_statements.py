@@ -1416,6 +1416,15 @@ def parse_statement_log(log_name):
         raw_rows = _extract_rows_from_file(log_doc.attachment_file, rule, meta=parse_meta)
         if hasattr(log_doc, "detected_accounts"):
             log_doc.detected_accounts = ", ".join(parse_meta.get("detected_suffixes") or [])
+        cc_meta = parse_meta.get("cc_stmt_meta")
+        if cc_meta and (cc_meta.get("due_date") or cc_meta.get("statement_date")):
+            tgt_cards = {
+                (item.get("target_account") or log_doc.target_account or "").strip()
+                for item in raw_rows
+                if (item.get("target_account") or log_doc.target_account or "").strip()
+            } or ({log_doc.target_account.strip()} if log_doc.target_account else set())
+            for tc in tgt_cards:
+                save_cc_statement_meta(log_doc.company, tc, cc_meta, log_name=log_doc.name)
         log_doc.set("staged_rows", [])
         seen_counts = {}
         prior_debits = []
@@ -1662,6 +1671,43 @@ def import_staged_rows(log_name):
         "errors": errors,
         "error_messages": error_messages,
     }
+
+
+def _cc_stmt_meta_key(company):
+    return f"family_cc_stmt_meta::{company}"
+
+
+def save_cc_statement_meta(company, target_account, stmt_meta, log_name=""):
+    """Persist latest Credit Card PDF statement metadata (due_date, statement_date, total_amount_due)
+    strictly keeping the newest statement per card account."""
+    if not company or not target_account or not isinstance(stmt_meta, dict):
+        return
+    new_stmt_dt = (stmt_meta.get("statement_date") or "").strip()
+    new_due_dt = (stmt_meta.get("due_date") or "").strip()
+    if not new_stmt_dt and not new_due_dt:
+        return
+    new_key = new_stmt_dt or new_due_dt
+
+    def _updater(store):
+        if not isinstance(store, dict):
+            store = {}
+        prev = store.get(target_account) or {}
+        prev_key = (prev.get("statement_date") or prev.get("due_date") or "").strip()
+        if prev_key and new_key < prev_key:
+            return store
+        entry = {
+            "statement_date": new_stmt_dt or prev.get("statement_date") or "",
+            "due_date": new_due_dt or (prev.get("due_date") if new_key == prev_key else "") or "",
+            "total_amount_due": stmt_meta.get("total_amount_due"),
+            "log_name": log_name or prev.get("log_name") or "",
+        }
+        # Preserve previous due_date if same statement lacked it
+        if not entry["due_date"] and new_key == prev_key and prev.get("due_date"):
+            entry["due_date"] = prev["due_date"]
+        store[target_account] = entry
+        return store
+
+    locked_update_default_json(_cc_stmt_meta_key(company), _updater, default={})
 
 
 def _auto_import_key(company):
@@ -3039,19 +3085,35 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
         if _is_canara_bank_statement(pages_text, pkey=pkey):
             return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
+        def _capture_cc_meta():
+            if isinstance(meta, dict):
+                try:
+                    from family_erp.tasks.parsers.indian_banks import extract_cc_statement_meta
+                    cm = extract_cc_statement_meta(pages_text)
+                    if cm:
+                        meta["cc_stmt_meta"] = cm
+                except Exception as exc:
+                    frappe.logger("family_erp").warning(f"Failed to extract CC statement metadata: {exc}")
         if _is_sbi_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_sbi_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_au_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_au_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_axis_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_axis_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_sc_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_sc_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_dbs_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_dbs_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_hdfc_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_hdfc_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_kotak_cc_statement(pages_text, pkey=pkey):
+            _capture_cc_meta()
             return _extract_kotak_cc_rows(pages_text, rule, mappings, meta=meta)
         if _is_yono_sbi_statement(pages_text, pkey=pkey):
             return _extract_yono_sbi_rows(pages_text, rule, mappings, meta=meta)

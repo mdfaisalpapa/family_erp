@@ -1143,3 +1143,141 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
     if isinstance(meta, dict):
         meta["detected_suffixes"] = detected_suffixes
     return extracted
+
+
+_CC_DATE_TOKEN_RE = re.compile(
+    r"\b(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4}|\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b"
+)
+_CC_AMT_TOKEN_RE = re.compile(r"(?:₹|INR|Rs\.?|`|C)?\s*([\d,]+\.\d{2}|[\d,]{3,})")
+
+
+def _parse_cc_meta_date(raw):
+    from datetime import datetime
+
+    s = re.sub(r"\s+", " ", (raw or "").strip().replace(",", ""))
+    if not s:
+        return ""
+    for fmt in ("%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%d/%b/%Y", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return ""
+
+
+def _parse_cc_meta_amount(raw):
+    s = (raw or "").replace(",", "").strip()
+    try:
+        return round(float(s), 2)
+    except ValueError:
+        return None
+
+
+def extract_cc_statement_meta(pages_text):
+    """Extract Payment Due Date, Statement Date, and Total Amount Due from Indian Credit Card PDFs.
+
+    Supports inline formats (DBS, Standard Chartered, Kotak, AU) and columnar next-line formats
+    (HDFC Infinia / TATA Neu / RuPay, SBI CB / SimplyCLICK, Axis Airtel / MyZone).
+    Returns dict `{statement_date, due_date, total_amount_due}` or None if nothing matched.
+    """
+    if not pages_text:
+        return None
+    head_text = "\n".join((pages_text or [])[:2])
+    lines = [ln.strip() for ln in head_text.splitlines() if ln.strip()]
+    stmt_date = ""
+    due_date = ""
+    total_due = None
+
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        # 1. Statement / Billing Date (inline or columnar next-line, plus AU period-end fallback)
+        if not stmt_date:
+            m = re.search(
+                r"(?:statement\s+date|billing\s+date|stmt\s+date|statement\s+cycle)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4}|\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})",
+                ln,
+                flags=re.IGNORECASE,
+            )
+            if m:
+                stmt_date = _parse_cc_meta_date(m.group(1))
+            elif (
+                re.search(r"\bstatement\s+date\s*$", ln, flags=re.IGNORECASE)
+                and "after" not in low
+                and "till" not in low
+                and i + 1 < len(lines)
+            ):
+                nxt_dates = [_parse_cc_meta_date(x) for x in _CC_DATE_TOKEN_RE.findall(lines[i + 1])]
+                nxt_dates = [d for d in nxt_dates if d]
+                if nxt_dates:
+                    stmt_date = nxt_dates[-1]
+            else:
+                m_au = re.search(
+                    r"\(\s*\d{1,2}\s+[A-Za-z]{3,9}\s*[-–]\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4})\s*\)",
+                    ln,
+                )
+                if m_au and "credit card ending" in low:
+                    stmt_date = _parse_cc_meta_date(m_au.group(1))
+        # Axis columnar: "Total Payment Due Minimum Payment Due Statement Period Payment Due Date Statement Generation Date"
+        if "payment due date" in low and "statement generation date" in low and i + 1 < len(lines):
+            nxt_dates = [_parse_cc_meta_date(x) for x in _CC_DATE_TOKEN_RE.findall(lines[i + 1])]
+            nxt_dates = [d for d in nxt_dates if d]
+            if len(nxt_dates) >= 2:
+                if not due_date:
+                    due_date = nxt_dates[-2]
+                if not stmt_date:
+                    stmt_date = nxt_dates[-1]
+            amts = _CC_AMT_TOKEN_RE.findall(lines[i + 1])
+            if total_due is None and amts:
+                total_due = _parse_cc_meta_amount(amts[0])
+            continue
+
+        # 2. Inline or next-line Due Date (DBS, SC, Kotak, AU, HDFC, SBI)
+        if not due_date and "due date" in low:
+            if any(skip in low for skip in ("report you", "grace days", "compounded", "levy of finance", "in good standing", "minimum amount due(")):
+                continue
+            m_inline = re.search(
+                r"(?:payment\s+due\s+date|due\s+date)\s*[:\-]?\s*(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4}|\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})",
+                ln,
+                flags=re.IGNORECASE,
+            )
+            if m_inline:
+                cand = _parse_cc_meta_date(m_inline.group(1))
+                if cand:
+                    due_date = cand
+            elif i + 1 < len(lines):
+                nxt_dates = [_parse_cc_meta_date(x) for x in _CC_DATE_TOKEN_RE.findall(lines[i + 1])]
+                nxt_dates = [d for d in nxt_dates if d]
+                if nxt_dates:
+                    due_date = nxt_dates[-1]
+
+        # 3. Total Amount / Payment Due
+        if total_due is None:
+            is_prev_total = bool(re.search(r"previous\s+total\s+(?:amount|payment)\s+due", ln, flags=re.IGNORECASE))
+            m_amt = re.search(
+                r"(?:total\s+amount\s+due|total\s+payment\s+due)(?:\s*\((?:tad|inr|`)\))?\s*[:\-]?\s*(?:₹|INR|Rs\.?|`|C)?\s*([\d,]+\.\d{2})",
+                ln,
+                flags=re.IGNORECASE,
+            )
+            if m_amt and not is_prev_total:
+                total_due = _parse_cc_meta_amount(m_amt.group(1))
+            elif (
+                re.search(r"total\s+amount\s+due", ln, flags=re.IGNORECASE)
+                and not is_prev_total
+                and "avoid" not in low
+                and "needs to be paid" not in low
+            ):
+                for j in range(i + 1, min(i + 3, len(lines))):
+                    cand_ln = lines[j]
+                    if re.search(r"total\s+amount\s+due|minimum|credit limit|received\s*\(", cand_ln, flags=re.IGNORECASE):
+                        continue
+                    amts = re.findall(r"(?:₹|INR|Rs\.?|`|C)?\s*([\d,]+\.\d{2})", cand_ln)
+                    if amts:
+                        total_due = _parse_cc_meta_amount(amts[-1])
+                        break
+
+    if not stmt_date and not due_date and total_due is None:
+        return None
+    return {
+        "statement_date": stmt_date,
+        "due_date": due_date,
+        "total_amount_due": total_due,
+    }

@@ -123,16 +123,30 @@ def get_upcoming_due(days_ahead=30, company=None):
 			cc_cfg = json.loads(frappe.db.get_default(f"family_cc_settings::{company}") or "{}")
 		except Exception:
 			cc_cfg = {}
+		try:
+			cc_stmt_meta = json.loads(frappe.db.get_default(f"family_cc_stmt_meta::{company}") or "{}")
+		except Exception:
+			cc_stmt_meta = {}
 		for card in cc_data.get("cards") or []:
 			owed = round(flt(card.get("current_owed") or 0), 2)
 			if owed < 1.0:
 				continue
 			acct = card.get("account") or ""
 			cfg = cc_cfg.get(acct) or {}
+			smeta = cc_stmt_meta.get(acct) or {}
+			stmt_due_str = (smeta.get("due_date") or "").strip()
+			stmt_dt_str = (smeta.get("statement_date") or "").strip()
 			due_day = cint(cfg.get("due_day") or 0)
-			last_stmt = card.get("last_stmt_date")
+			last_stmt = stmt_dt_str or card.get("last_stmt_date")
 			due_dt = None
-			if 1 <= due_day <= 31:
+			due_source = ""
+			if stmt_due_str:
+				try:
+					due_dt = getdate(stmt_due_str)
+					due_source = "From statement"
+				except Exception:
+					due_dt = None
+			if due_dt is None and 1 <= due_day <= 31:
 				def _clamp_day(y, m, d):
 					return datetime.date(y, m, min(d, calendar.monthrange(y, m)[1]))
 				cand = _clamp_day(start_dt.year, start_dt.month, due_day)
@@ -140,20 +154,24 @@ def get_upcoming_due(days_ahead=30, company=None):
 					nxt = add_months(start_dt.replace(day=1), 1)
 					cand = _clamp_day(nxt.year, nxt.month, due_day)
 				due_dt = cand
-			elif last_stmt:
+				due_source = "From card settings"
+			elif due_dt is None and last_stmt:
 				try:
 					due_dt = getdate(add_days(getdate(last_stmt), 20))
+					due_source = "Est. due date"
 				except Exception:
 					due_dt = start_dt
-			else:
+					due_source = "Est. due date"
+			elif due_dt is None:
 				due_dt = start_dt
+				due_source = "Est. due date"
 			if due_dt > end_dt and due_dt >= start_dt:
 				continue
 			sub_parts = []
 			if last_stmt:
-				sub_parts.append(f"Last stmt {last_stmt}")
-			if not (1 <= due_day <= 31):
-				sub_parts.append("Est. due date")
+				sub_parts.append(f"Stmt {last_stmt}")
+			if due_source:
+				sub_parts.append(due_source)
 			items.append(
 				{
 					"kind": "Credit Card",
