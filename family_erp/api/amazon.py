@@ -309,6 +309,17 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 
 	frappe.db.commit()
 
+	auto_import_results = []
+	try:
+		from family_erp.tasks.email_statements import run_hybrid_auto_import
+
+		for ln in log_names:
+			auto_import_results.append(run_hybrid_auto_import(company, log_name=ln))
+		if auto_import_results:
+			frappe.db.commit()
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "Amazon sync Hybrid Auto-Import failed")
+
 	return {
 		"ok": True,
 		"log_name": log_names[0] if log_names else None,
@@ -316,4 +327,5 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		"added": total_added,
 		"skipped": skipped,
 		"skipped_details": skipped_details,
+		"auto_import": auto_import_results,
 	}
