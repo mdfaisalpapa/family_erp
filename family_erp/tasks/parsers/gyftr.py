@@ -125,7 +125,7 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 				v["amount"] = v_paid
 				v["amount_paid"] = v_paid
 				if v_disc > 0:
-					v["narration"] = f"GyFTR {v['brand']} (Face ₹{v['face_value']:g}, Disc ₹{v_disc:g})"
+					v["narration"] = f"GyFTR {v['brand']} (Face ₹{v['face_value']:.2f}".rstrip("0").rstrip(".") + f", Disc ₹{v_disc:.2f}".rstrip("0").rstrip(".") + ")"
 		return vouchers
 
 	# 2. Fallback: single-voucher order confirmation summary
@@ -151,18 +151,22 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 		else:
 			candidate_max = max(all_amts) if all_amts else 0.0
 			face_value = round(max(amount_paid + discount, candidate_max), 2)
-	if discount >= face_value and not paid_m:
+	if discount >= face_value:
 		# Avoid promotional blurbs (e.g. "Save/Discount up to Rs. 5,000") clamping amount_paid to 0
 		discount = 0.0
+	if paid_m and face_m and discount > 0 and abs((face_value - discount) - amount_paid) > 0.01:
+		discount = round(max(0.0, face_value - amount_paid), 2)
 	if amount_paid <= 0:
 		amount_paid = round(max(0.0, face_value - discount), 2)
 	if discount <= 0 and face_value > amount_paid:
 		discount = round(face_value - amount_paid, 2)
 
 	brand = (brand_m.group(1).strip() if brand_m else "GyFTR Voucher")[:60]
-	narr = f"GyFTR {brand} Voucher (Face ₹{face_value:g}"
+	fv_s = f"{face_value:.2f}".rstrip("0").rstrip(".")
+	narr = f"GyFTR {brand} Voucher (Face ₹{fv_s}"
 	if discount > 0:
-		narr += f", Disc ₹{discount:g}"
+		dc_s = f"{discount:.2f}".rstrip("0").rstrip(".")
+		narr += f", Disc ₹{dc_s}"
 	narr += ")"
 
 	return [{

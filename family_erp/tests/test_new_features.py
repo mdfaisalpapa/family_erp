@@ -421,3 +421,104 @@ class TestNewFeatures(unittest.TestCase):
 			self.assertEqual(keys, {"family_ledger_version::Faisal Household", "family_ledger_version::Farida Begum"})
 			mock_frappe.cache.get_value.return_value = "123456789"
 			self.assertEqual(ledger_events.get_ledger_version_token("Faisal Household"), "123456789")
+
+	def test_hooks_doc_events_merged(self):
+		from family_erp import hooks
+
+		je_submit = hooks.doc_events["Journal Entry"]["on_submit"]
+		if isinstance(je_submit, str):
+			je_submit = [je_submit]
+		self.assertIn("family_erp.api.automation_rules.apply_automation_rules_to_je", je_submit)
+		self.assertIn("family_erp.utils.ledger_events.on_ledger_doc_change", je_submit)
+		self.assertEqual(
+			hooks.doc_events["Journal Entry"]["on_cancel"],
+			"family_erp.utils.ledger_events.on_ledger_doc_change",
+		)
+		self.assertIn("Family Transaction", hooks.doc_events)
+		self.assertIn("Quick Expense", hooks.doc_events)
+		self.assertIn("Company", hooks.doc_events)
+
+	def test_email_statement_log_allows_ignored_and_table_parser_signs(self):
+		import json
+		from pathlib import Path
+		from types import SimpleNamespace
+		from family_erp.tasks.email_statements import _normalize_table_rows
+
+		meta_path = (
+			Path(__file__).resolve().parent.parent
+			/ "family_erp"
+			/ "doctype"
+			/ "email_statement_log"
+			/ "email_statement_log.json"
+		)
+		meta = json.loads(meta_path.read_text())
+		status_field = next(f for f in meta["fields"] if f["fieldname"] == "status")
+		self.assertIn("Ignored", status_field["options"].splitlines())
+
+		rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income")
+		rows = _normalize_table_rows(
+			[
+				["Date", "Narration", "Debit", "Credit"],
+				["2026-12-10", "Swiggy", "500.00 Dr", ""],
+				["2026-12-11", "Refund", "", "200.00 Cr"],
+			],
+			rule,
+		)
+		self.assertEqual(len(rows), 2)
+		self.assertEqual(rows[0]["tx_type"], "Expense")
+		self.assertEqual(rows[0]["amount"], 500.0)
+		self.assertEqual(rows[1]["tx_type"], "Income")
+		self.assertEqual(rows[1]["amount"], 200.0)
+
+		drcr_rows = _normalize_table_rows(
+			[
+				["Date", "Particulars", "Amount (Dr/Cr)"],
+				["2026-12-12", "Fuel", "1,250.00 Dr"],
+				["2026-12-13", "Interest", "120.00 Cr"],
+			],
+			rule,
+		)
+		self.assertEqual(len(drcr_rows), 2)
+		self.assertEqual(drcr_rows[0]["tx_type"], "Expense")
+		self.assertEqual(drcr_rows[0]["amount"], 1250.0)
+		self.assertEqual(drcr_rows[1]["tx_type"], "Income")
+		self.assertEqual(drcr_rows[1]["amount"], 120.0)
+
+	def test_batch_parser_and_meta_regressions(self):
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email
+		from family_erp.tasks.parsers.indian_banks import extract_cc_statement_meta
+		from family_erp.tasks.parsers.sbi_unipay import _safe_decode, match_unipay_to_account
+
+		# GyFTR promo discount > face value cleared even when paid_m matched; no scientific notation
+		g = parse_gyftr_email(
+			subject="GyFTR Order Confirmation",
+			body="Order ID: GYF999 Denomination: Rs. 1,000,000 Discount: Rs. 5,000,000 Amount Paid: Rs. 1,000,000",
+			tx_date="2026-12-20",
+		)
+		self.assertEqual(g["discount"], 0.0)
+		self.assertEqual(g["amount_paid"], 1000000.0)
+		self.assertNotIn("e+", g["narration"].lower())
+
+		# SBI UniPay unknown charset does not raise LookupError
+		self.assertEqual(_safe_decode(b"hello", "unknown-8bit"), "hello")
+
+		# SBI UniPay custom_biller_map >1 card falls through to statement due matching
+		cards = [
+			{"account": "Card A - FH", "account_name": "Card A", "statement_amount_due": 5000.0, "statement_due_remaining": 5000.0},
+			{"account": "Card B - FH", "account_name": "Card B", "statement_amount_due": 1200.0, "statement_due_remaining": 1200.0},
+		]
+		picked, _ = match_unipay_to_account(
+			"MyCustomBiller",
+			1200.0,
+			cards,
+			custom_biller_map={"mycustombiller": ["Card A - FH", "Card B - FH"]},
+		)
+		self.assertEqual(picked, "Card B - FH")
+
+		# Axis CC meta parser must not capture a year token like 2026 as total_amount_due
+		meta = extract_cc_statement_meta([
+			"Total Payment Due Minimum Payment Due Statement Period Payment Due Date Statement Generation Date\n"
+			"14/10/2026 - 12/11/2026 02/12/2026 12/11/2026\n"
+		])
+		self.assertIsNotNone(meta)
+		self.assertNotEqual(meta.get("total_amount_due"), 2026.0)

@@ -62,9 +62,8 @@ def get_upcoming_due(days_ahead=30, company=None):
 		"payment_status": "Unpaid",
 		"amount_to_be_paid": [">", 0],
 		"due_date": ["<=", str(end_dt)],
+		"owner_company": company,
 	}
-	if not has_cross_company_property_access():
-		tneb_filters["owner_company"] = company
 	tneb_rows = frappe.get_list(
 		"TNEB Meter Reading",
 		filters=tneb_filters,
@@ -196,9 +195,7 @@ def get_upcoming_due(days_ahead=30, company=None):
 
 	# 3. Active Lease Agreements not yet billed for the current month + Expiring within 60 days
 	cur_month = str(start_dt)[:7]
-	lease_filters = {"status": "Active"}
-	if not has_cross_company_property_access():
-		lease_filters["owner_company"] = company
+	lease_filters = {"status": "Active", "owner_company": company}
 	active_leases = frappe.get_list(
 		"Lease Agreement",
 		filters=lease_filters,
@@ -301,6 +298,7 @@ def get_net_worth_and_savings_trend(months=12, company=None):
 		   FROM `tabGL Entry` gle
 		   INNER JOIN `tabAccount` a ON a.name = gle.account
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND (gle.voucher_type != 'Period Closing Voucher' OR a.root_type IN ('Asset', 'Liability'))
 		     AND gle.posting_date >= %s AND gle.posting_date <= %s
 		     AND a.root_type IN ('Asset', 'Liability', 'Income', 'Expense')
 		   GROUP BY ym, a.root_type""",
@@ -356,6 +354,7 @@ def suggest_budget_limits(months=3):
 		   FROM `tabGL Entry` gle
 		   INNER JOIN `tabAccount` a ON a.name = gle.account
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND a.root_type = 'Expense' AND a.is_group = 0
 		     AND gle.posting_date BETWEEN %s AND %s
 		   GROUP BY gle.account, a.account_name

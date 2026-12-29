@@ -98,10 +98,14 @@
       : (v) => { const s = v == null ? '' : String(v); return /^[=+\-@\t\r]/.test(s) ? "'" + s : s; };
     const csvCell = (v) => `"${neutralize(v).replace(/"/g, '""')}"`;
     const headers = ['Company', 'Liquid Cash', 'CC Dues', 'Ledger NW', 'Holdings', 'Combined NW', 'Month Income', 'Month Expense', 'FY Rent'];
+    const numCell = (v) => {
+      const n = Number(v || 0);
+      return Number.isFinite(n) ? String(n) : '0';
+    };
     const lines = [headers.join(',')].concat(rows.map((c) => [
       csvCell(c.company || ''),
-      neutralize(c.liquid_cash), neutralize(c.cc_owed), neutralize(c.ledger_nw), neutralize(c.holdings_val),
-      neutralize(c.combined_nw), neutralize(c.month_income), neutralize(c.month_expense), neutralize(c.fy_rent),
+      numCell(c.liquid_cash), numCell(c.cc_owed), numCell(c.ledger_nw), numCell(c.holdings_val),
+      numCell(c.combined_nw), numCell(c.month_income), numCell(c.month_expense), numCell(c.fy_rent),
     ].join(',')));
     const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const a = document.createElement('a');
@@ -114,7 +118,13 @@
   window.loadFxRates = async function (refresh) {
     const out = document.getElementById('fx-rates-strip');
     try {
-      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_fx_rates?refresh=${refresh ? 1 : 0}`), { credentials: 'same-origin' });
+      const r = refresh
+        ? await fetch(_apiUrl('/api/method/family_erp.api.portal.refresh_fx_rates'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+          credentials: 'same-origin',
+        })
+        : await fetch(_apiUrl('/api/method/family_erp.api.portal.get_fx_rates'), { credentials: 'same-origin' });
       const j = await r.json();
       const m = j.message || {};
       if (m.rates) _fxRates = m.rates;

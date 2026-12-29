@@ -181,13 +181,19 @@ def get_automation_rules():
 			}
 		)
 
+	can_write = False
+	try:
+		require_rules_manager()
+		can_write = True
+	except Exception:
+		can_write = False
 	return {
 		"groups": groups_out,
 		"total_rules": len(rules),
 		"active_rules": sum(1 for r in rules if cint(r.is_active) == 1),
 		"conflict_count": conflict_count,
 		"active_conflict_count": active_conflict_count,
-		"can_write": "System Manager" in set(frappe.get_roles()),
+		"can_write": can_write,
 	}
 
 
@@ -371,7 +377,7 @@ def save_rule_group(group_data):
 		if title != doc.name:
 			if frappe.db.exists("Family Rule Group", title):
 				frappe.throw(_("A Rule Group with this title already exists."))
-			frappe.rename_doc("Family Rule Group", doc.name, title, force=True)
+			frappe.rename_doc("Family Rule Group", doc.name, title, force=True, ignore_permissions=True)
 			doc = frappe.get_doc("Family Rule Group", title)
 	else:
 		if frappe.db.exists("Family Rule Group", title):
@@ -835,11 +841,13 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 			frappe.db.savepoint(sp)
 			try:
 				if acct_changed:
-					if j.name in family_tx_jes:
+					if j.name in family_tx_jes or j.get("inter_company_journal_entry_reference"):
 						skipped_family_tx += 1
+						frappe.db.release_savepoint(sp)
 						continue
 					if len(lines) != 2:
 						skipped_multi_leg += 1
+						frappe.db.release_savepoint(sp)
 						continue
 					update_transaction(
 						voucher=j.name,
@@ -870,7 +878,8 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 							   WHERE voucher_type = 'Journal Entry' AND voucher_no = %s""",
 							(new_desc, j.name),
 						)
-					tags_only += 1
+					if tags_changed:
+						tags_only += 1
 					updated += 1
 			except Exception as exc:
 				frappe.db.rollback(save_point=sp)

@@ -460,7 +460,20 @@ def _extract_kotak_cc_rows(pages_text, rule, mappings, meta=None):
             if up.startswith("PAYMENTS AND OTHER CREDITS"):
                 in_credits_section = True
                 continue
-            if up.startswith("PURCHASES MADE IN THIS CYCLE") or up.startswith("OTHER FEES"):
+            if any(
+                up.startswith(h)
+                for h in (
+                    "PURCHASES MADE IN THIS CYCLE",
+                    "OTHER FEES",
+                    "EMI ",
+                    "CASH ADVANCE",
+                    "DOMESTIC TRANSACTION",
+                    "INTERNATIONAL TRANSACTION",
+                    "FINANCE CHARGE",
+                    "RETAIL TRANSACTION",
+                    "TRANSACTIONS MADE",
+                )
+            ):
                 in_credits_section = False
                 continue
             if up.startswith("NEED QUICK ACCESS?") or up.startswith("MOST IMPORTANT TERMS"):
@@ -1225,7 +1238,8 @@ def extract_cc_statement_meta(pages_text):
                     due_date = nxt_dates[-2]
                 if not stmt_date:
                     stmt_date = nxt_dates[-1]
-            amts = _CC_AMT_TOKEN_RE.findall(lines[i + 1])
+            stripped_line = _CC_DATE_TOKEN_RE.sub(" ", lines[i + 1])
+            amts = _CC_AMT_TOKEN_RE.findall(stripped_line)
             if total_due is None and amts:
                 total_due = _parse_cc_meta_amount(amts[0])
             continue

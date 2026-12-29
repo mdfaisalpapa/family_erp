@@ -477,9 +477,13 @@ def get_tneb_share_for_lease(lease_name):
 	share_amount = main_amount
 	if mode == "Equal Split":
 		eq_peers = [p for p in sharing_peers if (p.eb_split_mode or "Individual").strip() == "Equal Split"]
+		other_peers = [p for p in sharing_peers if (p.eb_split_mode or "Individual").strip() != "Equal Split"]
 		if len(eq_peers) > 1:
 			share_units = round(main_units / len(eq_peers), 2)
 			share_amount = round(main_amount / len(eq_peers), 2)
+		if other_peers:
+			modes_str = ", ".join(sorted({(p.eb_split_mode or "Individual").strip() for p in other_peers}))
+			warning = f"Meter {service_no} has mixed split modes ({modes_str}); verify Equal Split share manually."
 	elif mode == "Percentage":
 		pct = flt(lease.eb_share_pct or 0)
 		total_pct = round(sum(flt(p.eb_share_pct or 0) for p in sharing_peers if p.eb_split_mode == "Percentage"), 2)
@@ -633,13 +637,31 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 		pe.submit()
 
 		if is_managed:
+			from family_erp.api.portal_common import is_clearing_account_name
+
 			mgr_bank = (received_in_account or "").strip()
-			if not mgr_bank or frappe.db.get_value("Account", mgr_bank, "company") != manager_co:
+			if mgr_bank:
+				mb_info = frappe.db.get_value(
+					"Account",
+					mgr_bank,
+					["company", "is_group", "disabled", "account_type", "account_name"],
+					as_dict=True,
+				)
+				if (
+					not mb_info
+					or mb_info.company != manager_co
+					or mb_info.is_group
+					or mb_info.disabled
+					or mb_info.account_type not in ("Bank", "Cash")
+					or is_clearing_account_name(mb_info.account_name or mgr_bank)
+				):
+					mgr_bank = ""
+			if not mgr_bank:
 				mgr_bank = (
 					frappe.db.get_value("Company", manager_co, "default_bank_account")
 					or frappe.db.get_value("Company", manager_co, "default_cash_account")
-					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "account_type": "Bank"}, "name")
-					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "account_type": "Cash"}, "name")
+					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "disabled": 0, "account_type": "Bank"}, "name")
+					or frappe.db.get_value("Account", {"company": manager_co, "is_group": 0, "disabled": 0, "account_type": "Cash"}, "name")
 				)
 			if not mgr_bank:
 				frappe.throw(_("No Bank/Cash account found for managing company '{0}'.").format(manager_co))

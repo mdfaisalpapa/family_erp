@@ -154,6 +154,10 @@ def get_context(context):
 
 	if use_gl_mode:
 		_populate_gl_statement(context, company, from_date, to_date)
+	elif context.get("statement_error"):
+		context["balance_status_text"] = "Unable to load statement"
+		context["balance_status_badge"] = "error"
+		context["statement_rows"] = []
 	else:
 		_populate_dues_statement(context, raw_data, to_date)
 

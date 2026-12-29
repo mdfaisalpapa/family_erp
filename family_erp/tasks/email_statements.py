@@ -320,7 +320,7 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
                 occ = seen_g.get(base_rh, 0) + 1
                 seen_g[base_rh] = occ
                 rh = _compute_row_hash(v_acct or "", g_parsed, occurrence=occ)
-                dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ)
+                dup_why = _duplicate_reason(v_acct or "", g_parsed, rh, occurrence=occ, company=inbox_company)
                 suggested_g = ""
                 rule_note = ""
                 is_amazon_voucher = "amazon" in (g_parsed.get("brand") or "").lower()
@@ -541,7 +541,7 @@ def poll_and_import_alerts(company=None):
     for inbox_company, email_account in inboxes:
         rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
         forwarders = _get_company_forwarders(inbox_company)
-        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account), start=1):
+        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account, include_attachments=False), start=1):
             mid = (msg.get("message_id") or "").strip()
             if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
                 continue
@@ -610,7 +610,7 @@ def poll_and_import_statements(company=None):
                 title=f"Statement poll warning: {inbox_company}",
                 message=f"No forwarders configured for company {inbox_company}; running in permissive mode.",
             )
-        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account), start=1):
+        for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account, include_attachments=False), start=1):
             mid = (msg.get("message_id") or "").strip()
             if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
                 continue
@@ -1405,28 +1405,35 @@ def _reparse_existing_staged_rows(log_doc):
     seen_counts = {}
     deferred_contra = []
     for row in log_doc.staged_rows or []:
-        if row.stage_status == "Imported" or "GyFTR historical registry" in (row.notes or ""):
-            continue
-        # Preserve manually Skipped rows (only re-evaluate automatically skipped rows)
-        row_note_str = str(row.notes or "")
-        if row.stage_status == "Skipped" and not (
-            "Skipped by rule" in row_note_str or "Contra / cancelled order" in row_note_str
-        ):
-            continue
         row_target = row.target_account or log_doc.target_account
         orig_tx_type = row.orig_tx_type or row.tx_type
-        tx_type = orig_tx_type
         ref_no = (row.reference_no or "").strip()
-
-        # Re-run exact duplicate detection (row_hash, alert, ref_no, same-account GL)
+        row_note_str = str(row.notes or "")
+        is_unipay_row = row_note_str.startswith("Alert: SBI UniPay")
+        hash_tx_type = (row.tx_type or "Transfer") if is_unipay_row else orig_tx_type
         item_dict = {
             "tx_date": row.tx_date,
-            "tx_type": orig_tx_type,
+            "tx_type": hash_tx_type,
             "amount": flt(row.amount),
             "narration": row.narration or "",
             "reference_no": ref_no,
         }
         base_rh = _compute_row_hash(row_target, item_dict, occurrence=1)
+        if row.stage_status == "Imported" or "GyFTR historical registry" in row_note_str:
+            seen_counts[base_rh] = seen_counts.get(base_rh, 0) + 1
+            continue
+        # Preserve manually Skipped rows (only re-evaluate automatically skipped rows)
+        if row.stage_status == "Skipped" and not (
+            "Skipped by rule" in row_note_str or "Contra / cancelled order" in row_note_str
+        ):
+            continue
+        if is_unipay_row:
+            seen_counts[base_rh] = seen_counts.get(base_rh, 0) + 1
+            row.row_hash = _compute_row_hash(row_target, item_dict, occurrence=seen_counts[base_rh])
+            continue
+        tx_type = orig_tx_type
+
+        # Re-run exact duplicate detection (row_hash, alert, ref_no, same-account GL)
         occ = seen_counts.get(base_rh, 0) + 1
         seen_counts[base_rh] = occ
         rh = _compute_row_hash(row_target, item_dict, occurrence=occ)
@@ -2133,17 +2140,18 @@ def run_hybrid_auto_import(company, log_name=None, dry_run=False, force=False):
             sp = f"hybrid_ai_{idx}"
             try:
                 frappe.db.savepoint(sp)
-                if is_uncat:
-                    row.db_set("suggested_account", row.suggested_account, update_modified=False)
                 ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
                 if ref_doctype == "Skipped":
+                    frappe.db.rollback(save_point=sp)
                     row.db_set({"stage_status": "Skipped", "notes": ref_name or "Skipped by rule"}, update_modified=False)
                     changed_any = True
                     continue
                 if ref_doctype == "Unmatched":
+                    frappe.db.rollback(save_point=sp)
                     stats["held_needs_category"] += 1
                     continue
                 if is_uncat:
+                    row.db_set("suggested_account", row.suggested_account, update_modified=False)
                     je_name = _resolve_je_for_ref(ref_doctype, ref_name)
                     if je_name:
                         DocTags("Journal Entry").add(je_name, "Needs Categorization")
@@ -2201,22 +2209,26 @@ def retry_error_rows(log_name):
     seen_occ = {}
     for row in (log_doc.staged_rows or []):
         row_acct = getattr(row, "target_account", None) or log_doc.target_account
-        row_type = getattr(row, "orig_tx_type", None) or row.tx_type
-        occ_key = (row_acct, str(row.tx_date or ""), str(row_type or ""), round(abs(flt(row.amount)), 2))
+        row_note_str = str(getattr(row, "notes", "") or "")
+        if row_note_str.startswith("Alert: SBI UniPay"):
+            row_type = getattr(row, "tx_type", None) or "Transfer"
+        else:
+            row_type = getattr(row, "orig_tx_type", None) or row.tx_type
+        item_dict = {
+            "tx_date": row.tx_date,
+            "tx_type": row_type,
+            "amount": flt(row.amount),
+            "narration": getattr(row, "narration", "") or "",
+            "reference_no": row.reference_no or "",
+        }
+        base_rh = _compute_row_hash(row_acct, item_dict, occurrence=1)
         if row.stage_status not in ("Skipped", "Duplicate"):
-            seen_occ[occ_key] = seen_occ.get(occ_key, 0) + 1
+            seen_occ[base_rh] = seen_occ.get(base_rh, 0) + 1
         if row.stage_status == "Error":
             row.stage_status = "Pending"
             kept = _preserve_note_prefixes(row.notes)
             row.notes = " | ".join(kept)
-            item_dict = {
-                "tx_date": row.tx_date,
-                "tx_type": row_type,
-                "amount": flt(row.amount),
-                "narration": getattr(row, "narration", "") or "",
-                "reference_no": row.reference_no or "",
-            }
-            occ = seen_occ.get(occ_key, 1)
+            occ = seen_occ.get(base_rh, 1)
             row.row_hash = _compute_row_hash(row_acct, item_dict, occurrence=occ)
             dup = _duplicate_reason(
                 row_acct,
@@ -2361,7 +2373,9 @@ def _match_rule(rules, msg):
                     break
             if not matched_subj:
                 continue
-        if attachments and rule.get("filename_pattern"):
+        if rule.get("filename_pattern"):
+            if not attachments:
+                continue
             pats = [p.strip() for p in rule["filename_pattern"].split(",") if p.strip()]
             if not any(fnmatch.fnmatchcase((a.get("filename") or "").lower(), p.lower()) for a in attachments for p in pats):
                 continue
@@ -2696,6 +2710,9 @@ def _normalize_table_rows(matrix, rule):
         if has_date and has_amt:
             header_idx = i
             for idx, h in enumerate(lows):
+                has_dr_token = bool(re.search(r"\b(?:debit|withdrawal|withdrawals|dr)\b", h))
+                has_cr_token = bool(re.search(r"\b(?:credit|deposit|deposits|cr)\b", h))
+                has_amt_token = bool(re.search(r"\b(?:amount|amt)\b", h))
                 if re.search(r"\bval(?:ue)?\b", h) and re.search(r"\bdate\b", h) and "val_date" not in col_map:
                     col_map["val_date"] = idx
                 elif re.search(r"\bdate\b", h) and "date" not in col_map:
@@ -2706,12 +2723,14 @@ def _normalize_table_rows(matrix, rule):
                     col_map["ref"] = idx
                 elif re.search(r"\b(?:bal|balance)\b", h) and "bal" not in col_map:
                     col_map["bal"] = idx
-                elif re.search(r"\b(?:debit|withdrawal|withdrawals|dr)\b", h) and "debit" not in col_map:
-                    col_map["debit"] = idx
-                elif re.search(r"\b(?:credit|deposit|deposits|cr)\b", h) and "credit" not in col_map:
-                    col_map["credit"] = idx
-                elif re.search(r"\b(?:amount|amt)\b", h) and "amt" not in col_map:
+                elif has_dr_token and has_cr_token and not has_amt_token and "drcr" not in col_map:
+                    col_map["drcr"] = idx
+                elif (has_amt_token or (has_dr_token and has_cr_token)) and "amt" not in col_map:
                     col_map["amt"] = idx
+                elif has_dr_token and not has_cr_token and "debit" not in col_map:
+                    col_map["debit"] = idx
+                elif has_cr_token and not has_dr_token and "credit" not in col_map:
+                    col_map["credit"] = idx
             break
 
     if header_idx is None:
@@ -2732,11 +2751,12 @@ def _normalize_table_rows(matrix, rule):
 
         tx_type = None
         amt = 0.0
+        drcr_raw = cells[col_map["drcr"]] if "drcr" in col_map and col_map["drcr"] < len(cells) else ""
         if "debit" in col_map and col_map["debit"] < len(cells):
             raw_d_txt = cells[col_map["debit"]]
             d_val = _parse_amount_val(raw_d_txt)
             if abs(d_val) > 0:
-                if re.search(r"\bcr\b", raw_d_txt, re.IGNORECASE) or d_val < 0:
+                if re.search(r"\bcr\b", raw_d_txt, re.IGNORECASE):
                     tx_type = credit_type
                 else:
                     tx_type = debit_type
@@ -2745,7 +2765,7 @@ def _normalize_table_rows(matrix, rule):
             raw_c_txt = cells[col_map["credit"]]
             c_val = _parse_amount_val(raw_c_txt)
             if abs(c_val) > 0:
-                if re.search(r"\bdr\b", raw_c_txt, re.IGNORECASE) or c_val < 0:
+                if re.search(r"\bdr\b", raw_c_txt, re.IGNORECASE) or (c_val < 0 and not re.search(r"\bcr\b", raw_c_txt, re.IGNORECASE)):
                     tx_type = debit_type
                 else:
                     tx_type = credit_type
@@ -2754,9 +2774,10 @@ def _normalize_table_rows(matrix, rule):
             raw_a_txt = cells[col_map["amt"]]
             raw_a = _parse_amount_val(raw_a_txt)
             if abs(raw_a) > 0:
-                if re.search(r"\bcr\b", raw_a_txt, re.IGNORECASE):
+                hint_txt = f"{raw_a_txt} {drcr_raw}"
+                if re.search(r"\bcr\b", hint_txt, re.IGNORECASE):
                     tx_type = credit_type
-                elif re.search(r"\bdr\b", raw_a_txt, re.IGNORECASE):
+                elif re.search(r"\bdr\b", hint_txt, re.IGNORECASE):
                     tx_type = debit_type
                 else:
                     tx_type = credit_type if raw_a > 0 else debit_type
@@ -3627,13 +3648,20 @@ def _create_ledger_entry_for_row(log_doc, row):
     return "Journal Entry", je.name
 
 
-def _fetch_unread_statement_messages(email_account=None):
+def _fetch_unread_statement_messages(email_account=None, include_attachments=True):
     email_account = email_account or frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
     if not email_account:
         return []
 
+    att_sql = ""
+    if not include_attachments:
+        att_sql = """AND NOT EXISTS (
+                 SELECT 1 FROM `tabFile` f
+                 WHERE f.attached_to_doctype = 'Communication'
+                   AND f.attached_to_name = c.name
+             )"""
     comms = frappe.db.sql(
-        """SELECT c.name, c.message_id, c.sender, c.subject, c.content, c.text_content, c.communication_date, c.creation
+        f"""SELECT c.name, c.message_id, c.sender, c.subject, c.content, c.text_content, c.communication_date, c.creation
            FROM `tabCommunication` c
            WHERE c.communication_type = 'Communication'
              AND c.sent_or_received = 'Received'
@@ -3642,6 +3670,7 @@ def _fetch_unread_statement_messages(email_account=None):
                  SELECT 1 FROM `tabEmail Statement Log` l
                  WHERE l.message_id = COALESCE(NULLIF(TRIM(c.message_id), ''), c.name)
              )
+             {att_sql}
            ORDER BY c.creation DESC
            LIMIT 500""",
         (email_account,),
@@ -3649,25 +3678,26 @@ def _fetch_unread_statement_messages(email_account=None):
     )
     messages = []
     for c in comms:
-        mid = (c.get("message_id") or c.get("name") or "").strip()
+        mid = (c.get("message_id") or "").strip() or (c.get("name") or "").strip()
         if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
             continue
 
-        files = frappe.get_all(
-            "File",
-            filters={"attached_to_doctype": "Communication", "attached_to_name": c["name"]},
-            fields=["name", "file_name"],
-        )
         attachments = []
-        for f in files:
-            try:
-                fdoc = frappe.get_doc("File", f["name"])
-                content = fdoc.get_content()
-                if isinstance(content, str):
-                    content = content.encode("utf-8")
-                attachments.append({"filename": f["file_name"], "content": content})
-            except Exception:
-                frappe.log_error(frappe.get_traceback(), f"Failed reading attachment {f['name']}")
+        if include_attachments:
+            files = frappe.get_all(
+                "File",
+                filters={"attached_to_doctype": "Communication", "attached_to_name": c["name"]},
+                fields=["name", "file_name"],
+            )
+            for f in files:
+                try:
+                    fdoc = frappe.get_doc("File", f["name"])
+                    content = fdoc.get_content()
+                    if isinstance(content, str):
+                        content = content.encode("utf-8")
+                    attachments.append({"filename": f["file_name"], "content": content})
+                except Exception:
+                    frappe.log_error(frappe.get_traceback(), f"Failed reading attachment {f['name']}")
 
         body = c.get("text_content") or c.get("content") or ""
         messages.append({

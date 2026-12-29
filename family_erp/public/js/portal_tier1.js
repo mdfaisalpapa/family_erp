@@ -88,7 +88,11 @@
       if (!r.ok || j.exc) { toast('Failed to mark all reviewed', 'error'); return; }
       vouchers.forEach((v) => _reviewedSet.add(v));
       toast(`Marked ${vouchers.length} transaction(s) reviewed`, 'success');
-      applyNeedsReviewDomFilter();
+      if (window._txNeedsReviewOnly && typeof window.loadTransactions === 'function') {
+        window.loadTransactions(false);
+      } else {
+        applyNeedsReviewDomFilter();
+      }
       window.loadHomeTier1Widgets();
     } catch (_) {
       toast('Network error marking reviewed', 'error');

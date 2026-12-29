@@ -39,6 +39,7 @@ def get_yoy_variance(fy=None):
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
 			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.voucher_type != 'Period Closing Voucher'
 			     AND gle.posting_date BETWEEN %s AND %s
 			     AND acc.root_type IN ('Income', 'Expense')
 			   GROUP BY acc.account_name, acc.root_type""",
@@ -192,10 +193,13 @@ def scan_receipt_for_autofill(filename, content_base64):
 		data = base64.b64decode(raw_b64, validate=True)
 	except Exception:
 		frappe.throw(_("Invalid base64 receipt content."))
-	if len(data) > 10 * 1024 * 1024:
-		frappe.throw(_("Receipt exceeds 10 MB limit."))
+	if not data or len(data) > 10 * 1024 * 1024:
+		frappe.throw(_("Receipt must be non-empty and under 10 MB."))
 
-	fname = str(filename or "").lower()
+	fname = str(filename or "").strip().lower()
+	allowed_exts = (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff")
+	if not any(fname.endswith(ext) for ext in allowed_exts):
+		frappe.throw(_("Unsupported receipt file type. Allowed: PDF, PNG, JPG, WEBP, TIFF."))
 	text = ""
 	engine = ""
 	try:
@@ -207,13 +211,14 @@ def scan_receipt_for_autofill(filename, content_base64):
 				if not text.strip() and pdf.pages:
 					import pytesseract
 					img = pdf.pages[0].to_image(resolution=180).original
-					text = pytesseract.image_to_string(img)
+					text = pytesseract.image_to_string(img, timeout=15)
 					engine = "pdfplumber+tesseract"
 		else:
 			import pytesseract
 			from PIL import Image
+			Image.MAX_IMAGE_PIXELS = 25_000_000
 			img = Image.open(io.BytesIO(data))
-			text = pytesseract.image_to_string(img)
+			text = pytesseract.image_to_string(img, timeout=15)
 			engine = "tesseract"
 	except Exception as e:
 		return {"ok": False, "message": f"OCR failed: {e}"}

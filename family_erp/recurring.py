@@ -226,7 +226,13 @@ def run_daily_recurring_transactions(target_date=None):
 			and getdate(rule.last_run_date) == getdate(rule.next_run_date)
 			and rule.last_created_doctype
 			and rule.last_created_docname
-			and frappe.db.exists(rule.last_created_doctype, rule.last_created_docname)
+			and frappe.db.exists(
+				{
+					"doctype": rule.last_created_doctype,
+					"name": rule.last_created_docname,
+					"docstatus": ["!=", 2],
+				}
+			)
 		):
 			frappe.logger("family_erp").warning(
 				f"Skipping duplicate execution of recurring rule {name} for {rule.next_run_date}; advancing schedule."

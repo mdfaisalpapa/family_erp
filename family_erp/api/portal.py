@@ -9,13 +9,6 @@ import frappe
 from frappe import _
 from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import add_days, cint, flt, get_first_day, get_last_day, getdate, nowdate, today
-from family_erp.utils.rules_engine import (
-	clear_rules_cache,
-	compute_all_rule_conflicts,
-	evaluate_rules,
-	find_rule_conflicts,
-	serialize_rule_doc,
-)
 from family_erp.api.portal_common import (
 	classify_account_group as _classify_account_group,
 	escape_like as _escape_like,
@@ -74,13 +67,15 @@ _PROPERTY_EXP_PATTERNS = (
 )
 
 
-def _get_property_match_index():
+def _get_property_match_index(company=None):
 	cc_map = {}
 	name_map = {}
 	id_map = {}
+	prop_filters = {"owner_company": company} if company else {}
 	try:
 		props = frappe.get_all(
 			"Property",
+			filters=prop_filters,
 			fields=[
 				"name",
 				"property_name",
@@ -408,7 +403,7 @@ def _hydrate_je_list(je_rows):
 		if ft.counterparty_journal_entry:
 			ft_map[ft.counterparty_journal_entry] = ft
 
-	prop_idx = _get_property_match_index()
+	prop_idx = _get_property_match_index(company=company)
 
 	return [
 		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0), ft_map.get(je.name), prop_idx=prop_idx)
@@ -927,17 +922,17 @@ def get_transactions(search="", search_mode="or", account="", accounts="", tx_ty
 			s_key = f"search_{idx}"
 			term_clauses.append(
 				f"""(
-					je.name LIKE %({s_key})s
-					OR COALESCE(je.user_remark, '') LIKE %({s_key})s
-					OR COALESCE(je.remark, '') LIKE %({s_key})s
-					OR COALESCE(je._user_tags, '') LIKE %({s_key})s
+					je.name LIKE %({s_key})s ESCAPE '\\\\'
+					OR COALESCE(je.user_remark, '') LIKE %({s_key})s ESCAPE '\\\\'
+					OR COALESCE(je.remark, '') LIKE %({s_key})s ESCAPE '\\\\'
+					OR COALESCE(je._user_tags, '') LIKE %({s_key})s ESCAPE '\\\\'
 					OR EXISTS (
 						SELECT 1 FROM `tabJournal Entry Account` j
-						WHERE j.parent = je.name AND j.account LIKE %({s_key})s
+						WHERE j.parent = je.name AND j.account LIKE %({s_key})s ESCAPE '\\\\'
 					)
 				)"""
 			)
-			params[s_key] = f"%{term}%"
+			params[s_key] = f"%{_escape_like(term)}%"
 		conds.append("(" + joiner.join(term_clauses) + ")")
 
 	where_sql = " AND ".join(conds)
@@ -1531,7 +1526,7 @@ def create_transaction(
 	if tx_type not in ("Expense", "Income", "Transfer", "Family"):
 		frappe.throw(_("Invalid transaction type: {0}").format(tx_type))
 
-	amt = flt(amount)
+	amt = flt(amount, 2)
 	if amt <= 0:
 		frappe.throw(_("Amount must be greater than zero."))
 
@@ -1601,7 +1596,9 @@ def create_transaction(
 			from_account = to_account
 			to_account = None
 
-	if tx_type == "Family" and family_company:
+	if tx_type == "Family":
+		if not family_company:
+			frappe.throw(_("Please select a Family Company for Family transactions."))
 		settings = frappe.get_single("Family Accounting Settings")
 		if company != settings.primary_company:
 			frappe.throw(
@@ -1850,7 +1847,7 @@ def update_transaction(
 			split_rows = _parse_splits_payload(splits)
 			if split_rows and len(split_rows) > 0:
 				hydrated_for_split = _hydrate_je_list([old_je])[0]
-				amt = flt(amount) if amount is not None else flt(old_je.total_debit)
+				amt = flt(amount, 2) if amount is not None and str(amount).strip() != "" else flt(old_je.total_debit, 2)
 				if amt <= 0:
 					frappe.throw(_("Amount must be greater than zero."))
 				post_dt = str(getdate(posting_date)) if posting_date else str(old_je.posting_date)
@@ -1950,6 +1947,14 @@ def update_transaction(
 
 		# Preserve multi-leg split accounts when editing metadata without passing replacement splits
 		if not splits and hydrated_old.get("is_split") and not ft_existing:
+			if amount is not None and str(amount).strip() != "" and abs(new_amt - flt(old_je.total_debit, 2)) > 0.01:
+				frappe.throw(_("To change the amount of a split transaction, please provide updated split rows."))
+			old_mirrors = frappe.get_all(
+				"Journal Entry",
+				filters={"inter_company_journal_entry_reference": old_je.name, "docstatus": 1},
+				fields=["name", "company", "posting_date", "user_remark"],
+				ignore_permissions=True,
+			)
 			old_je.ignore_linked_doctypes = ("Journal Entry",)
 			old_je.flags.ignore_permissions = True
 			old_je.cancel()
@@ -1977,12 +1982,43 @@ def update_transaction(
 			new_je.submit()
 			_relink_je_attachments(old_je.name, new_je.name)
 			_apply_tags_to_je(new_je.name, tags_list)
+			relinked_mirrors = []
+			for om in old_mirrors:
+				om_doc = frappe.get_doc("Journal Entry", om.name)
+				om_doc.ignore_linked_doctypes = ("Journal Entry",)
+				om_doc.flags.ignore_permissions = True
+				om_doc.cancel()
+				nm_doc = frappe.new_doc("Journal Entry")
+				nm_doc.voucher_type = om_doc.voucher_type or "Journal Entry"
+				nm_doc.company = om_doc.company
+				nm_doc.posting_date = new_date
+				nm_doc.user_remark = new_desc
+				nm_doc.inter_company_journal_entry_reference = new_je.name
+				nm_doc.amended_from = om_doc.name
+				for ln in (om_doc.accounts or []):
+					nm_doc.append(
+						"accounts",
+						{
+							"account": ln.account,
+							"debit_in_account_currency": flt(ln.debit_in_account_currency),
+							"credit_in_account_currency": flt(ln.credit_in_account_currency),
+							"party_type": ln.party_type,
+							"party": ln.party,
+							"cost_center": ln.cost_center,
+							"user_remark": ln.user_remark,
+						},
+					)
+				nm_doc.flags.ignore_permissions = True
+				nm_doc.insert()
+				nm_doc.submit()
+				relinked_mirrors.append(nm_doc.name)
 			updated_tx = _hydrate_je_list([new_je])[0]
 			return {
 				"ok": True,
 				"old_voucher": voucher,
 				"voucher": new_je.name,
 				"transaction": updated_tx,
+				"mirrored_entries": relinked_mirrors,
 			}
 
 		raw_tx_type = (tx_type or "").strip()
@@ -4555,6 +4591,7 @@ from family_erp.api.tier2 import (  # noqa: F401
 	search_mf_schemes,
 	refresh_mf_navs,
 	get_fx_rates,
+	refresh_fx_rates,
 	save_fx_rate,
 )
 

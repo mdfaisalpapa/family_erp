@@ -3463,7 +3463,7 @@
           let learned = 0;
           for (const rr of rowsToLearn.slice(0, 10)) {
             try {
-              const lr = await fetch(apiUrl('learn_rule_from_correction'), {
+              const lr = await fetch(apiUrl('quick_learn_rule'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
                 credentials: 'same-origin',

@@ -71,6 +71,16 @@ class TenantMonthlyBill(Document):
 		else:
 			self.eb_units = 0.0
 
+		for fieldname, label in (
+			("rent_amount", "Rent Amount"),
+			("eb_amount", "EB Amount"),
+			("water_amount", "Water Amount"),
+			("other_charges", "Other Charges"),
+		):
+			if flt(self.get(fieldname)) < 0:
+				frappe.throw(_("{0} cannot be negative.").format(label))
+
+		has_readings = flt(self.eb_curr_reading) > 0 or flt(self.eb_prev_reading) > 0
 		inputs_changed = (
 			self.is_new()
 			or self.has_value_changed("eb_curr_reading")
@@ -78,11 +88,14 @@ class TenantMonthlyBill(Document):
 			or self.has_value_changed("eb_rate")
 		)
 		if flt(self.eb_units) > 0 and flt(self.eb_rate) > 0 and (not flt(self.eb_amount) or inputs_changed):
-			self.eb_amount = round(flt(self.eb_units) * flt(self.eb_rate), 2)
-		elif inputs_changed or not self.eb_amount:
+			self.eb_amount = flt(flt(self.eb_units) * flt(self.eb_rate), 2)
+		elif has_readings and flt(self.eb_units) == 0 and (inputs_changed or not self.eb_amount):
+			# Sub-meter readings were supplied with zero consumption
+			self.eb_amount = 0.0
+		elif not self.eb_amount:
 			self.eb_amount = 0.0
 
-		self.total_amount = round(
+		self.total_amount = flt(
 			flt(self.rent_amount)
 			+ flt(self.eb_amount)
 			+ flt(self.water_amount)

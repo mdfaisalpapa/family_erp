@@ -334,7 +334,7 @@ def extract_and_save_sbi_loan_metadata(
             prev_as_on = str(prev.get("as_on_date") or "")
             new_as_on = str(summary.get("as_on_date") or "")
             merged_rates = _merge_rate_changes(prev.get("rate_changes"), summary.get("rate_changes"))
-            if prev_as_on and new_as_on and new_as_on < prev_as_on:
+            if prev_as_on and (not new_as_on or new_as_on < prev_as_on):
                 # Keep newer snapshot balance/ROI; only merge rate-change history
                 updated = dict(prev)
                 updated["rate_changes"] = merged_rates

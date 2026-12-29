@@ -1058,7 +1058,7 @@
   };
 
   window.exportCurrentAccountCsvUI = function () {
-    const acct = (typeof currentAcctStmtState !== 'undefined' && currentAcctStmtState.accountName) || '';
+    const acct = (window._acctStmtState && window._acctStmtState.accountName) || '';
     if (!acct) { toast('Open an account statement first.', 'info'); return; }
     downloadPortalCsv('export_account_statement_csv', {
       account: acct,
@@ -1188,7 +1188,10 @@
         document.body.appendChild(modal);
       }
       document.getElementById('rr-text').textContent = res.receipt_text || '';
-      document.getElementById('rr-wa-link').href = res.whatsapp_url || '#';
+      const waSafe = (window.FamilyPortalCore && typeof window.FamilyPortalCore.safeUrl === 'function')
+        ? window.FamilyPortalCore.safeUrl(res.whatsapp_url || '')
+        : (res.whatsapp_url || '#');
+      document.getElementById('rr-wa-link').href = waSafe || '#';
       modal.classList.add('open');
     } catch (e) {
       toast(e.message || 'Failed to load receipt', 'error');
@@ -2419,11 +2422,11 @@
           // Manual close (X, backdrop, Save, Cancel, Esc): pop the stale overlay history entry
           const delta = Math.min(lastCount - count, pushedOverlayDepth);
           pushedOverlayDepth -= delta;
-          pendingSelfPops += delta;
+          pendingSelfPops += 1;
           try {
             window.history.go(-delta);
           } catch (_) {
-            pendingSelfPops = Math.max(0, pendingSelfPops - delta);
+            pendingSelfPops = Math.max(0, pendingSelfPops - 1);
           }
         }
       }

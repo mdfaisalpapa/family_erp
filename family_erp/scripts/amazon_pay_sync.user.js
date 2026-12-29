@@ -68,6 +68,11 @@
   }
 
   if (typeof GM_registerMenuCommand === "function") {
+    GM_registerMenuCommand("Clear Pending Amazon Sync State", () => {
+      GM_setValue("amazon_auto_order_sync", null);
+      GM_setValue("amazon_pending_pay_txs", []);
+      alert("Cleared pending Amazon sync state.");
+    });
     GM_registerMenuCommand("Set Family ERP Server URL", () => {
       const current = GM_getValue("family_erp_url", DEFAULT_URL);
       const next = prompt(
@@ -142,8 +147,8 @@
       const shipEl = card.querySelector(".yohtmlc-recipient, [data-a-popover*='ship'], [data-a-popover]");
       const shipMatch = text.match(/Ship\s*to\s*[:\n]\s*([^\n]+)/i);
       const popoverAttr = (shipEl && shipEl.getAttribute("data-a-popover")) || "";
-      const pinMatch = (popoverAttr + " " + card.innerHTML + " " + text).match(/\b([1-9]\d{5})\b/);
       const baseShip = ((shipEl && shipEl.innerText) || (shipMatch && shipMatch[1]) || "").trim();
+      const pinMatch = (popoverAttr + " " + baseShip + " " + text).match(/\b([1-9]\d{5})\b/);
       const ship_to = pinMatch ? `SHIP TO:${pinMatch[1]}` : baseShip.replace(/^SHIP\s*TO\s*/i, "").trim().slice(0, 60);
 
       ordersMap[idMatch] = {
@@ -152,6 +157,14 @@
         updated_at: localTodayIso(),
       };
       added++;
+    }
+    // Cap orders cache to most recent 1000 entries to prevent unbounded GM storage growth
+    const cacheKeys = Object.keys(ordersMap);
+    if (cacheKeys.length > 1000) {
+      cacheKeys
+        .sort((a, b) => String((ordersMap[a] && ordersMap[a].updated_at) || "").localeCompare(String((ordersMap[b] && ordersMap[b].updated_at) || "")))
+        .slice(0, cacheKeys.length - 1000)
+        .forEach((k) => delete ordersMap[k]);
     }
     GM_setValue("amazon_orders_cache", ordersMap);
     return { added, total: Object.keys(ordersMap).length, oldestOrderDate };
@@ -224,6 +237,8 @@
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    const p = window.location.pathname || "";
+    if (p.includes("/your-orders/orders") || p.includes("/gp/css/order-history")) return;
     if (seedFromWrapper()) return;
     let seedTimer = null;
     const mo = new MutationObserver(() => {
@@ -764,6 +779,7 @@
         active: true,
         lastDate: fromDate || "",
         account_holder: account_holder || "",
+        started_at: Date.now(),
       });
       btn.textContent = `Cached ${txsToSend.length} pay tx. Opening Orders...`;
       window.location.href = "https://www.amazon.in/your-orders/orders";
@@ -864,7 +880,10 @@
 
     if (isOrdersPage) {
       const autoState = GM_getValue("amazon_auto_order_sync", null);
-      if (autoState && autoState.active) {
+      const autoStale = autoState && autoState.started_at && (Date.now() - autoState.started_at > 30 * 60 * 1000);
+      if (autoStale) {
+        GM_setValue("amazon_auto_order_sync", null);
+      } else if (autoState && autoState.active) {
         btn.disabled = true;
         const res = scrapeAndCacheOrders();
         const lastDate = autoState.lastDate || "";

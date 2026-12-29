@@ -192,24 +192,28 @@ def get_brs_entries(account, from_date=None, to_date=None, status="all"):
 
 
 @frappe.whitelist(methods=["POST"])
-def set_je_clearance_date(voucher_no, clearance_date=None):
-	"""Set or clear ERPNext Journal Entry.clearance_date for BRS reconciliation."""
+def set_je_clearance_date(voucher_no, clearance_date=None, voucher_type="Journal Entry"):
+	"""Set or clear ERPNext Journal Entry / Payment Entry clearance_date for BRS reconciliation."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
-	je_company, docstatus = frappe.db.get_value("Journal Entry", voucher_no, ["company", "docstatus"]) or (None, None)
-	if not je_company or je_company != company:
-		frappe.throw(_("Journal Entry does not belong to your company."), frappe.PermissionError)
+	vt = (voucher_type or "Journal Entry").strip()
+	if vt not in ("Journal Entry", "Payment Entry"):
+		frappe.throw(_("Unsupported voucher type for reconciliation: {0}").format(vt))
+
+	doc_company, docstatus = frappe.db.get_value(vt, voucher_no, ["company", "docstatus"]) or (None, None)
+	if not doc_company or doc_company != company:
+		frappe.throw(_("{0} does not belong to your company.").format(vt), frappe.PermissionError)
 	if docstatus != 1:
-		frappe.throw(_("Only submitted Journal Entries can be reconciled."))
+		frappe.throw(_("Only submitted {0} documents can be reconciled.").format(vt))
 
 	clr_val = str(clearance_date).strip() if clearance_date else None
 	if clr_val:
 		getdate(clr_val)  # validate format
 
-	frappe.db.set_value("Journal Entry", voucher_no, "clearance_date", clr_val, update_modified=True)
-	return {"ok": True, "voucher_no": voucher_no, "clearance_date": clr_val or ""}
+	frappe.db.set_value(vt, voucher_no, "clearance_date", clr_val, update_modified=True)
+	return {"ok": True, "voucher_type": vt, "voucher_no": voucher_no, "clearance_date": clr_val or ""}
 
 
 # ---------- 2. Credit Card Statement Cycle View ----------
@@ -447,7 +451,7 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1},
 		fields=[
-			"name", "rule_name", "tx_type", "amount", "from_account", "to_account",
+			"name", "rule_name", "tx_type", "family_tx_type", "amount", "from_account", "to_account",
 			"frequency", "repeat_interval", "day_of_month", "max_occurrences", "repetitions_done",
 			"start_date", "end_date", "next_run_date",
 		],
@@ -460,7 +464,14 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 			continue
 		if not from_liq and not to_liq:
 			continue
-		impact = round(flt(r.amount) if to_liq else -flt(r.amount), 2)
+		is_family_inflow = (
+			(r.tx_type or "") == "Family"
+			and (r.family_tx_type or "") in ("Settlement Received", "Refund on Behalf")
+		)
+		if to_liq or (from_liq and is_family_inflow):
+			impact = round(flt(r.amount), 2)
+		else:
+			impact = round(-flt(r.amount), 2)
 		if abs(impact) < 0.01:
 			continue
 
@@ -735,6 +746,7 @@ def predict_monthly_expense(months=6):
 		   INNER JOIN `tabAccount` acc ON acc.name = gle.account
 		   LEFT JOIN `tabJournal Entry` je ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND acc.root_type = 'Expense'
 		     AND gle.posting_date >= %s AND gle.posting_date < %s
 		   ORDER BY gle.posting_date DESC""",
@@ -1082,7 +1094,8 @@ def get_merchant_insights(months=6):
 	for m in merchants.values():
 		txs = sorted(m["txs"], key=lambda x: x["date"])
 		distinct_months = {t["date"][:7] for t in txs}
-		avg_amt = m["total"] / m["count"] if m["count"] else 0.0
+		gross_total = sum(t["amount"] for t in txs)
+		avg_amt = gross_total / m["count"] if m["count"] else 0.0
 		top_list.append({
 			"merchant": m["merchant"],
 			"total": round(m["total"], 2),

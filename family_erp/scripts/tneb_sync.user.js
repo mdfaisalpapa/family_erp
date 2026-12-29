@@ -86,7 +86,12 @@
     // Handle DD/MM/YYYY or DD-MM-YYYY
     const dmy = raw.match(/(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);
     if (dmy) {
-      return `${dmy[3]}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+      const dd = parseInt(dmy[1], 10);
+      const mm = parseInt(dmy[2], 10);
+      const yyyy = parseInt(dmy[3], 10);
+      const check = new Date(yyyy, mm - 1, dd);
+      if (check.getFullYear() !== yyyy || check.getMonth() !== mm - 1 || check.getDate() !== dd) return "";
+      return `${yyyy}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
     }
     const d = new Date(raw.trim());
     if (isNaN(d.getTime())) return "";
@@ -112,7 +117,7 @@
         (td.innerText || "").trim()
       );
       // Consumption Charges and Collection Details rows start with DD/MM/YYYY in col 0
-      if (cells.length < 19 || !/^\d{2}\/\d{2}\/\d{4}$/.test(cells[0])) continue;
+      if (cells.length < 21 || !/^\d{2}\/\d{2}\/\d{4}$/.test(cells[0])) continue;
 
       const assessment_date = parseDate(cells[0]);
       if (!assessment_date) continue;
@@ -261,35 +266,88 @@
     });
   }
 
+  let _batchInFlight = false;
+  let _activeWaitInterval = null;
+
+  function _stopBatch(btn, label) {
+    GM_setValue("tneb_batch_running", false);
+    _batchInFlight = false;
+    if (_activeWaitInterval) {
+      clearInterval(_activeWaitInterval);
+      _activeWaitInterval = null;
+    }
+    const stopBtn = document.getElementById("family-erp-tneb-stop-btn");
+    if (stopBtn) stopBtn.remove();
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = label || "Sync All Meters (All Pages)";
+    }
+  }
+
+  function _ensureStopButton(mainBtn) {
+    if (document.getElementById("family-erp-tneb-stop-btn")) return;
+    const stopBtn = document.createElement("button");
+    stopBtn.id = "family-erp-tneb-stop-btn";
+    stopBtn.textContent = "Stop";
+    Object.assign(stopBtn.style, {
+      position: "fixed",
+      bottom: "20px",
+      right: "250px",
+      zIndex: "99999",
+      padding: "10px 14px",
+      backgroundColor: "#dc2626",
+      color: "#ffffff",
+      border: "none",
+      borderRadius: "8px",
+      fontSize: "14px",
+      fontWeight: "600",
+      cursor: "pointer",
+      boxShadow: "0 4px 12px rgba(0,0,0,0.2)",
+    });
+    stopBtn.addEventListener("click", () => _stopBatch(mainBtn, "Batch stopped"));
+    document.body.appendChild(stopBtn);
+  }
+
   function runBillStatusPage(btn) {
+    if (_batchInFlight) return;
     const viewBtns = Array.from(
       document.querySelectorAll("input[value='View'], button")
     ).filter((el) => (el.value || el.textContent || "").trim() === "View");
     if (!viewBtns.length) {
-      GM_setValue("tneb_batch_running", false);
-      btn.disabled = false;
-      btn.textContent = "No View buttons found";
+      _stopBatch(btn, "No View buttons found");
       return;
     }
 
+    _batchInFlight = true;
+    _ensureStopButton(btn);
     const total = viewBtns.length;
     clearDoneKeys();
     const startedAt = Date.now();
+    const pageSig = Array.from(document.querySelectorAll("table tr"))
+      .slice(0, 6)
+      .map((tr) => (tr.innerText || "").trim())
+      .join("|");
     btn.disabled = true;
     btn.textContent = `Opening ${total} meters...`;
 
     viewBtns.forEach((vb, idx) => {
       setTimeout(() => {
+        if (!GM_getValue("tneb_batch_running", false)) return;
         vb.click();
       }, idx * 1200);
     });
 
     const maxWaitMs = Math.max(30000, total * 15000);
-    const waitInterval = setInterval(() => {
+    _activeWaitInterval = setInterval(() => {
+      if (!GM_getValue("tneb_batch_running", false)) {
+        _stopBatch(btn, "Batch stopped");
+        return;
+      }
       const done = countDoneSince(startedAt);
       btn.textContent = `Waiting for meters (${Math.min(done, total)}/${total})...`;
       if (done >= total || Date.now() - startedAt > maxWaitMs) {
-        clearInterval(waitInterval);
+        clearInterval(_activeWaitInterval);
+        _activeWaitInterval = null;
         clearDoneKeys();
         const nextBtn = document.querySelector(
           ".ui-paginator-next:not(.ui-state-disabled)"
@@ -297,11 +355,29 @@
         if (nextBtn) {
           btn.textContent = "Moving to next page...";
           nextBtn.click();
-          setTimeout(() => runBillStatusPage(btn), 2000);
+          let attempts = 0;
+          const pollPageChange = setInterval(() => {
+            attempts += 1;
+            if (!GM_getValue("tneb_batch_running", false)) {
+              clearInterval(pollPageChange);
+              _stopBatch(btn, "Batch stopped");
+              return;
+            }
+            const newSig = Array.from(document.querySelectorAll("table tr"))
+              .slice(0, 6)
+              .map((tr) => (tr.innerText || "").trim())
+              .join("|");
+            if (newSig !== pageSig) {
+              clearInterval(pollPageChange);
+              _batchInFlight = false;
+              runBillStatusPage(btn);
+            } else if (attempts >= 15) {
+              clearInterval(pollPageChange);
+              _stopBatch(btn, "Pagination timed out");
+            }
+          }, 800);
         } else {
-          GM_setValue("tneb_batch_running", false);
-          btn.disabled = false;
-          btn.textContent = "All pages synced!";
+          _stopBatch(btn, "All pages synced!");
         }
       }
     }, 800);

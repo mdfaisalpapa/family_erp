@@ -183,10 +183,10 @@ def send_monthly_snapshot(company=None):
 		return {"ok": False, "reason": "No default outgoing Email Account configured."}
 	if not company:
 		company = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
-	snap = build_monthly_snapshot_html(company)
 	valid = _digest_recipients(company) if company else []
 	if not valid:
 		return {"ok": False, "reason": "No enabled recipients."}
+	snap = build_monthly_snapshot_html(company)
 	for rcpt in valid:
 		frappe.sendmail(recipients=[rcpt], subject=snap["subject"], message=snap["html"])
 	return {"ok": True, "recipients": valid, "subject": snap["subject"]}

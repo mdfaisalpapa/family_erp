@@ -189,9 +189,7 @@ def get_due_review_items():
 		fo_set = set()
 	due_rules = [r for r in due_rules_all if r.name not in fo_set]
 
-	lease_filters = {"status": "Active"}
-	if not has_cross_company_property_access():
-		lease_filters["owner_company"] = company
+	lease_filters = {"status": "Active", "owner_company": company}
 	active_leases = frappe.get_list(
 		"Lease Agreement",
 		filters=lease_filters,
@@ -243,6 +241,20 @@ def get_pending_possible_matches(limit=30):
 	lim = max(1, cint(limit or 30))
 	dismissed = _read_dismissed_matches(company)
 	if rows:
+		already_linked_refs = frappe.db.sql(
+			"""SELECT sr.imported_reference
+			   FROM `tabStatement Staged Row` sr
+			   INNER JOIN `tabEmail Statement Log` log ON log.name = sr.parent
+			   WHERE log.company = %s AND sr.stage_status = 'Imported'
+			     AND sr.imported_reference LIKE 'Journal Entry: %%'""",
+			(company,),
+			as_dict=True,
+		)
+		linked_jes = {
+			str(x.imported_reference).replace("Journal Entry:", "", 1).strip()
+			for x in already_linked_refs
+			if x.imported_reference
+		}
 		min_dt = str(add_days(min(getdate(r.tx_date) for r in rows), -4))
 		max_dt = str(add_days(max(getdate(r.tx_date) for r in rows), 4))
 		je_rows = frappe.db.sql(
@@ -289,6 +301,8 @@ def get_pending_possible_matches(limit=30):
 
 			if r.target_account:
 				for d_obj, dr, cr, j in by_acct.get(r.target_account, []):
+					if j.voucher_no in linked_jes:
+						continue
 					diff_d = abs((d_obj - r_dt).days)
 					if diff_d > 4:
 						continue
@@ -313,6 +327,8 @@ def get_pending_possible_matches(limit=30):
 						}
 			else:
 				for v in all_vouchers:
+					if v["voucher_no"] in linked_jes:
+						continue
 					diff_d = abs((v["date_obj"] - r_dt).days)
 					if diff_d > 4:
 						continue
@@ -375,6 +391,19 @@ def link_pending_row_to_je(row_name, je_name):
 
 	if sr.stage_status not in ("Pending", "Error"):
 		frappe.throw(_("Only Pending or Error rows can be linked."))
+
+	dup_link = frappe.db.sql(
+		"""SELECT sr.name
+		   FROM `tabStatement Staged Row` sr
+		   INNER JOIN `tabEmail Statement Log` log ON log.name = sr.parent
+		   WHERE log.company = %s AND sr.name != %s AND sr.stage_status = 'Imported'
+		     AND sr.imported_reference = %s
+		   LIMIT 1""",
+		(company, row_name, f"Journal Entry: {je_name}"),
+		as_dict=True,
+	)
+	if dup_link:
+		frappe.throw(_("Journal Entry {0} is already linked to staged row {1}.").format(je_name, dup_link[0].name))
 
 	frappe.db.set_value(
 		"Statement Staged Row",
@@ -598,7 +627,10 @@ def link_all_safe_pending_matches(max_days_diff=2):
 	diff_limit = 2 if max_days_diff in (None, "") else max(0, cint(max_days_diff))
 	res = get_pending_possible_matches(limit=100)
 	linked = 0
+	used_jes = set()
 	for m in res.get("matches") or []:
+		if m.get("je_name") in used_jes:
+			continue
 		try:
 			dd = abs((getdate(m["tx_date"]) - getdate(m["je_date"])).days)
 			if dd > diff_limit:
@@ -612,6 +644,7 @@ def link_all_safe_pending_matches(max_days_diff=2):
 			if not (ref_match or sim >= 0.55):
 				continue
 			link_pending_row_to_je(m["row_name"], m["je_name"])
+			used_jes.add(m["je_name"])
 			linked += 1
 		except Exception:
 			frappe.log_error(

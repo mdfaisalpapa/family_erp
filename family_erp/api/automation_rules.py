@@ -172,7 +172,7 @@ def create_automation_rule_from_tx(
 	rule_group=None,
 	allow_conflicts=0,
 ):
-	from family_erp.api.portal import save_automation_rule
+	from family_erp.api.portal_rules import save_automation_rule
 	from family_erp.api.portal_common import require_rules_manager
 	from family_erp.utils.rules_engine import serialize_rule_doc
 
@@ -199,7 +199,7 @@ def create_automation_rule_from_tx(
 	if match_text:
 		cand_triggers.append({"trigger_type": "description_contains", "trigger_value": match_text, "negated": 0})
 	if match_account:
-		cand_triggers.append({"trigger_type": "source_account_is", "trigger_value": match_account, "negated": 0})
+		cand_triggers.append({"trigger_type": "source_or_destination_account_is", "trigger_value": match_account, "negated": 0})
 	cand_actions = [{"action_type": "add_tag", "action_value": t} for t in tag_list]
 	rule_title = (title or "").strip() or f"Rule: {match_text or match_account}"
 

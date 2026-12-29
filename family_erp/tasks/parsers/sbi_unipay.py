@@ -68,12 +68,23 @@ def _strip_html(text):
 	return re.sub(r"\s+", " ", clean).strip()
 
 
+def _safe_decode(data, charset=None):
+	if not isinstance(data, bytes):
+		return str(data or "")
+	for enc in (charset or "utf-8", "utf-8", "latin-1"):
+		try:
+			return data.decode(enc, errors="replace")
+		except LookupError:
+			continue
+	return data.decode("utf-8", errors="replace")
+
+
 def _decode_hdr(val):
 	if not val:
 		return ""
 	out = []
 	for data, enc in decode_header(str(val)):
-		out.append(data.decode(enc or "utf-8", errors="replace") if isinstance(data, bytes) else str(data))
+		out.append(_safe_decode(data, enc) if isinstance(data, bytes) else str(data))
 	return "".join(out).strip()
 
 
@@ -101,14 +112,14 @@ def _extract_body_from_email_msg(msg):
 			payload = part.get_payload(decode=True)
 			if not payload:
 				continue
-			txt = payload.decode(part.get_content_charset() or "utf-8", errors="replace")
+			txt = _safe_decode(payload, part.get_content_charset())
 			if ct == "text/plain":
 				plain_parts.append(txt)
 			elif ct == "text/html":
 				html_parts.append(txt)
 	else:
 		payload = msg.get_payload(decode=True) or b""
-		txt = payload.decode(msg.get_content_charset() or "utf-8", errors="replace")
+		txt = _safe_decode(payload, msg.get_content_charset())
 		if (msg.get_content_type() or "").lower() == "text/html":
 			html_parts.append(txt)
 		else:
@@ -132,7 +143,7 @@ def is_sbi_unipay_message(subject="", from_address="", body="", attachments=None
 			raw = (att or {}).get("content") or b""
 			if isinstance(raw, str):
 				raw = raw.encode("utf-8", errors="replace")
-			if _UNIPAY_TEXT_HINT_RE.search(raw[:4096].decode("utf-8", errors="ignore")):
+			if _UNIPAY_TEXT_HINT_RE.search(raw[:65536].decode("utf-8", errors="ignore")):
 				return True
 	return False
 
@@ -149,11 +160,8 @@ def parse_sbi_unipay_email(subject="", body="", to_address="", from_address="", 
 	if not _UNIPAY_TEXT_HINT_RE.search(combined) and "unipay" not in subj.lower():
 		return None
 
-	recipient_email = _extract_bare_email(to_address) or _extract_bare_email(
-		re.search(r"To\s*:\s*([^\s,;<>]+@[^\s,;<>]+)", clean_body, re.I).group(0)
-		if re.search(r"To\s*:\s*([^\s,;<>]+@[^\s,;<>]+)", clean_body, re.I)
-		else ""
-	)
+	m_to_body = re.search(r"To\s*:\s*(?:[^<>\n]*<)?([^\s,;<>]+@[^\s,;<>]+)>?", clean_body, re.I)
+	recipient_email = _extract_bare_email(to_address) or (_extract_bare_email(m_to_body.group(1)) if m_to_body else "")
 
 	if _UNIPAY_FAIL_RE.search(subj) or _UNIPAY_FAIL_RE.search(clean_body):
 		mf = _FAIL_AMT_BILLER_RE.search(clean_body)
@@ -250,13 +258,13 @@ def parse_sbi_unipay_attachments(attachments, outer_subject="", outer_from="", r
 			prev_hdr = parts[0] if not re.match(r"^Dear\s+Customer\b", parts[0], re.I) else ""
 			for idx_ch, ch in enumerate(chunks):
 				next_hdr = ""
-				m_next = re.search(r"\bFrom:\s+[^\s]+@[^\s]+", ch, re.I)
+				m_next = re.search(r"\bFrom:\s+(?:[^<>\n]{0,80}<)?[^\s<>]+@[^\s<>]+>?", ch, re.I)
 				if m_next:
 					next_hdr = ch[m_next.start():].strip()
 					ch_body = ch[:m_next.start()].strip()
 				else:
 					ch_body = ch
-				m_to = re.search(r"\bTo:\s*([^\s,;<>]+@[^\s,;<>]+)", prev_hdr, re.I)
+				m_to = re.search(r"\bTo:\s*(?:[^<>\n]{0,80}<)?([^\s,;<>]+@[^\s,;<>]+)>?", prev_hdr, re.I)
 				m_sub = re.search(r"\bSubject:\s*(.+?)(?=\s+Date:|$)", prev_hdr, re.I)
 				ch_to = m_to.group(1) if m_to else ""
 				ch_subj = m_sub.group(1).strip() if m_sub else outer_subject
@@ -363,6 +371,7 @@ def match_unipay_to_account(biller_name, amount, card_candidates, custom_biller_
 		return "", "No biller or candidate cards"
 
 	# 1. Explicit custom biller override map
+	custom_matched = []
 	if isinstance(custom_biller_map, dict):
 		for key, target in custom_biller_map.items():
 			if key and str(key).strip().lower() in bl:
@@ -372,6 +381,7 @@ def match_unipay_to_account(biller_name, amount, card_candidates, custom_biller_
 					return matched[0]["account"], "Custom biller mapping"
 				if len(matched) > 1:
 					card_candidates = matched
+					custom_matched = matched
 					break
 
 	# 2. Match bank keyword to candidate credit card accounts
@@ -384,6 +394,8 @@ def match_unipay_to_account(biller_name, amount, card_candidates, custom_biller_
 					kw_hits.append(c)
 			break
 
+	if not kw_hits and custom_matched:
+		kw_hits = custom_matched
 	if not kw_hits:
 		return "", f"No matching card for biller '{biller_name}'"
 	if len(kw_hits) == 1:

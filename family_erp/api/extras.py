@@ -67,6 +67,7 @@ def get_financial_ratios():
 		          SUM(gle.debit - gle.credit) AS dr_net
 		   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND gle.posting_date >= %s AND acc.root_type IN ('Income', 'Expense')
 		   GROUP BY acc.root_type""",
 		(company, fy_start),
@@ -84,12 +85,9 @@ def get_financial_ratios():
 
 	debt_to_asset = round((max(0.0, liabilities) / total_assets) * 100.0, 1) if total_assets > 0 else 0.0
 
-	# Rent Collection Efficiency (scoped by role)
-	bill_where = ["tmb.docstatus = 1"]
-	bill_params = []
-	if not has_cross_company_property_access():
-		bill_where.append("tmb.owner_company = %s")
-		bill_params.append(company)
+	# Rent Collection Efficiency (scoped to active company)
+	bill_where = ["tmb.docstatus = 1", "tmb.owner_company = %s"]
+	bill_params = [company]
 	rent_agg = frappe.db.sql(
 		f"""SELECT COALESCE(SUM(tmb.total_amount), 0) AS billed,
 		           COALESCE(SUM(COALESCE(si.outstanding_amount, 0)), 0) AS unpaid
@@ -104,9 +102,7 @@ def get_financial_ratios():
 	rent_efficiency = round(((billed - unpaid) / billed) * 100.0, 1) if billed > 0 else 100.0
 
 	# Monthly Lease Run-Rate
-	lease_filters = {"status": "Active"}
-	if not has_cross_company_property_access():
-		lease_filters["owner_company"] = company
+	lease_filters = {"status": "Active", "owner_company": company}
 	leases = frappe.get_list("Lease Agreement", filters=lease_filters, fields=["monthly_rent"], limit_page_length=500)
 	monthly_rent_run_rate = round(sum(flt(l.monthly_rent) for l in leases), 2)
 
@@ -386,6 +382,7 @@ def seed_budgets_from_median(top_n=10):
 			          ROUND(gle.debit - gle.credit, 2) AS amount
 			   FROM `tabGL Entry` gle
 			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.voucher_type != 'Period Closing Voucher'
 			     AND gle.account IN %s
 			     AND gle.posting_date >= %s AND gle.posting_date < %s""",
 			(company, acct_names, str(start_dt), str(cur_month_start)),
@@ -455,7 +452,9 @@ def clear_noise_unmatched_logs():
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	noise = ["no-reply@accounts.google.com", "no-reply@google.com", "forwarding-noreply@google.com"]
+	from email.utils import parseaddr
+
+	noise = {"no-reply@accounts.google.com", "no-reply@google.com", "forwarding-noreply@google.com"}
 	logs = frappe.get_all(
 		"Email Statement Log",
 		filters={"company": company, "status": "Unmatched"},
@@ -464,8 +463,8 @@ def clear_noise_unmatched_logs():
 	)
 	deleted = 0
 	for lg in logs:
-		fa = (lg.from_address or "").lower()
-		if any(n in fa for n in noise):
+		bare = (parseaddr(lg.from_address or "")[1] or "").strip().lower()
+		if bare in noise:
 			frappe.delete_doc("Email Statement Log", lg.name, ignore_permissions=True, force=True)
 			deleted += 1
 	return {"ok": True, "deleted": deleted}
@@ -563,7 +562,8 @@ def get_property_yield_summary(fy=None):
 			"""SELECT gle.cost_center, ROUND(COALESCE(SUM(gle.debit - gle.credit), 0), 2) AS amt
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.is_cancelled = 0 AND acc.root_type = 'Expense'
+			   WHERE gle.is_cancelled = 0 AND gle.voucher_type != 'Period Closing Voucher'
+			     AND acc.root_type = 'Expense'
 			     AND gle.posting_date BETWEEN %s AND %s
 			     AND gle.cost_center IN %s
 			   GROUP BY gle.cost_center""",

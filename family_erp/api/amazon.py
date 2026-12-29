@@ -174,7 +174,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		seen_hashes[base_hash] = occ
 		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
 
-		dup_reason = _duplicate_reason(account_key, item, row_hash, occurrence=occ)
+		dup_reason = _duplicate_reason(account_key, item, row_hash, occurrence=occ, company=company)
 		if dup_reason:
 			skipped += 1
 			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration[:60], "reason": str(dup_reason)})
@@ -228,7 +228,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	total_added = sum(len(v) for v in streams.values())
 	if not total_added:
 		frappe.db.commit()
-		return {"ok": True, "log_name": None, "added": 0, "skipped": skipped, "skipped_details": skipped_details}
+		return {"ok": True, "log_name": None, "log_names": [], "added": 0, "skipped": skipped, "skipped_details": skipped_details}
 
 	# Deduplicate/merge against existing Amazon Tampermonkey staged rows by row_hash
 	# instead of deleting prior unimported logs (preserving user edits/categorizations/skips).
@@ -301,7 +301,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		log_names.append(log_doc.name)
 
 		bal_val = live_balances.get("voucher_balance") if mode == "Voucher" else live_balances.get("pay_balance")
-		if bal_val is not None:
+		if bal_val is not None and str(bal_val).strip() != "":
 			meta = {"live_balance": round(flt(bal_val), 2), "captured_on": str(frappe.utils.now_datetime())}
 			if mode == "Voucher" and isinstance(live_balances.get("voucher_breakdown"), dict):
 				meta["breakdown"] = live_balances["voucher_breakdown"]
@@ -310,17 +310,27 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	frappe.db.commit()
 
 	auto_import_results = []
+	auto_import_error = ""
 	try:
 		from family_erp.tasks.email_statements import run_hybrid_auto_import
 
 		for ln in log_names:
-			auto_import_results.append(run_hybrid_auto_import(company, log_name=ln))
+			sp = f"amz_ai_{frappe.generate_hash(length=6)}"
+			frappe.db.savepoint(sp)
+			try:
+				auto_import_results.append(run_hybrid_auto_import(company, log_name=ln))
+			except Exception as exc:
+				frappe.db.rollback(save_point=sp)
+				auto_import_error = str(exc)
+				frappe.log_error(frappe.get_traceback(), f"Amazon sync Hybrid Auto-Import failed ({ln})")
 		if auto_import_results:
 			frappe.db.commit()
-	except Exception:
+	except Exception as exc:
+		frappe.db.rollback()
+		auto_import_error = str(exc)
 		frappe.log_error(frappe.get_traceback(), "Amazon sync Hybrid Auto-Import failed")
 
-	return {
+	resp = {
 		"ok": True,
 		"log_name": log_names[0] if log_names else None,
 		"log_names": log_names,
@@ -329,3 +339,6 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		"skipped_details": skipped_details,
 		"auto_import": auto_import_results,
 	}
+	if auto_import_error:
+		resp["auto_import_error"] = auto_import_error
+	return resp

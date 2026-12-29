@@ -192,7 +192,10 @@ def bulk_import_pending_rows(row_names):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	if isinstance(row_names, str):
-		row_names = json.loads(row_names)
+		try:
+			row_names = json.loads(row_names)
+		except (ValueError, TypeError):
+			frappe.throw(_("Invalid row_names JSON payload."))
 	if not isinstance(row_names, list) or not row_names:
 		frappe.throw(_("Select at least one staged row to import."))
 
@@ -316,11 +319,16 @@ def bulk_skip_pending_rows(row_names, skip=1):
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
 	if isinstance(row_names, str):
-		row_names = json.loads(row_names)
+		try:
+			row_names = json.loads(row_names)
+		except (ValueError, TypeError):
+			frappe.throw(_("Invalid row_names JSON payload."))
 	if not isinstance(row_names, list) or not row_names:
 		frappe.throw(_("Select at least one staged row."))
 
 	clean_names = list(dict.fromkeys(str(n).strip() for n in row_names if str(n).strip()))
+	if not clean_names:
+		frappe.throw(_("Select at least one staged row."))
 	mark_skip = bool(cint(skip))
 	row_meta = frappe.get_all(
 		"Statement Staged Row",
@@ -714,7 +722,7 @@ def rerun_rules_on_pending():
 
 			payload = {
 				"company": company,
-				"transaction_type": row.tx_type or "Expense",
+				"transaction_type": eff_type or "Expense",
 				"description": desc,
 				"amount": flt(row.amount or 0),
 				"source_account": target_acc if eff_type != "Income" else "",
@@ -729,15 +737,17 @@ def rerun_rules_on_pending():
 			rule_titles = ", ".join(m.get("title") or m.get("rule_name") or "" for m in matched if (m.get("title") or m.get("rule_name")))
 			if res.get("skipped"):
 				row.stage_status = "Skipped"
-				row.notes = _merge_row_note(row.notes, f"Rule: {rule_titles} (skipped)")
+				row.notes = _merge_row_note(row.notes, f"Skipped by rule: {rule_titles}")
 				changed = True
 				skipped += 1
 				updated += 1
 				continue
 			after = res.get("payload") or {}
-			new_type = after.get("transaction_type") or row.tx_type
+			new_type = after.get("transaction_type") or eff_type or row.tx_type
 			if eff_type == "Income":
 				new_counter = (after.get("source_account") or "").strip()
+			elif new_type == "Transfer":
+				new_counter = (after.get("destination_account") or after.get("source_account") or "").strip()
 			else:
 				new_counter = (after.get("destination_account") or "").strip()
 			if new_counter == target_acc:
@@ -798,7 +808,9 @@ def find_transfer_je_matches(days_window=3):
 			   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
 			   WHERE je.company = %s AND je.docstatus = 1
 			     AND je.posting_date BETWEEN %s AND %s
-			     AND (jea.debit_in_account_currency > 0 OR jea.credit_in_account_currency > 0)""",
+			     AND (jea.debit_in_account_currency > 0 OR jea.credit_in_account_currency > 0)
+			   ORDER BY je.posting_date DESC
+			   LIMIT 5000""",
 			(company, min_dt, max_dt),
 			as_dict=True,
 		)

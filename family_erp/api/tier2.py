@@ -109,6 +109,7 @@ def get_consolidated_family_overview():
 			   FROM `tabGL Entry` gle
 			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
 			   WHERE gle.company IN %s AND gle.is_cancelled = 0
+			     AND gle.voucher_type != 'Period Closing Voucher'
 			     AND gle.posting_date >= %s
 			     AND acc.root_type IN ('Income', 'Expense')
 			   GROUP BY gle.company, acc.root_type""",
@@ -391,7 +392,7 @@ def _load_enriched_loans(company):
 				info = int_info_map[acct]
 				d_obj = getdate(d_str)
 				days_in_mo = calendar.monthrange(d_obj.year, d_obj.month)[1]
-				bal_val = bal_as_of.get(acct, 0.0)
+				bal_val = bal_as_of.get(acct, 0.0) - flt(info["last_amount"])
 				if bal_val > 0 and days_in_mo > 0:
 					info["implied_rate"] = round((info["last_amount"] / bal_val) * (365.0 / days_in_mo) * 100.0, 2)
 
@@ -759,10 +760,7 @@ def refresh_mf_navs(run_async=0):
 _DEFAULT_FX = {"USD": 84.5, "AED": 23.0, "EUR": 91.0, "GBP": 107.0, "SGD": 63.0, "INR": 1.0}
 
 
-@frappe.whitelist()
-def get_fx_rates(refresh=0):
-	"""Return INR exchange rates (cached in DefaultValue, optional live fetch via open.er-api.com)."""
-	_company, can_write = _resolve_portal_company()
+def _read_fx_rates_cached():
 	key = "family_erp_fx_rates_inr"
 	raw = frappe.db.get_default(key)
 	rates = dict(_DEFAULT_FX)
@@ -773,33 +771,46 @@ def get_fx_rates(refresh=0):
 				rates.update({k: flt(v) for k, v in parsed.items() if flt(v) > 0})
 		except Exception as exc:
 			frappe.logger("family_erp").warning(f"Failed to parse FX rates JSON: {exc}")
+	return key, rates
 
+
+@frappe.whitelist()
+def get_fx_rates(refresh=0):
+	"""Return cached INR exchange rates. Use POST refresh_fx_rates() to fetch live rates."""
+	_resolve_portal_company()
+	_key, rates = _read_fx_rates_cached()
+	return {"ok": True, "rates": rates, "live_error": ""}
+
+
+@frappe.whitelist(methods=["POST"])
+def refresh_fx_rates():
+	"""Fetch live INR exchange rates from open.er-api.com and persist them (System Manager only)."""
+	_resolve_portal_company()
+	if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
+		frappe.throw(_("Only System Managers can refresh global FX rates."), frappe.PermissionError)
+	key, rates = _read_fx_rates_cached()
 	live_error = ""
-	if int(flt(refresh)):
-		if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
-			frappe.throw(_("Only System Managers can refresh global FX rates."), frappe.PermissionError)
-		try:
-			with urllib.request.urlopen("https://open.er-api.com/v6/latest/INR", timeout=6) as resp:
-				payload = json.loads(resp.read().decode("utf-8"))
-			inr_map = payload.get("rates") or {}
-			fetched = {}
-			for cur in ("USD", "AED", "EUR", "GBP", "SGD"):
-				val = flt(inr_map.get(cur))
-				if val > 0:
-					fetched[cur] = round(1.0 / val, 4)
-			if fetched:
-				def _merge_fx(cur_data):
-					merged = dict(_DEFAULT_FX)
-					if isinstance(cur_data, dict):
-						merged.update({k: flt(v) for k, v in cur_data.items() if flt(v) > 0})
-					merged.update(fetched)
-					merged["INR"] = 1.0
-					return merged
+	try:
+		with urllib.request.urlopen("https://open.er-api.com/v6/latest/INR", timeout=6) as resp:
+			payload = json.loads(resp.read().decode("utf-8"))
+		inr_map = payload.get("rates") or {}
+		fetched = {}
+		for cur in ("USD", "AED", "EUR", "GBP", "SGD"):
+			val = flt(inr_map.get(cur))
+			if val > 0:
+				fetched[cur] = round(1.0 / val, 4)
+		if fetched:
+			def _merge_fx(cur_data):
+				merged = dict(_DEFAULT_FX)
+				if isinstance(cur_data, dict):
+					merged.update({k: flt(v) for k, v in cur_data.items() if flt(v) > 0})
+				merged.update(fetched)
+				merged["INR"] = 1.0
+				return merged
 
-				rates = _locked_update_default_json(key, _merge_fx, default=_DEFAULT_FX)
-		except Exception as e:
-			live_error = str(e)
-
+			rates = _locked_update_default_json(key, _merge_fx, default=_DEFAULT_FX)
+	except Exception as e:
+		live_error = str(e)
 	return {"ok": True, "rates": rates, "live_error": live_error}
 
 

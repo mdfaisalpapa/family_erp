@@ -474,8 +474,8 @@
         if (si) si.checked = false;
         if (sq) sq.value = '';
         window._stmtOnlyUnmatched = true;
-        if (typeof loadStatementLogs === 'function') {
-          Promise.resolve(loadStatementLogs()).then(() => {
+        if (typeof loadStatementData === 'function') {
+          Promise.resolve(loadStatementData()).then(() => {
             if (typeof renderStatementLogs === 'function') renderStatementLogs();
           });
         } else if (typeof renderStatementLogs === 'function') {

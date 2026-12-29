@@ -121,7 +121,14 @@ def ingest_tneb_readings(readings):
 				payment_date = str(frappe.utils.getdate(raw_payment_date))
 			except Exception:
 				payment_date = None
-		payment_status = "Paid" if (amount_to_be_paid <= 0 or (amount_paid > 0 and amount_paid >= amount_to_be_paid)) else "Unpaid"
+		raw_due = str(item.get("due_date") or "").strip()
+		due_date = None
+		if raw_due:
+			try:
+				due_date = str(frappe.utils.getdate(raw_due))
+			except Exception:
+				due_date = None
+		payment_status = "Paid" if (amount_paid > 0 and amount_to_be_paid > 0 and amount_paid >= amount_to_be_paid) else "Unpaid"
 
 		reading_key = f"{service_no}-{assessment_date}"
 		existing_name = frappe.db.exists("TNEB Meter Reading", {"reading_key": reading_key})
@@ -134,10 +141,15 @@ def ingest_tneb_readings(readings):
 			)
 			updates = {}
 			if ex:
-				eff_due = flt(ex.amount_to_be_paid) if amount_to_be_paid == 0 and flt(ex.amount_to_be_paid) > 0 else amount_to_be_paid
-				eff_status = "Paid" if (eff_due <= 0 or (amount_paid > 0 and amount_paid >= eff_due)) else "Unpaid"
-				if amount_paid != flt(ex.amount_paid):
-					updates["amount_paid"] = amount_paid
+				ex_due = flt(ex.amount_to_be_paid)
+				ex_paid = flt(ex.amount_paid)
+				eff_due = amount_to_be_paid if (amount_to_be_paid > 0 and ex_due <= 0) else (ex_due if amount_to_be_paid == 0 and ex_due > 0 else amount_to_be_paid)
+				eff_paid = max(ex_paid, amount_paid) if (ex.payment_status == "Paid" and amount_paid <= 0) else amount_paid
+				eff_status = "Paid" if (eff_paid > 0 and eff_due > 0 and eff_paid >= eff_due) else ("Paid" if ex.payment_status == "Paid" and amount_paid <= 0 else "Unpaid")
+				if eff_due != ex_due and amount_to_be_paid > 0:
+					updates["amount_to_be_paid"] = eff_due
+				if eff_paid != ex_paid:
+					updates["amount_paid"] = eff_paid
 				if eff_status != (ex.payment_status or ""):
 					updates["payment_status"] = eff_status
 				if receipt_no and receipt_no != (ex.receipt_no or ""):
@@ -172,7 +184,7 @@ def ingest_tneb_readings(readings):
 				"cc_charges": flt(item.get("cc_charges") or 0),
 				"total_charges": flt(item.get("total_charges") or 0),
 				"amount_to_be_paid": amount_to_be_paid,
-				"due_date": str(item.get("due_date") or "").strip() or None,
+				"due_date": due_date,
 				"amount_paid": amount_paid,
 				"receipt_no": receipt_no,
 				"payment_date": payment_date,
@@ -211,6 +223,10 @@ def get_tneb_readings(limit=500, month=None, company=None):
 		month = str(month).strip()
 		if len(month) == 7 and "-" in month:
 			start_date = f"{month}-01"
+			try:
+				frappe.utils.getdate(start_date)
+			except Exception:
+				frappe.throw(_("Invalid month format. Expected YYYY-MM."))
 			end_date = frappe.utils.get_last_day(start_date)
 			filters["assessment_date"] = ["between", [start_date, str(end_date)]]
 

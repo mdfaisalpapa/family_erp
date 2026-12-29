@@ -24,6 +24,7 @@ from frappe.utils import add_days, add_months, cint, flt, getdate, today
 
 from family_erp.api.portal_common import (
 	LIQUID_ACCOUNT_NOT_CLEARING_SQL,
+	escape_like as _escape_like,
 	locked_update_default_json as _locked_update_default_json,
 	resolve_portal_company as _resolve_portal_company,
 )
@@ -247,9 +248,10 @@ def auto_match_tneb_payments():
 			consumer_match = bool(consumer and len(consumer) >= 4 and consumer in remark_low)
 			if not (svc_match or consumer_match):
 				continue
-			if not svc_match and ref_dt:
+			if ref_dt:
 				diff_d = (getdate(j.posting_date) - ref_dt).days
-				if not (-5 <= diff_d <= 45):
+				max_days = 90 if svc_match else 45
+				if not (-5 <= diff_d <= max_days):
 					continue
 			new_matches[r.name] = {
 				"paid_on": str(j.posting_date),
@@ -521,6 +523,7 @@ def get_income_stability_report(fy=None, vacant_months=3):
 		"""SELECT acc.account_name, ROUND(SUM(gle.credit - gle.debit), 2) AS amt
 		   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND acc.root_type = 'Income' AND gle.posting_date BETWEEN %s AND %s
 		   GROUP BY acc.account_name""",
 		(company, start_dt, end_dt),
@@ -603,9 +606,9 @@ def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflati
 			as_dict=True,
 		)
 		if exp_rows:
-			actual_months = len(exp_rows)
-			m_exp = sum(flt(r.net_exp) for r in exp_rows) / float(actual_months)
-			exp_basis_label = f"{actual_months}m avg"
+			actual_months = lb_months
+			m_exp = sum(flt(r.net_exp) for r in exp_rows) / float(lb_months)
+			exp_basis_label = f"{lb_months}m avg"
 		else:
 			pred = predict_monthly_expense(lb_months)
 			m_exp = flt(pred.get("unfiltered_median") or pred.get("avg_monthly") or pred.get("median_monthly") or 100000)
@@ -616,14 +619,31 @@ def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflati
 	swr = max(1.0, min(8.0, flt(swr_pct or 4.0))) / 100.0
 	real_ret = (flt(return_pct or 10.0) - flt(inflation_pct or 6.0)) / 100.0
 
-	# Active monthly rental income reduces required corpus
+	# Active monthly rental income reduces required corpus (rules + active leases)
 	rent_rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "tx_type": "Income"},
-		fields=["rule_name", "amount", "frequency"],
+		fields=["rule_name", "amount", "frequency", "repeat_interval"],
 		ignore_permissions=True,
 	)
-	mo_rent = sum(flt(r.amount) for r in rent_rules if "rent" in str(r.rule_name or "").lower() and (r.frequency or "").lower() == "monthly")
+	mo_rent = 0.0
+	for r in rent_rules:
+		if "rent" not in str(r.rule_name or "").lower():
+			continue
+		freq = (r.frequency or "").lower()
+		interval = max(1, cint(r.repeat_interval or 1))
+		if freq == "monthly":
+			mo_rent += flt(r.amount) / interval
+		elif freq == "yearly":
+			mo_rent += flt(r.amount) / (12.0 * interval)
+	if mo_rent <= 0:
+		lease_rows = frappe.get_all(
+			"Lease Agreement",
+			filters={"owner_company": company, "status": "Active"},
+			fields=["monthly_rent"],
+			ignore_permissions=True,
+		)
+		mo_rent = sum(flt(l.monthly_rent) for l in lease_rows)
 	net_mo_needed = max(0.0, m_exp - mo_rent)
 	fire_target = round((net_mo_needed * 12.0) / swr, 2) if swr > 0 else 0.0
 	full_fire_target = round((m_exp * 12.0) / swr, 2) if swr > 0 else 0.0
@@ -642,6 +662,7 @@ def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflati
 			"""SELECT acc.root_type, COALESCE(SUM(gle.credit - gle.debit), 0) AS cr_net
 			   FROM `tabGL Entry` gle INNER JOIN `tabAccount` acc ON acc.name = gle.account
 			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND gle.voucher_type != 'Period Closing Voucher'
 			     AND gle.posting_date >= %s AND acc.root_type IN ('Income', 'Expense')
 			   GROUP BY acc.root_type""",
 			(company, fy_start),
@@ -747,7 +768,7 @@ def run_health_check():
 				last_backup = datetime.datetime.fromtimestamp(os.path.getmtime(newest)).strftime("%Y-%m-%d %H:%M")
 	except Exception as exc:
 		frappe.logger("family_erp").warning(f"Failed to check last local DB backup: {exc}")
-	checks.append({"label": "Last Local DB Backup", "value": last_backup, "status": "ok" if last_backup != "Not found" else "warn", "hint": "Run bench backup periodically."})
+	checks.append({"key": "last_backup", "label": "Last Local DB Backup", "value": last_backup, "status": "ok" if last_backup != "Not found" else "warn", "hint": "Run bench backup periodically."})
 
 	return {"ok": True, "checks": checks}
 
@@ -760,7 +781,7 @@ def global_deep_search(query):
 	q = str(query or "").strip()
 	if len(q) < 2:
 		return {"ok": True, "transactions": [], "meters": [], "tenants": []}
-	like = f"%{q}%"
+	like = f"%{_escape_like(q)}%"
 
 	txs = frappe.db.sql(
 		"""SELECT je.name, je.posting_date, COALESCE(je.user_remark, '') AS remark,
@@ -768,7 +789,7 @@ def global_deep_search(query):
 		   FROM `tabJournal Entry` je
 		   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
 		   WHERE je.company = %s AND je.docstatus = 1
-		     AND (je.name LIKE %s OR COALESCE(je.user_remark, '') LIKE %s)
+		     AND (je.name LIKE %s ESCAPE '\\\\' OR COALESCE(je.user_remark, '') LIKE %s ESCAPE '\\\\')
 		   GROUP BY je.name, je.posting_date, je.user_remark
 		   ORDER BY je.posting_date DESC
 		   LIMIT 8""",

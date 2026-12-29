@@ -261,16 +261,25 @@ def get_portfolio_analytics():
 	lots = _rd(_lots_key(company), [])
 	holdings = _rd(f"family_holdings::{company}", [])
 	lot_symbols = {str(l.get("symbol") or "").strip().upper() for l in lots if str(l.get("symbol") or "").strip()}
+	holding_symbols = {
+		str(h.get("name") or "").strip().upper()
+		for h in holdings
+		if isinstance(h, dict) and str(h.get("name") or "").strip()
+	}
+	matched_symbols = lot_symbols & holding_symbols
 	matched_cur_val = sum(
 		flt(h.get("current_value"))
 		for h in holdings
-		if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in lot_symbols
+		if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in matched_symbols
 	)
 	total_holdings_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
 	fifo = compute_fifo_gains(lots)
 
 	cfs = []
 	for l in lots:
+		sym = str(l.get("symbol") or "").strip().upper()
+		if matched_symbols and sym not in matched_symbols:
+			continue
 		tp = str(l.get("lot_type") or "Buy").title()
 		amt = flt(l.get("amount")) or (flt(l.get("units")) * flt(l.get("price")))
 		dt = getdate(l.get("date") or today())
@@ -280,7 +289,7 @@ def get_portfolio_analytics():
 			cfs.append((dt, abs(amt)))
 	if matched_cur_val > 0 and cfs:
 		cfs.append((getdate(today()), matched_cur_val))
-	xirr_pct = compute_xirr(cfs)
+	xirr_pct = compute_xirr(cfs) if matched_symbols else None
 
 	return {
 		"ok": True,
@@ -417,7 +426,7 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 		acc_info = frappe.db.get_value(
 			"Account",
 			funding_acct,
-			["company", "is_group", "disabled", "account_type"],
+			["company", "is_group", "disabled", "account_type", "account_name"],
 			as_dict=True,
 		)
 		if (
@@ -426,6 +435,7 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 			or acc_info.is_group
 			or acc_info.disabled
 			or acc_info.account_type not in ("Bank", "Cash")
+			or _is_clearing_account_name(acc_info.account_name or funding_acct)
 		):
 			frappe.throw(_("Select a valid active Bank/Cash funding account in {0}.").format(company))
 	else:

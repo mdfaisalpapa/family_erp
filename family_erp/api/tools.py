@@ -261,6 +261,7 @@ def get_fy_tax_summary(fy_start_year=None):
 		   FROM `tabGL Entry` gle
 		   INNER JOIN `tabAccount` a ON a.name = gle.account
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND a.root_type IN ('Income', 'Expense') AND a.is_group = 0
 		     AND gle.posting_date BETWEEN %s AND %s
 		   GROUP BY a.root_type, a.account_name, gle.account
@@ -694,12 +695,12 @@ def suggest_payee_defaults(query):
 	if len(q) < 2:
 		return {"ok": True, "last": None, "top_accounts": []}
 
-	like = f"%{q}%"
+	like = f"%{_escape_like(q)}%"
 	jes = frappe.db.sql(
 		"""SELECT name, posting_date, user_remark
 		   FROM `tabJournal Entry`
 		   WHERE company = %s AND docstatus = 1
-		     AND COALESCE(user_remark, '') LIKE %s
+		     AND COALESCE(user_remark, '') LIKE %s ESCAPE '\\\\'
 		   ORDER BY posting_date DESC, creation DESC
 		   LIMIT 40""",
 		(company, like),

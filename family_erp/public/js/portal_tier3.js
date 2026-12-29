@@ -279,7 +279,12 @@
     }
   };
 
-  window.sendMonthlySnapshotNowUI = async function () {
+  let _sendingMonthlySnapshot = false;
+  window.sendMonthlySnapshotNowUI = async function (btn) {
+    if (_sendingMonthlySnapshot) return;
+    _sendingMonthlySnapshot = true;
+    const origDisabled = btn ? btn.disabled : false;
+    if (btn) btn.disabled = true;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.send_monthly_snapshot_now'), {
         method: 'POST',
@@ -296,6 +301,9 @@
       else toast(m.reason || 'Could not send email (check SMTP setup).', 'warning');
     } catch (e) {
       toast('Failed to send monthly snapshot: ' + (e && e.message ? e.message : 'Network error'), 'error');
+    } finally {
+      _sendingMonthlySnapshot = false;
+      if (btn) btn.disabled = origDisabled;
     }
   };
 })();

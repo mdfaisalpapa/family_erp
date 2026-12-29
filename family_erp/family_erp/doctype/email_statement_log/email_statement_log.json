@@ -52,7 +52,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Fetched\nUnmatched\nParsed\nPartial\nImported\nFailed",
+   "options": "Fetched\nUnmatched\nParsed\nPartial\nImported\nIgnored\nFailed",
    "reqd": 1
   },
   {

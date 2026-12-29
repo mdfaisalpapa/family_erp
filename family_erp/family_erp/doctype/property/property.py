@@ -9,9 +9,8 @@ class Property(Document):
 		self.sync_eb_consumer_no()
 
 	def sync_eb_consumer_no(self):
-		if self.get("eb_services"):
-			active_nos = [r.service_no for r in self.eb_services if r.service_no and r.is_active]
-			self.eb_consumer_no = ", ".join(active_nos) if active_nos else ""
+		active_nos = [r.service_no for r in (self.get("eb_services") or []) if r.service_no and r.is_active]
+		self.eb_consumer_no = ", ".join(active_nos) if active_nos else ""
 
 	def ensure_cost_center(self):
 		if self.cost_center or not self.owner_company:
@@ -41,4 +40,8 @@ class Property(Document):
 			cc.insert()
 			self.cost_center = cc.name
 		else:
+			if frappe.db.get_value("Cost Center", cc_name, "is_group"):
+				frappe.throw(
+					frappe._("Cost Center {0} is a group and cannot be assigned to a Property.").format(cc_name)
+				)
 			self.cost_center = cc_name

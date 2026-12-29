@@ -107,8 +107,9 @@ def get_indian_tax_pack(fy=None):
 		   LEFT JOIN `tabJournal Entry` je
 		     ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
 		   WHERE gle.company = %s AND gle.is_cancelled = 0
+		     AND gle.voucher_type != 'Period Closing Voucher'
 		     AND gle.posting_date BETWEEN %s AND %s
-		     AND acc.root_type IN ('Income', 'Expense', 'Liability')
+		     AND acc.root_type IN ('Income', 'Expense', 'Liability', 'Asset')
 		   ORDER BY gle.posting_date ASC""",
 		(company, start_dt, end_dt),
 		as_dict=True,
@@ -322,7 +323,7 @@ def download_ca_export_zip(fy=None):
 		["24(a)", "Less: 30% Standard Deduction", "", pack["rental_24a"]["std_deduction_30pct"], ""],
 		["24(b)", "Less: Home Loan Interest", 200000.0, pack["rental_24a"]["home_loan_interest_24b"], ""],
 		["24(a)", "Net Taxable Rental Income", "", pack["rental_24a"]["net_taxable_rent"], ""],
-		["80TTA", "Savings/FD Interest Income", "", pack["interest_income_80tta"], ""],
+		["80TTA", "Savings Account Interest Income", "", pack["interest_income_80tta"], ""],
 	]
 	for s in pack["sections"]:
 		tax_rows.append([s["code"], s["label"], s["cap"] or "No cap", s["amount"], s["eligible"]])
