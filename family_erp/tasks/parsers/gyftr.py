@@ -16,12 +16,15 @@ _BRAND_RE = re.compile(
 _AMOUNT_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _FACE_VAL_RE = re.compile(r"(?:Denomination|Voucher\s*Value|Face\s*Value|MRP)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _DISCOUNT_RE = re.compile(
-	r"(?:Discount|Instant\s*Discount|Cashback|Savings?)\s*[:\-]?\s*(?!up\s+to\b)(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)",
+	r"(?:Discount|Instant\s*Discount|Cashback|Savings?)\s*[:\-]?\s*(?!up\s+to\b)(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)\b(?!\s*%)",
 	re.I,
 )
-_PAID_RE = re.compile(r"(?:Amount\s*Paid|Total\s*Paid|Net\s*Payable|Total\s*Amount|Paid)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?\s*([\d,]+(?:\.\d{1,2})?)", re.I)
+_PAID_RE = re.compile(
+	r"(?:(?:Amount\s*Paid|Total\s*Paid|Net\s*Payable|Total\s*Amount)\s*[:\-]?\s*(?:₹|Rs\.?|INR)?|Paid\s*[:\-]?\s*(?:₹|Rs\.?|INR))\s*([\d,]+(?:\.\d{1,2})?)",
+	re.I,
+)
 _MULTI_VOUCHER_RE = re.compile(
-	r"([A-Za-z0-9 &.+/\-'()]+?)\s+Code\s+\S+\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
+	r"([A-Za-z0-9 &.+/\-'()]{1,120}?)\s+Code\s+\S+\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
 	r"(?:\s+(PIN|Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?"
 	r"(?:\s+(Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
 	re.I,
@@ -101,7 +104,7 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 		total_disc = _to_float(disc_m.group(1)) if disc_m else 0.0
 		total_paid = _to_float(paid_m.group(1)) if paid_m else 0.0
 		if total_paid > 0 and total_paid < total_face:
-			if total_disc <= 0:
+			if total_disc <= 0 or abs((total_face - total_disc) - total_paid) > 0.01:
 				total_disc = round(total_face - total_paid, 2)
 		elif total_disc > 0 and total_disc < total_face:
 			total_paid = round(total_face - total_disc, 2)

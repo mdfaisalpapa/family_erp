@@ -94,7 +94,7 @@ def get_financial_ratios():
 	bill_params = [company]
 	rent_agg = frappe.db.sql(
 		f"""SELECT COALESCE(SUM(tmb.total_amount), 0) AS billed,
-		           COALESCE(SUM(COALESCE(si.outstanding_amount, 0)), 0) AS unpaid
+		           COALESCE(SUM(CASE WHEN si.docstatus = 1 THEN COALESCE(si.outstanding_amount, 0) ELSE 0 END), 0) AS unpaid
 		    FROM `tabTenant Monthly Bill` tmb
 		    LEFT JOIN `tabSales Invoice` si ON si.name = tmb.sales_invoice
 		    WHERE {' AND '.join(bill_where)}""",
@@ -216,9 +216,19 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			entry["units"] = round(entry["units"], 4) if entry["units"] > 0 else 0
 			if lk in by_name:
 				idx = by_name[lk]
-				entry["id"] = items[idx].get("id") or entry["id"]
-				entry["scheme_code"] = items[idx].get("scheme_code") or ""
-				items[idx] = entry
+				prev = items[idx] if isinstance(items[idx], dict) else {}
+				merged = {**prev, **entry}
+				merged["id"] = prev.get("id") or entry["id"]
+				merged["scheme_code"] = prev.get("scheme_code") or entry.get("scheme_code") or ""
+				if prev.get("linked_account"):
+					merged["linked_account"] = prev["linked_account"]
+				if prev.get("institution") and not entry.get("institution"):
+					merged["institution"] = prev["institution"]
+				if prev.get("isin") and not entry.get("isin"):
+					merged["isin"] = prev["isin"]
+				if prev.get("holder") and not entry.get("holder"):
+					merged["holder"] = prev["holder"]
+				items[idx] = merged
 				stats["updated"] += 1
 			else:
 				items.append(entry)

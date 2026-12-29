@@ -14,7 +14,7 @@ def _list_valid_amazon_accounts(company, stream_label):
 	"""Return live Amazon leaf accounts for `stream_label`, skipping reconciliation/initial balance accounts."""
 	accts = frappe.get_all(
 		"Account",
-		filters={"company": company, "is_group": 0, "account_name": ["like", f"%{stream_label}%"]},
+		filters={"company": company, "is_group": 0, "disabled": 0, "root_type": "Asset", "account_name": ["like", f"%{stream_label}%"]},
 		fields=["name", "account_name"],
 	)
 	return sorted(

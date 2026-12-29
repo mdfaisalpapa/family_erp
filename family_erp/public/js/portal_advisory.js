@@ -3,6 +3,7 @@
   const _core = window.FamilyPortalCore || {};
   const esc = _core.esc || ((s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
   const escJs = _core.escJs || ((s) => esc(String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n')));
+  const inr = _core.inr || ((n) => '₹' + Math.round(Number(n || 0)).toLocaleString('en-IN'));
   const getCsrf = _core.getCsrf || (() => (typeof PORTAL_CSRF_TOKEN !== 'undefined' ? PORTAL_CSRF_TOKEN : (window.PORTAL_CSRF_TOKEN || '')));
   const toast = _core.toast || ((msg, type) => { if (typeof window.showToast === 'function') window.showToast(msg, type || 'info'); });
   const _apiUrl = _core.apiUrl || ((u) => {
@@ -15,6 +16,7 @@
 
   let _advCache = null;
   let _advShowAll = false;
+  const _advExpanded = new Set();
 
   function _sevStyle(sev) {
     if (sev === 'high') return 'border-left:3px solid #dc2626;background:rgba(220,38,38,0.04);';
@@ -23,8 +25,68 @@
   }
 
   function _sevBadge(sev, cat) {
-    const bg = sev === 'high' ? 'background:#fef2f2;color:#b91c1c;' : (sev === 'warn' ? 'background:#fffbeb;color:#b45309;' : 'background:#eff6ff;color:#1d4ed8;');
+    const bg = sev === 'high'
+      ? 'background:var(--danger-bg);color:var(--danger-text);'
+      : (sev === 'warn'
+        ? 'background:var(--warning-bg);color:var(--warning-text);'
+        : 'background:rgba(37,99,235,0.14);color:var(--primary,#3b82f6);');
     return `<span class="acct-group-badge" style="${bg}font-size:0.65rem;padding:0.08rem 0.38rem;">${esc(cat)}</span>`;
+  }
+
+  function _metricCell(text, num) {
+    if (!text) return '';
+    if (num === null || num === undefined || Number.isNaN(Number(num))) {
+      return `<span>${esc(text)}</span>`;
+    }
+    const n = Number(num);
+    const col = n >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+    return `<strong style="color:${col};">${esc(text)}</strong>`;
+  }
+
+  function _renderDetailsPanel(details) {
+    if (!details || (!Array.isArray(details.rows) && !details.guide)) return '';
+    const cols = details.columns || [];
+    const rows = details.rows || [];
+    const hasC2 = Boolean(cols[4]);
+    const tblHtml = rows.length ? `
+      <div style="overflow-x:auto;">
+        <table style="width:100%;font-size:0.74rem;border-collapse:collapse;margin-top:0.25rem;">
+          <thead>
+            <tr style="border-bottom:1px solid var(--border-color);color:var(--text-muted);">
+              <th align="left" style="padding:0.28rem 0.35rem;font-weight:600;">${esc(cols[0] || 'Item')}</th>
+              <th align="left" style="padding:0.28rem 0.35rem;font-weight:600;">${esc(cols[1] || 'Member')}</th>
+              <th align="right" style="padding:0.28rem 0.35rem;font-weight:600;">${esc(cols[2] || 'Value')}</th>
+              <th align="right" style="padding:0.28rem 0.35rem;font-weight:600;white-space:nowrap;">${esc(cols[3] || '')}</th>
+              ${hasC2 ? `<th align="right" style="padding:0.28rem 0.35rem;font-weight:600;white-space:nowrap;">${esc(cols[4])}</th>` : ''}
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map((r) => `
+              <tr style="border-bottom:1px solid var(--border-subtle,var(--border-color));">
+                <td style="padding:0.3rem 0.38rem;color:var(--text-main);"><strong>${esc(r.name)}</strong></td>
+                <td style="padding:0.3rem 0.38rem;color:var(--text-muted);white-space:nowrap;">${esc(r.holder || '—')}</td>
+                <td align="right" style="padding:0.3rem 0.38rem;color:${Number(r.value) < 0 ? 'var(--danger-text)' : 'var(--text-main)'};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(r.value))}</td>
+                <td align="right" style="padding:0.3rem 0.38rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${_metricCell(r.c1, r.c1_num)}</td>
+                ${hasC2 ? `<td align="right" style="padding:0.3rem 0.38rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${_metricCell(r.c2, r.c2_num)}</td>` : ''}
+              </tr>`).join('')}
+          </tbody>
+          ${details.total_value ? `
+            <tfoot>
+              <tr>
+                <td colspan="2" style="padding:0.34rem 0.38rem;font-size:0.71rem;color:var(--text-muted);">Total (${rows.length} item${rows.length === 1 ? '' : 's'})</td>
+                <td align="right" style="padding:0.34rem 0.38rem;color:var(--text-main);font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(details.total_value))}</td>
+                <td colspan="${hasC2 ? 2 : 1}"></td>
+              </tr>
+            </tfoot>` : ''}
+        </table>
+      </div>` : '';
+    const guideHtml = details.guide
+      ? `<div style="margin-top:0.45rem;padding:0.45rem 0.6rem;border-radius:6px;background:var(--bg-soft);border:1px solid var(--border-subtle,var(--border-color));font-size:0.72rem;line-height:1.42;color:var(--text-muted);"><strong style="color:var(--text-main);">How to read this:</strong> ${esc(details.guide)}</div>`
+      : '';
+    const noteHtml = details.note
+      ? `<div style="margin-top:0.38rem;padding:0.32rem 0.55rem;border-radius:6px;background:var(--warning-bg);font-size:0.7rem;color:var(--warning-text);line-height:1.38;">${esc(details.note)}</div>`
+      : '';
+    return `<div style="margin-top:0.5rem;padding:0.5rem 0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--card-bg);">${tblHtml}${guideHtml}${noteHtml}</div>`;
   }
 
   function _renderAdvisories() {
@@ -41,20 +103,30 @@
     const canW = Boolean(m.can_write);
     const regime = m.tax_regime || 'New';
 
-    const rowsHtml = shown.map((c) => `
-      <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.6rem;padding:0.55rem 0.7rem;border:1px solid var(--border-color);border-radius:8px;${_sevStyle(c.severity)}">
-        <div style="min-width:0;flex:1 1 auto;">
-          <div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;margin-bottom:0.15rem;">
-            ${_sevBadge(c.severity, c.category)}
-            <strong style="font-size:0.82rem;color:var(--text-main);">${esc(c.title)}</strong>
+    const rowsHtml = shown.map((c) => {
+      const hasDetails = Boolean(c.details && ((c.details.rows && c.details.rows.length) || c.details.guide));
+      const isOpen = hasDetails && _advExpanded.has(c.id);
+      const detCnt = (c.details && c.details.rows && c.details.rows.length) || 0;
+      return `
+      <div style="padding:0.6rem 0.75rem;border:1px solid var(--border-color);border-radius:8px;${_sevStyle(c.severity)}">
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;">
+          <div style="min-width:220px;flex:1 1 260px;">
+            <div style="display:flex;align-items:center;gap:0.38rem;flex-wrap:wrap;margin-bottom:0.2rem;">
+              ${_sevBadge(c.severity, c.category)}
+              <strong style="font-size:0.83rem;color:var(--text-main);">${esc(c.title)}</strong>
+              ${c.disclaimer ? '<span style="font-size:0.63rem;padding:0.06rem 0.34rem;border-radius:4px;border:1px solid var(--border-color);color:var(--text-muted);white-space:nowrap;">Verify with CA</span>' : ''}
+            </div>
+            <div style="font-size:0.75rem;color:var(--text-muted);line-height:1.42;">${esc(c.message)}</div>
           </div>
-          <div style="font-size:0.75rem;color:var(--text-muted);line-height:1.38;">${esc(c.message)}${c.disclaimer ? ' <span style="opacity:0.8;">(Verify with CA.)</span>' : ''}</div>
+          <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+            ${hasDetails ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="toggleAdvisoryDetailsUI('${escJs(c.id)}')">${isOpen ? 'Hide details &#9652;' : `View details${detCnt ? ` (${detCnt})` : ''} &#9662;`}</button>` : ''}
+            ${c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : ''}
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.7rem;color:var(--text-muted);" title="Snooze for 30 days" onclick="dismissHomeAdvisoryUI('${escJs(c.id)}')">&times;</button>` : ''}
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
-          ${c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : ''}
-          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.7rem;color:var(--text-muted);" title="Snooze for 30 days" onclick="dismissHomeAdvisoryUI('${escJs(c.id)}')">&times;</button>` : ''}
-        </div>
-      </div>`).join('');
+        ${isOpen ? _renderDetailsPanel(c.details) : ''}
+      </div>`;
+    }).join('');
 
     el.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
@@ -68,12 +140,19 @@
             <button type="button" class="pill-btn${regime === 'New' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('New')">New Regime</button>
             <button type="button" class="pill-btn${regime === 'Old' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('Old')">Old Regime</button>
           </div>` : ''}
+          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.44rem;font-size:0.68rem;" title="Configure advisory thresholds" onclick="openAdvisorySettingsModal()">Thresholds</button>` : ''}
           ${m.dismissed_count > 0 && canW ? `<button type="button" class="acct-link-btn" style="font-size:0.7rem;color:var(--text-muted);" onclick="restoreHomeAdvisoriesUI()">Reset (${m.dismissed_count})</button>` : ''}
           ${items.length > 4 ? `<button type="button" class="acct-link-btn" style="font-size:0.72rem;font-weight:600;color:var(--primary);" onclick="toggleAdvisoryShowAll()">${_advShowAll ? 'Show top 4' : `Show all (${items.length})`}</button>` : ''}
         </div>
       </div>
-      <div style="display:grid;gap:0.45rem;">${rowsHtml || '<div style="font-size:0.76rem;color:var(--text-muted);">All advisories snoozed. Click Reset to view them again.</div>'}</div>`;
+      <div style="display:grid;gap:0.5rem;">${rowsHtml || '<div style="font-size:0.76rem;color:var(--text-muted);">All advisories snoozed. Click Reset to view them again.</div>'}</div>`;
   }
+
+  window.toggleAdvisoryDetailsUI = function (id) {
+    if (_advExpanded.has(id)) _advExpanded.delete(id);
+    else _advExpanded.add(id);
+    _renderAdvisories();
+  };
 
   window.loadHomeAdvisories = async function () {
     const el = document.getElementById('home-smart-advisory-card');
@@ -96,7 +175,8 @@
     if (tab && typeof window.showTab === 'function') window.showTab(tab);
     if (subtab) {
       setTimeout(() => {
-        const pill = document.querySelector(`.sub-pill[data-subtab="${subtab}"]`);
+        const escAttr = (window.CSS && CSS.escape) ? CSS.escape(subtab) : String(subtab).replace(/["\\]/g, '\\$&');
+        const pill = document.querySelector(`.sub-pill[data-subtab="${escAttr}"]`);
         if (typeof window.showSubTab === 'function') window.showSubTab(tab, subtab, pill);
       }, 50);
     }
@@ -138,6 +218,79 @@
       const j = await r.json();
       if (r.ok && !j.exc) { toast(`Switched to ${regime} Regime`, 'info'); loadHomeAdvisories(); }
     } catch (_) {}
+  };
+
+  window.openAdvisorySettingsModal = async function () {
+    let s = {};
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_advisory_settings'), { credentials: 'same-origin' });
+      const j = await r.json();
+      s = (j.message && j.message.settings) || {};
+    } catch (_) {}
+    let modal = document.getElementById('advisory-settings-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'advisory-settings-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:440px;width:94%;">
+      <div class="modal-header"><h3>Smart Advisory Thresholds</h3><button type="button" class="modal-close" onclick="document.getElementById('advisory-settings-modal').classList.remove('open')">&times;</button></div>
+      <form onsubmit="saveAdvisorySettingsUI(event)" style="display:grid;gap:0.55rem;">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>Cash Min (mo)</label><input id="adv-op-min" type="number" step="0.5" min="0.5" class="form-control" value="${esc(s.op_min_months ?? 1)}"></div>
+          <div class="form-field"><label>Target (mo)</label><input id="adv-op-tgt" type="number" step="0.5" min="0.5" class="form-control" value="${esc(s.op_target_months ?? 2)}"></div>
+          <div class="form-field"><label>Max (mo)</label><input id="adv-op-max" type="number" step="0.5" min="1" class="form-control" value="${esc(s.op_max_months ?? 2.5)}"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>Emergency Target (mo)</label><input id="adv-em" type="number" step="0.5" min="1" class="form-control" value="${esc(s.emergency_months ?? 6)}"></div>
+          <div class="form-field"><label>Drawdown Alert (%)</label><input id="adv-dd" type="number" step="1" min="10" max="80" class="form-control" value="${esc(s.drawdown_pct ?? 25)}"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>Lag 1Y (%)</label><input id="adv-l1" type="number" step="0.5" min="1" class="form-control" value="${esc(s.lag_1y_pct ?? 5)}"></div>
+          <div class="form-field"><label>Lag 3Y (%)</label><input id="adv-l3" type="number" step="0.5" min="0.5" class="form-control" value="${esc(s.lag_3y_pct ?? 3)}"></div>
+          <div class="form-field"><label>Run-Up 1Y (%)</label><input id="adv-ru" type="number" step="5" min="25" class="form-control" value="${esc(s.runup_1y_pct ?? 80)}"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.35rem;">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('advisory-settings-modal').classList.remove('open')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </form>
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.saveAdvisorySettingsUI = async function (ev) {
+    ev.preventDefault();
+    const payload = {
+      op_min_months: document.getElementById('adv-op-min').value,
+      op_target_months: document.getElementById('adv-op-tgt').value,
+      op_max_months: document.getElementById('adv-op-max').value,
+      emergency_months: document.getElementById('adv-em').value,
+      drawdown_pct: document.getElementById('adv-dd').value,
+      lag_1y_pct: document.getElementById('adv-l1').value,
+      lag_3y_pct: document.getElementById('adv-l3').value,
+      runup_1y_pct: document.getElementById('adv-ru').value,
+    };
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_advisory_settings'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ settings_json: JSON.stringify(payload) }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) {
+        document.getElementById('advisory-settings-modal').classList.remove('open');
+        toast('Advisory thresholds saved', 'success');
+        loadHomeAdvisories();
+      } else {
+        toast('Failed to save thresholds', 'error');
+      }
+    } catch (_) {
+      toast('Network error saving thresholds', 'error');
+    }
   };
 
   document.addEventListener('DOMContentLoaded', () => {

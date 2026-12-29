@@ -148,6 +148,7 @@ after_install = "family_erp.setup.install.after_install"
 # Permissions evaluated in scripted ways
 
 permission_query_conditions = {
+	"Family Group": "family_erp.setup.tenant_permissions.family_group_query_conditions",
 	"Family Rule Group": "family_erp.setup.tenant_permissions.rule_group_query_conditions",
 	"Family Automation Rule": "family_erp.setup.tenant_permissions.automation_rule_query_conditions",
 	"Property": "family_erp.setup.tenant_permissions.property_query_conditions",
@@ -160,6 +161,7 @@ permission_query_conditions = {
 }
 
 has_permission = {
+	"Family Group": "family_erp.setup.tenant_permissions.family_group_has_permission",
 	"Family Rule Group": "family_erp.setup.tenant_permissions.rule_has_permission",
 	"Family Automation Rule": "family_erp.setup.tenant_permissions.rule_has_permission",
 	"Property": "family_erp.setup.tenant_permissions.property_has_permission",
@@ -228,7 +230,8 @@ scheduler_events = {
 		"family_erp.tasks.email_statements.poll_and_import_alerts"
 	],
 	"daily": [
-		"family_erp.recurring.run_daily_recurring_transactions"
+		"family_erp.recurring.run_daily_recurring_transactions",
+		"family_erp.api.portfolio_perf.run_daily_holdings_refresh",
 	],
 	"weekly": [
 		"family_erp.tasks.digest.send_weekly_digest"

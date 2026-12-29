@@ -639,6 +639,7 @@ def rerun_rules_on_pending():
 	updated = 0
 	skipped = 0
 	for log_name in log_names:
+		frappe.db.sql("SELECT name FROM `tabEmail Statement Log` WHERE name = %s FOR UPDATE", (log_name,))
 		log_doc = frappe.get_doc("Email Statement Log", log_name)
 		changed = False
 		for row in log_doc.staged_rows:
@@ -806,7 +807,9 @@ def find_transfer_je_matches(days_window=3):
 			          ROUND(jea.credit_in_account_currency, 2) AS cr
 			   FROM `tabJournal Entry` je
 			   INNER JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
+			   INNER JOIN `tabAccount` acc ON acc.name = jea.account
 			   WHERE je.company = %s AND je.docstatus = 1
+			     AND acc.root_type IN ('Asset', 'Liability')
 			     AND je.posting_date BETWEEN %s AND %s
 			     AND (jea.debit_in_account_currency > 0 OR jea.credit_in_account_currency > 0)
 			   ORDER BY je.posting_date DESC

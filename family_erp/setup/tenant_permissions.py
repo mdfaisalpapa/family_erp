@@ -99,7 +99,21 @@ def get_property_accessible_companies(user=None):
 	allowed = set(_user_global_companies(u))
 	if PROPERTY_MANAGER_ROLE in roles:
 		for gname in get_family_groups_for_user(user=u):
-			allowed.update(get_group_companies(gname))
+			fg_head = frappe.db.get_value("Family Group", gname, "head_user")
+			has_pm_role_in_group = fg_head == u or bool(
+				frappe.db.exists(
+					"Family Group Member",
+					{
+						"parent": gname,
+						"parenttype": "Family Group",
+						"user": u,
+						"status": "Active",
+						"role": ["in", ["Property Manager", "Head"]],
+					},
+				)
+			)
+			if has_pm_role_in_group:
+				allowed.update(get_group_companies(gname))
 		# Also honor explicit company-scoped User Permissions assigned to this Property Manager
 		allowed.update(_user_scoped_property_companies(u))
 	return sorted(allowed)
@@ -115,9 +129,9 @@ def has_group_property_access(user=None, company=None):
 	roles = set(frappe.get_roles(u))
 	if PROPERTY_MANAGER_ROLE not in roles:
 		return False
-	if not company:
-		return True
 	allowed = get_property_accessible_companies(u)
+	if not company:
+		return allowed is None or bool(allowed)
 	return allowed is None or company in allowed
 
 
@@ -208,6 +222,32 @@ def rule_group_query_conditions(user=None):
 
 def automation_rule_query_conditions(user=None):
 	return _group_query_condition("Family Automation Rule", user)
+
+
+def family_group_query_conditions(user=None):
+	u = user or frappe.session.user
+	if not u or u == "Guest":
+		return "1=0"
+	if _is_system_manager(u):
+		return ""
+	allowed_groups = get_user_allowed_family_groups(u)
+	if allowed_groups is None:
+		return ""
+	if not allowed_groups:
+		return "1=0"
+	return f"`tabFamily Group`.`name` IN ({_sql_in_list(sorted(allowed_groups))})"
+
+
+def family_group_has_permission(doc, ptype=None, user=None):
+	u = user or frappe.session.user
+	if not u or u == "Guest":
+		return False
+	if _is_system_manager(u):
+		return True
+	allowed_groups = get_user_allowed_family_groups(u)
+	if allowed_groups is None:
+		return True
+	return bool(getattr(doc, "name", None) and doc.name in allowed_groups)
 
 
 def property_query_conditions(user=None):

@@ -45,8 +45,8 @@ def _current_fy(d_obj):
 	return f"FY {y}-{str(y + 1)[-2:]}", f"{y}-04-01", f"{y + 1}-03-31"
 
 
-def _add(cards, aid, severity, category, title, message, action_label="", tab="", subtab="", score=50, disclaimer=False):
-	cards.append({
+def _add(cards, aid, severity, category, title, message, action_label="", tab="", subtab="", score=50, disclaimer=False, details=None):
+	card = {
 		"id": aid,
 		"severity": severity,  # "high" | "warn" | "info"
 		"category": category,
@@ -57,7 +57,10 @@ def _add(cards, aid, severity, category, title, message, action_label="", tab=""
 		"subtab": subtab,
 		"score": score,
 		"disclaimer": bool(disclaimer),
-	})
+	}
+	if details:
+		card["details"] = details
+	cards.append(card)
 
 
 def _tax_new_regime(taxable):
@@ -148,6 +151,410 @@ def _compute_regime_advice(tp):
 	}
 
 
+def _is_non_equity_mf(name):
+	low = str(name or "").strip().lower()
+	return any(
+		k in low
+		for k in (
+			"arbitrage", "arbfd", "ar f", "liquid", "overnight", "short term", "stf",
+			"sdf", "debt", "gilt", "money market", "ultra short", "low duration",
+			"gold", "g etf", "fof", "conservative", "savings fund",
+		)
+	)
+
+
+DEFAULT_ADVISORY_SETTINGS = {
+	"op_min_months": 1.0,
+	"op_target_months": 2.0,
+	"op_max_months": 2.5,
+	"emergency_months": 6.0,
+	"lag_1y_pct": 5.0,
+	"lag_3y_pct": 3.0,
+	"drawdown_pct": 25.0,
+	"runup_1y_pct": 80.0,
+}
+
+
+def _settings_key(company):
+	return f"family_advisory_settings::{company}"
+
+
+def _clamp_advisory_settings(raw):
+	src = raw if isinstance(raw, dict) else {}
+	def _num(k, lo, hi):
+		v = flt(src.get(k, DEFAULT_ADVISORY_SETTINGS[k]))
+		return round(max(lo, min(hi, v)), 2)
+	op_min = _num("op_min_months", 0.5, 6.0)
+	op_target = max(op_min, _num("op_target_months", 0.5, 12.0))
+	op_max = max(op_target, _num("op_max_months", 1.0, 18.0))
+	return {
+		"op_min_months": op_min,
+		"op_target_months": op_target,
+		"op_max_months": op_max,
+		"emergency_months": _num("emergency_months", 1.0, 24.0),
+		"lag_1y_pct": _num("lag_1y_pct", 1.0, 50.0),
+		"lag_3y_pct": _num("lag_3y_pct", 0.5, 30.0),
+		"drawdown_pct": _num("drawdown_pct", 10.0, 80.0),
+		"runup_1y_pct": _num("runup_1y_pct", 25.0, 500.0),
+	}
+
+
+def _load_advisory_settings(company):
+	raw = frappe.db.get_default(_settings_key(company)) or "{}"
+	try:
+		return _clamp_advisory_settings(json.loads(raw))
+	except Exception:
+		return dict(DEFAULT_ADVISORY_SETTINGS)
+
+
+def _is_regular_mf_plan(name):
+	s = str(name or "").strip().lower()
+	if not s or "direct" in s or re.search(r"\bdir\b|\bdp\b|\bd-grow", s):
+		return False
+	return bool(re.search(r"\bregular\b|\breg\b", s))
+
+
+def _evaluate_cash_position(total_bank, liquid_mf_val, avg_monthly_exp, cc_owed=0.0, cfg=None):
+	"""Pure helper returning optimal savings-bank & emergency-fund status metrics (net of CC dues)."""
+	s = _clamp_advisory_settings(cfg)
+	gross_bank = max(0.0, flt(total_bank))
+	cc = max(0.0, flt(cc_owed))
+	bank = round(max(0.0, gross_bank - cc), 2)
+	lmf = max(0.0, flt(liquid_mf_val))
+	mexp = max(0.0, flt(avg_monthly_exp))
+	if mexp <= 0:
+		return None
+	op_min = round(mexp * s["op_min_months"], 0)
+	op_target = round(mexp * s["op_target_months"], 0)
+	op_max = round(mexp * s["op_max_months"], 0)
+	em_target = round(mexp * s["emergency_months"], 0)
+	em_total = round(bank + lmf, 2)
+	bank_months = round(bank / mexp, 1)
+	em_months = round(em_total / mexp, 1)
+	excess_bank = round(max(0.0, bank - op_target), 0) if bank > op_max else 0.0
+	bank_shortfall = round(max(0.0, op_min - bank), 0) if bank < op_min else 0.0
+	em_shortfall = round(max(0.0, em_target - em_total), 0) if em_total < em_target else 0.0
+	return {
+		"gross_bank": round(gross_bank, 2),
+		"cc_owed": round(cc, 2),
+		"bank": bank,
+		"liquid_mf": round(lmf, 2),
+		"emergency_total": em_total,
+		"avg_monthly_exp": round(mexp, 2),
+		"op_min": op_min,
+		"op_target": op_target,
+		"op_max": op_max,
+		"em_target": em_target,
+		"bank_months": bank_months,
+		"em_months": em_months,
+		"excess_bank": excess_bank,
+		"bank_shortfall": bank_shortfall,
+		"em_shortfall": em_shortfall,
+		"est_annual_upside": round(excess_bank * 0.035, 0) if excess_bank > 0 else 0.0,
+		"cfg": s,
+	}
+
+
+def _compute_forward_30d_cashflow(company, t_d):
+	"""Estimate next 30-day Bank inflows/outflows from active Family Recurring Rules & Leases."""
+	end_d = add_days(t_d, 30)
+	inflow = 0.0
+	outflow = 0.0
+	try:
+		if frappe.db.exists("DocType", "Family Recurring Rule"):
+			rules = frappe.get_all(
+				"Family Recurring Rule",
+				filters={"company": company, "is_active": 1, "next_run_date": ["between", [str(t_d), str(end_d)]]},
+				fields=["tx_type", "amount", "from_account", "to_account"],
+			)
+			for r in rules:
+				amt = flt(r.amount)
+				if amt <= 0:
+					continue
+				fr_l = str(r.from_account or "").lower()
+				to_l = str(r.to_account or "").lower()
+				if r.tx_type == "Income" and to_l.startswith("bank -"):
+					inflow += amt
+				elif r.tx_type == "Transfer":
+					if to_l.startswith("bank -") and not fr_l.startswith("bank -"):
+						inflow += amt
+					elif fr_l.startswith("bank -") and not to_l.startswith("bank -"):
+						outflow += amt
+				elif r.tx_type == "Expense" and fr_l.startswith("bank -"):
+					outflow += amt
+	except Exception:
+		pass
+	try:
+		if frappe.db.exists("DocType", "Lease Agreement"):
+			leases = frappe.get_all(
+				"Lease Agreement",
+				filters={"owner_company": company, "status": "Active"},
+				fields=["monthly_rent"],
+			)
+			inflow += sum(flt(l.monthly_rent) for l in leases if flt(l.monthly_rent) > 0)
+	except Exception:
+		pass
+	return {"inflow": round(inflow, 2), "outflow": round(outflow, 2), "net": round(inflow - outflow, 2)}
+
+
+def _add_portfolio_perf_advisories(cards, company, holdings, cfg=None):
+	"""Add Nifty 50 benchmark, 200-DMA/52W drawdown, sharp run-up, Regular-plan & overlap cards from cached perf."""
+	s = _clamp_advisory_settings(cfg)
+	raw_cache = frappe.db.get_default(f"family_holdings_perf::{company}") or ""
+	if not raw_cache:
+		return
+	try:
+		cached = json.loads(raw_cache)
+		mbk = (cached or {}).get("market_by_key") or {}
+	except Exception:
+		return
+	if not isinstance(mbk, dict) or not mbk:
+		return
+
+	bm = mbk.get("bm:^NSEI") or {}
+	bm_1y = bm.get("y1_pct")
+	bm_3y_cagr = bm.get("y3_cagr_pct")
+
+	laggards = []
+	drawdowns = []
+	runups = []
+	regular_mfs = []
+	by_isin_holders = {}
+
+	for h in holdings:
+		if not isinstance(h, dict):
+			continue
+		isin = str(h.get("isin") or "").strip().upper()
+		holder = str(h.get("holder") or "").strip()
+		mval = flt(h.get("current_value"))
+		name = str(h.get("name") or isin or "Holding").strip()
+		cls = str(h.get("asset_class") or "")
+		if isin and holder and mval > 0 and cls == "Mutual Fund":
+			by_isin_holders.setdefault(isin, {"name": name, "holders": set(), "val": 0.0})
+			by_isin_holders[isin]["holders"].add(holder)
+			by_isin_holders[isin]["val"] += mval
+		if cls == "Mutual Fund" and mval >= 1000 and _is_regular_mf_plan(name):
+			regular_mfs.append((name, holder, mval))
+
+		# Respect explicit corporate-action / demerger override set on holding
+		if str(h.get("perf_exclude_reason") or "").strip():
+			continue
+
+		code = str(h.get("scheme_code") or "").strip()
+		ticker = str(h.get("ticker") or "").strip().upper()
+		mkey = f"mf:{code}" if code.isdigit() else (f"st:{ticker}" if ticker else "")
+		pf = mbk.get(mkey) or {}
+		if not pf or mval < 1000:
+			continue
+
+		is_eq_like = (cls == "Stocks") or (cls == "Mutual Fund" and not _is_non_equity_mf(name))
+		# 1. Persistent underperformer vs Nifty 50 (lagging on BOTH 1Y and 3Y CAGR)
+		if is_eq_like and bm_1y is not None and bm_3y_cagr is not None:
+			h1 = pf.get("y1_pct")
+			h3c = pf.get("y3_cagr_pct")
+			if h1 is not None and h3c is not None:
+				lag1 = flt(bm_1y) - flt(h1)
+				lag3 = flt(bm_3y_cagr) - flt(h3c)
+				if lag1 >= s["lag_1y_pct"] and lag3 >= s["lag_3y_pct"]:
+					laggards.append((lag1 + lag3, name, holder, cls, ticker, mval, flt(h1), flt(h3c)))
+
+		# 2. Deep 52W drawdown & below 200-DMA (stocks)
+		if cls == "Stocks":
+			dd = pf.get("drawdown_52w_pct")
+			dma = pf.get("below_dma200_pct")
+			if dd is not None and flt(dd) <= -s["drawdown_pct"] and dma is not None and flt(dma) < 0:
+				drawdowns.append((abs(flt(dd)), name, holder, ticker, mval, flt(dd), flt(dma)))
+			# 3. Sharp 1Y run-up (partial profit-booking / rebalance watchlist)
+			y1 = pf.get("y1_pct")
+			if y1 is not None and flt(y1) >= s["runup_1y_pct"] and mval >= 10000:
+				runups.append((flt(y1), name, holder, ticker, mval, flt(y1), pf.get("y3_cagr_pct")))
+
+	if regular_mfs:
+		tot_reg = round(sum(x[2] for x in regular_mfs), 2)
+		est_fee = round(tot_reg * 0.0075, 0)
+		_add(
+			cards,
+			"mf_regular_plans",
+			"warn",
+			"Fees",
+			f"{len(regular_mfs)} Regular MF plan(s) costing extra fees (₹{tot_reg:,.0f})",
+			f"Switching to Direct plans typically saves ~0.5–1% expense ratio (~₹{est_fee:,.0f}/yr on ₹{tot_reg:,.0f}). Check exit load & tax before switching.",
+			action_label="Open Holdings",
+			tab="accounts",
+			subtab="accounts-holdings",
+			score=75,
+			disclaimer=True,
+			details={
+				"columns": ["Fund", "Investor", "Value", "Plan", "Est. Fee Drag"],
+				"rows": [
+					{"name": x[0], "holder": x[1] or "—", "value": round(x[2], 2), "c1": "Regular", "c1_num": -1, "c2": f"~₹{x[2] * 0.0075:,.0f}/yr", "c2_num": None}
+					for x in regular_mfs
+				],
+				"total_value": tot_reg,
+				"guide": "Direct mutual fund plans have no distributor commission and generally outperform identical Regular plans over time.",
+			},
+		)
+
+	if laggards:
+		laggards.sort(key=lambda x: -x[0])
+		tot_lag_val = round(sum(x[5] for x in laggards), 2)
+		has_tmpv = any(x[4] == "TMPV.NS" for x in laggards)
+		mf_cnt = sum(1 for x in laggards if x[3] == "Mutual Fund")
+		st_cnt = sum(1 for x in laggards if x[3] == "Stocks")
+		scope_lbl = "stocks" if (st_cnt and not mf_cnt) else ("mutual funds" if (mf_cnt and not st_cnt) else "holdings")
+		rows = [
+			{
+				"name": x[1],
+				"holder": x[2] or "—",
+				"value": round(x[5], 2),
+				"c1": f"{x[6]:+.1f}%",
+				"c1_num": x[6],
+				"c2": f"{x[7]:+.1f}%",
+				"c2_num": x[7],
+			}
+			for x in laggards
+		]
+		_add(
+			cards,
+			f"perf_laggards_{len(laggards)}",
+			"warn",
+			"Watchlist",
+			f"{len(laggards)} {scope_lbl} lagging Nifty 50 (total ₹{tot_lag_val:,.0f})",
+			f"All {len(laggards)} trailed Nifty 50 (1Y {flt(bm_1y):+.1f}%, 3Y CAGR {flt(bm_3y_cagr):+.1f}%) over both 1-year and 3-year periods. Click View details for the full list.",
+			action_label="Open Holdings",
+			tab="accounts",
+			subtab="accounts-holdings",
+			score=79,
+			disclaimer=True,
+			details={
+				"columns": ["Holding", "Investor", "Value", "1Y Return", "3Y CAGR"],
+				"rows": rows,
+				"total_value": tot_lag_val,
+				"guide": (
+					"Nifty 50 is the market benchmark. Only equity holdings lagging it by >5% over 1Y AND >3%/yr over 3Y are flagged, "
+					"so temporary dips are ignored. Before switching/selling, review company fundamentals, exit load (if MF), and STCG/LTCG tax."
+				),
+				"note": (
+					"Note: TMPV.NS (TATA MOTORS) historical drop includes the late-2025 commercial vehicle demerger (TMCV.NS split off separately)."
+					if has_tmpv else ""
+				),
+			},
+		)
+
+	if drawdowns:
+		drawdowns.sort(key=lambda x: -x[0])
+		tot_dd_val = round(sum(x[4] for x in drawdowns), 2)
+		has_tmpv = any(x[3] == "TMPV.NS" for x in drawdowns)
+		rows = [
+			{
+				"name": x[1],
+				"holder": x[2] or "—",
+				"value": round(x[4], 2),
+				"c1": f"{x[5]:.0f}%",
+				"c1_num": x[5],
+				"c2": f"{x[6]:.0f}%",
+				"c2_num": x[6],
+			}
+			for x in drawdowns
+		]
+		_add(
+			cards,
+			"stocks_52w_drawdown",
+			"warn",
+			"Watchlist",
+			f"{len(drawdowns)} stock(s) down >25% from 52W high (total ₹{tot_dd_val:,.0f})",
+			"Trading well below their 12-month peak and 200-day average. Click View details to review each stock and your options.",
+			action_label="Review Stocks",
+			tab="accounts",
+			subtab="accounts-holdings",
+			score=73,
+			disclaimer=True,
+			details={
+				"columns": ["Stock", "Investor", "Value", "Off 52W High", "vs 200-DMA"],
+				"rows": rows,
+				"total_value": tot_dd_val,
+				"guide": (
+					"52W High = highest price in the last 12 months. 200-DMA = average closing price over ~10 months (below it signals a downtrend). "
+					"Options: Hold (if business is intact), Average down (add only with high conviction), or Tax-loss harvest (sell before 31 Mar to offset gains once buy price is set)."
+				),
+				"note": (
+					"Note: TMPV.NS (TATA MOTORS) looks artificially down due to the demerger of its commercial vehicles business (TMCV.NS)."
+					if has_tmpv else ""
+				),
+			},
+		)
+
+	if runups:
+		runups.sort(key=lambda x: -x[0])
+		tot_ru_val = round(sum(x[4] for x in runups), 2)
+		rows = [
+			{
+				"name": x[1],
+				"holder": x[2] or "—",
+				"value": round(x[4], 2),
+				"c1": f"{x[5]:+.1f}%",
+				"c1_num": x[5],
+				"c2": f"{flt(x[6]):+.1f}%" if x[6] is not None else "—",
+				"c2_num": flt(x[6]) if x[6] is not None else None,
+			}
+			for x in runups
+		]
+		_add(
+			cards,
+			"stocks_rebalance_runup",
+			"info",
+			"Rebalance",
+			f"{len(runups)} sharp winner(s) up >80% in 1Y (total ₹{tot_ru_val:,.0f})",
+			"Strong rallies can overweight a single stock in your portfolio. Review if partial profit-booking makes sense.",
+			action_label="Review Stocks",
+			tab="accounts",
+			subtab="accounts-holdings",
+			score=57,
+			disclaimer=True,
+			details={
+				"columns": ["Stock", "Investor", "Value", "1Y Return", "3Y CAGR"],
+				"rows": rows,
+				"total_value": tot_ru_val,
+				"guide": "Trimming part of an outsized winner back to your target allocation locks in gains and reduces single-stock risk (check LTCG/STCG tax first).",
+			},
+		)
+
+	overlaps = [v for v in by_isin_holders.values() if len(v["holders"]) >= 2 and v["val"] >= 50000]
+	if overlaps:
+		overlaps.sort(key=lambda x: -x["val"])
+		tot_ov_val = round(sum(v["val"] for v in overlaps), 2)
+		rows = [
+			{
+				"name": v["name"],
+				"holder": ", ".join(sorted(v["holders"])),
+				"value": round(v["val"], 2),
+				"c1": f"{len(v['holders'])} members",
+				"c1_num": None,
+				"c2": "",
+				"c2_num": None,
+			}
+			for v in overlaps
+		]
+		_add(
+			cards,
+			"mf_household_overlap",
+			"info",
+			"Portfolio",
+			f"{len(overlaps)} mutual fund(s) held across multiple members (₹{tot_ov_val:,.0f})",
+			"Combined household exposure is concentrated in the same scheme(s). Expand details to see the breakdown.",
+			action_label="Open Holdings",
+			tab="accounts",
+			subtab="accounts-holdings",
+			score=40,
+			details={
+				"columns": ["Fund", "Members", "Combined Value", "Overlap", ""],
+				"rows": rows,
+				"total_value": tot_ov_val,
+				"guide": "Holding the same fund across family accounts is fine intentionally (e.g., separate PAN LTCG limits), just watch combined AMC/fund exposure.",
+			},
+		)
+
+
 @frappe.whitelist()
 def get_home_advisories(tax_regime=None):
 	"""Return prioritized, dismissible Smart Advisory cards for the active portal company."""
@@ -162,6 +569,7 @@ def get_home_advisories(tax_regime=None):
 		regime = "New"
 
 	dismissed = _load_active_dismissals(company)
+	adv_cfg = _load_advisory_settings(company)
 	cards = []
 
 	# 1. Holdings, Concentration, Cost-Basis, Tax-Loss & Debt-vs-Arbitrage checks
@@ -197,6 +605,21 @@ def get_home_advisories(tax_regime=None):
 		if loss_rows:
 			tot_loss = round(sum(flt(h.get("cost_basis")) - flt(h.get("current_value")) for h in loss_rows), 2)
 			if tot_loss >= 1000:
+				tl_rows = sorted(
+					[
+						{
+							"name": str(h.get("name") or h.get("isin") or "Holding"),
+							"holder": str(h.get("holder") or "—"),
+							"value": round(flt(h.get("current_value")), 2),
+							"c1": f"-₹{(flt(h.get('cost_basis')) - flt(h.get('current_value'))):,.0f}",
+							"c1_num": flt(h.get("current_value")) - flt(h.get("cost_basis")),
+							"c2": f"{((flt(h.get('current_value')) - flt(h.get('cost_basis'))) / flt(h.get('cost_basis')) * 100.0):.1f}%",
+							"c2_num": flt(h.get("current_value")) - flt(h.get("cost_basis")),
+						}
+						for h in loss_rows
+					],
+					key=lambda r: r["c1_num"],
+				)
 				_add(
 					cards,
 					f"tax_loss_harvest_{fy_label}",
@@ -209,6 +632,12 @@ def get_home_advisories(tax_regime=None):
 					subtab="accounts-holdings",
 					score=86 if is_q4 else 62,
 					disclaimer=True,
+					details={
+						"columns": ["Holding", "Investor", "Current Value", "Loss ₹", "Loss %"],
+						"rows": tl_rows,
+						"total_value": round(sum(r["value"] for r in tl_rows), 2),
+						"guide": "Selling losing holdings before 31 March books a loss that can offset realized capital gains in the same FY (STCL offsets STCG/LTCG; LTCL offsets LTCG).",
+					},
 				)
 
 		# 1c. Single-stock concentration per holder
@@ -259,6 +688,12 @@ def get_home_advisories(tax_regime=None):
 					score=55,
 					disclaimer=True,
 				)
+
+		# 1e. Performance watchlist vs Nifty 50 + 200-DMA drawdown + sharp run-up + overlap
+		try:
+			_add_portfolio_perf_advisories(cards, company, holdings, cfg=adv_cfg)
+		except Exception:
+			frappe.logger("family_erp").warning(f"Advisory perf check failed: {frappe.get_traceback()}")
 
 	# 2. Sec 112A ₹1.25L Equity LTCG Exemption Headroom (per PAN / holder)
 	try:
@@ -331,6 +766,19 @@ def get_home_advisories(tax_regime=None):
 			reg_cmp = _compute_regime_advice(tp)
 			if reg_cmp:
 				rec = reg_cmp["recommended"]
+				reg_details = {
+					"columns": ["Metric", "Regime", "Amount", "Note", ""],
+					"rows": [
+						{"name": "Estimated FY Gross Income", "holder": "Both", "value": round(reg_cmp["gross_income"], 2), "c1": fy_label, "c1_num": None, "c2": "", "c2_num": None},
+						{"name": "Deductions Claimed (80C/80D/etc.)", "holder": "Old", "value": round(reg_cmp["deductions_old"], 2), "c1": "Not in New", "c1_num": None, "c2": "", "c2_num": None},
+						{"name": "Estimated Tax (New Regime)", "holder": "New", "value": round(reg_cmp["tax_new"], 2), "c1": "Best" if rec == "New" else "", "c1_num": 1 if rec == "New" else None, "c2": "", "c2_num": None},
+						{"name": "Estimated Tax (Old Regime)", "holder": "Old", "value": round(reg_cmp["tax_old"], 2), "c1": "Best" if rec == "Old" else "", "c1_num": 1 if rec == "Old" else None, "c2": "", "c2_num": None},
+					],
+					"guide": (
+						f"Estimated savings: ~₹{reg_cmp['savings']:,.0f} by choosing {rec} Regime."
+						+ (f" Old Regime needs ~₹{reg_cmp['extra_deductions_for_old']:,.0f} extra deductions to break even." if reg_cmp.get("extra_deductions_for_old", 0) >= 1000 and rec == "New" else "")
+					),
+				}
 				if rec == "New":
 					extra_txt = (
 						f" Old needs ~₹{reg_cmp['extra_deductions_for_old']:,.0f} more deductions to break even."
@@ -349,6 +797,7 @@ def get_home_advisories(tax_regime=None):
 						subtab="tax-pack",
 						score=89 if is_q4 else 76,
 						disclaimer=True,
+						details=reg_details,
 					)
 				elif rec == "Old":
 					_add(
@@ -363,6 +812,7 @@ def get_home_advisories(tax_regime=None):
 						subtab="tax-pack",
 						score=91 if is_q4 else 78,
 						disclaimer=True,
+						details=reg_details,
 					)
 				else:
 					_add(
@@ -377,6 +827,7 @@ def get_home_advisories(tax_regime=None):
 						subtab="tax-pack",
 						score=54,
 						disclaimer=True,
+						details=reg_details,
 					)
 
 			if regime == "Old":
@@ -401,50 +852,189 @@ def get_home_advisories(tax_regime=None):
 	except Exception:
 		pass
 
-	# 4. Idle Savings Cash Alert (> ₹3,00,000 in a single non-clearing Bank account)
-	try:
-		bank_rows = frappe.db.sql(
-			"""SELECT acc.name, acc.account_name, ROUND(SUM(gle.debit - gle.credit), 2) AS bal
-			   FROM `tabGL Entry` gle
-			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
-			   WHERE gle.company = %s AND gle.is_cancelled = 0
-			     AND acc.account_type = 'Bank' AND acc.is_group = 0 AND acc.disabled = 0
-			   GROUP BY acc.name, acc.account_name
-			   HAVING bal >= 300000
-			   ORDER BY bal DESC
-			   LIMIT 2""",
-			(company,),
-			as_dict=True,
-		)
-		for b in bank_rows:
-			if _is_clearing_account_name(b.account_name or b.name):
-				continue
-			short = str(b.account_name or b.name).replace("Bank - ", "").strip()
-			_add(
-				cards,
-				f"idle_cash_{b.name}",
-				"info",
-				"Cash Yield",
-				f"Idle cash in {short}: ₹{flt(b.bal):,.0f}",
-				"Beyond your emergency buffer, excess savings (~3%) may earn better post-tax yield in an Arbitrage fund, Liquid fund, or FD.",
-				action_label="View Accounts",
-				tab="accounts",
-				subtab="accounts-all",
-				score=58,
-			)
-	except Exception:
-		pass
-
-	# 5. Credit Card Utilization (>30%) & Due Soon (<=5d)
+	# Fetch Credit Card cycle balances once (used for Cash Yield reserve & Utilization checks)
+	cc_data = {}
+	cc_owed_total = 0.0
 	try:
 		from family_erp.api.planning import get_credit_card_cycles
 
 		cc_data = get_credit_card_cycles(company=company) or {}
+		cc_owed_total = round(
+			sum(max(0.0, flt(card.get("current_owed") or 0)) for card in (cc_data.get("cards") or [])),
+			2,
+		)
+	except Exception:
+		pass
+
+	# 4. Optimal Cash / Bank Balance & Emergency Reserve Advisory (net of Credit Card dues)
+	try:
+		bank_rows = frappe.db.sql(
+			"""SELECT acc.name, acc.account_name, acc.account_type, acc.parent_account,
+			          ROUND(SUM(gle.debit - gle.credit), 2) AS bal
+			   FROM `tabGL Entry` gle
+			   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+			   WHERE gle.company = %s AND gle.is_cancelled = 0
+			     AND acc.account_type IN ('Bank', 'Cash') AND acc.is_group = 0 AND acc.disabled = 0
+			     AND (LOWER(acc.parent_account) LIKE 'bank accounts%%' OR LOWER(acc.parent_account) LIKE 'cash in hand%%')
+			   GROUP BY acc.name, acc.account_name, acc.account_type, acc.parent_account
+			   ORDER BY bal DESC""",
+			(company,),
+			as_dict=True,
+		)
+		non_clear = [b for b in bank_rows if not _is_clearing_account_name(b.account_name or b.name)]
+		total_bank = round(sum(flt(b.bal) for b in non_clear), 2)
+
+		exp_start = str(add_days(t_d, -90))
+		exp_90d = flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
+				   FROM `tabGL Entry` gle
+				   INNER JOIN `tabAccount` acc ON acc.name = gle.account
+				   WHERE gle.company = %s AND gle.is_cancelled = 0
+				     AND acc.root_type = 'Expense'
+				     AND gle.posting_date BETWEEN %s AND %s""",
+				(company, exp_start, str(t_d)),
+			)[0][0]
+		)
+		avg_monthly_exp = round(max(0.0, exp_90d / 3.0), 2)
+		liquid_mf_val = round(
+			sum(
+				flt(h.get("current_value"))
+				for h in holdings
+				if isinstance(h, dict)
+				and h.get("asset_class") == "Mutual Fund"
+				and any(
+					k in str(h.get("name") or "").lower()
+					for k in ("arbitrage", "arbfd", "ar f", "liquid", "overnight", "short term", "stf", "sdf", "money market")
+				)
+			),
+			2,
+		)
+
+		pos = _evaluate_cash_position(total_bank, liquid_mf_val, avg_monthly_exp, cc_owed=cc_owed_total, cfg=adv_cfg)
+		fwd = _compute_forward_30d_cashflow(company, t_d)
+		bank_bal_map = {b.name: flt(b.bal) for b in non_clear}
+		if pos:
+			cash_rows = [
+				{
+					"name": str(b.account_name or b.name).replace("Bank - ", "").replace("Cash - ", "").strip(),
+					"holder": "Cash" if str(b.account_type or "").lower() == "cash" or "cash in hand" in str(b.parent_account or "").lower() else "Bank",
+					"value": round(flt(b.bal), 2),
+					"c1": f"{(flt(b.bal) / pos['avg_monthly_exp']):.1f} mo",
+					"c1_num": flt(b.bal) if flt(b.bal) < 0 else None,
+					"c2": f"{(flt(b.bal) / pos['gross_bank'] * 100.0):.0f}%" if pos["gross_bank"] > 0 else "—",
+					"c2_num": None,
+				}
+				for b in non_clear
+				if abs(flt(b.bal)) >= 1000
+			]
+			if pos["cc_owed"] >= 1:
+				cash_rows.append({
+					"name": "Less: Credit Card Dues (reserved)",
+					"holder": "CC Dues",
+					"value": -round(pos["cc_owed"], 2),
+					"c1": f"-{(pos['cc_owed'] / pos['avg_monthly_exp']):.1f} mo",
+					"c1_num": -pos["cc_owed"],
+					"c2": "—",
+					"c2_num": None,
+				})
+			cc_note = f" Net of ₹{pos['cc_owed']:,.0f} unpaid credit card dues (gross Bank/Cash ₹{pos['gross_bank']:,.0f})." if pos["cc_owed"] >= 1 else ""
+			fwd_note = (
+				f" Est. next 30d recurring/lease cash flow: +₹{fwd['inflow']:,.0f} in / -₹{fwd['outflow']:,.0f} out (net {fwd['net']:+,.0f})."
+				if (fwd["inflow"] > 0 or fwd["outflow"] > 0) else ""
+			)
+			cash_details = {
+				"columns": ["Account", "Type", "Balance", "Months", "Share"],
+				"rows": cash_rows,
+				"total_value": pos["bank"],
+				"guide": (
+					f"90-day avg monthly spend: ₹{pos['avg_monthly_exp']:,.0f}.{cc_note}{fwd_note} "
+					f"Healthy operating buffer in Bank/Cash: ₹{pos['op_min']:,.0f}–₹{pos['op_target']:,.0f} ({pos['cfg']['op_min_months']:g}–{pos['cfg']['op_target_months']:g}× spend). "
+					f"Emergency pool (Net Free Cash + Arbitrage/Liquid/STF MFs): ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo vs {pos['cfg']['emergency_months']:g} mo target ₹{pos['em_target']:,.0f})."
+				),
+			}
+			if pos["bank_shortfall"] >= 10000:
+				_add(
+					cards,
+					"optimal_cash_low",
+					"warn",
+					"Liquidity",
+					f"Low bank cash: ₹{pos['bank']:,.0f} net ({pos['bank_months']} mo spend)",
+					f"After reserving ₹{pos['cc_owed']:,.0f} credit card dues, keep at least ₹{pos['op_min']:,.0f}–₹{pos['op_target']:,.0f} in bank accounts (shortfall ~₹{pos['bank_shortfall']:,.0f}).",
+					action_label="View Accounts",
+					tab="accounts",
+					subtab="accounts-all",
+					score=83,
+					details=cash_details,
+				)
+			elif pos["excess_bank"] >= 100000:
+				_add(
+					cards,
+					"optimal_cash_excess",
+					"info",
+					"Cash Yield",
+					f"Excess idle bank cash: ~₹{pos['excess_bank']:,.0f} above optimal",
+					f"Net free Bank/Cash is ₹{pos['bank']:,.0f} ({pos['bank_months']} mo spend, after ₹{pos['cc_owed']:,.0f} CC dues) vs optimal ₹{pos['op_min']:,.0f}–₹{pos['op_target']:,.0f}. Shifting excess to Arbitrage/Liquid/FD could add ~₹{pos['est_annual_upside']:,.0f}/yr (~3.5% spread).",
+					action_label="View Accounts",
+					tab="accounts",
+					subtab="accounts-all",
+					score=66,
+					disclaimer=True,
+					details=cash_details,
+				)
+			else:
+				_add(
+					cards,
+					"optimal_cash_healthy",
+					"info",
+					"Cash Yield",
+					f"Optimal bank cash: ₹{pos['bank']:,.0f} net ({pos['bank_months']} mo spend)",
+					f"After reserving ₹{pos['cc_owed']:,.0f} CC dues, cash is within the healthy 1–2.5× operating range. Total emergency reserve (incl. liquid MFs): ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo).",
+					action_label="View Accounts",
+					tab="accounts",
+					subtab="accounts-all",
+					score=22,
+					details=cash_details,
+				)
+
+			if pos["em_shortfall"] >= 25000:
+				_add(
+					cards,
+					"emergency_fund_gap",
+					"warn",
+					"Liquidity",
+					f"Emergency reserve below 6 mo: ₹{pos['em_shortfall']:,.0f} short",
+					f"Net free Bank/Cash (₹{pos['bank']:,.0f}) + Arbitrage/Liquid/STF MFs (₹{pos['liquid_mf']:,.0f}) = ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo vs 6 mo target ₹{pos['em_target']:,.0f} at ₹{pos['avg_monthly_exp']:,.0f}/mo).",
+					action_label="View Holdings",
+					tab="accounts",
+					subtab="accounts-holdings",
+					score=71,
+				)
+	except Exception:
+		frappe.logger("family_erp").warning(f"Advisory cash check failed: {frappe.get_traceback()}")
+
+	# 5. Credit Card Utilization (>30%) & Per-Account Auto-Debit Readiness
+	try:
 		cc_cfg = json.loads(frappe.db.get_default(f"family_cc_settings::{company}") or "{}")
 		for card in cc_data.get("cards") or []:
 			acct = card.get("account") or ""
-			lim = flt((cc_cfg.get(acct) or {}).get("credit_limit") or card.get("credit_limit") or 0)
+			cfg_row = cc_cfg.get(acct) or {}
+			lim = flt(cfg_row.get("credit_limit") or cfg_row.get("limit") or card.get("credit_limit") or 0)
 			owed = flt(card.get("current_owed") or 0)
+			pay_acct = str(cfg_row.get("pay_account") or "").strip()
+			if pay_acct and owed >= 1000 and pay_acct in bank_bal_map and bank_bal_map[pay_acct] < owed:
+				_add(
+					cards,
+					f"cc_shortfall_{acct}",
+					"high",
+					"Credit Cards",
+					f"Auto-debit risk: {card.get('account_name') or acct}",
+					f"{pay_acct} has ₹{bank_bal_map[pay_acct]:,.0f}, below card balance ₹{owed:,.0f}. Top up before due date to avoid bounce/interest.",
+					action_label="Credit Cards",
+					tab="accounts",
+					subtab="accounts-cards",
+					score=93,
+				)
 			if lim > 0 and owed > 0:
 				util = (owed / lim) * 100.0
 				if util >= 30.0:
@@ -470,12 +1060,12 @@ def get_home_advisories(tax_regime=None):
 		ln_res = get_loans() or {}
 		high_loans = [
 			l for l in (ln_res.get("loans") or [])
-			if flt(l.get("current_balance")) > 50000 and flt(l.get("annual_rate") or l.get("implied_rate")) >= 8.5
+			if flt(l.get("principal") or l.get("live_balance")) > 50000 and flt(l.get("annual_rate") or l.get("implied_rate")) >= 8.5
 		]
 		if high_loans:
 			top_ln = max(high_loans, key=lambda x: flt(x.get("annual_rate") or x.get("implied_rate")))
 			roi = flt(top_ln.get("annual_rate") or top_ln.get("implied_rate"))
-			bal = flt(top_ln.get("current_balance"))
+			bal = flt(top_ln.get("principal") or top_ln.get("live_balance"))
 			ann_int = round(bal * (roi / 100.0), 0)
 			_add(
 				cards,
@@ -496,7 +1086,7 @@ def get_home_advisories(tax_regime=None):
 	try:
 		from family_erp.api.insights import get_upcoming_due
 
-		dues = (get_upcoming_due(days=7, company=company) or {}).get("items") or []
+		dues = (get_upcoming_due(days_ahead=7, company=company) or {}).get("items") or []
 		overdue = [d for d in dues if d.get("overdue")]
 		if overdue:
 			ov_amt = round(sum(flt(d.get("amount")) for d in overdue), 2)
@@ -512,6 +1102,43 @@ def get_home_advisories(tax_regime=None):
 				subtab=overdue[0].get("subtab") or "",
 				score=96,
 			)
+	except Exception:
+		pass
+
+	# 8. Database Backup Freshness Check (alerts only if latest DB backup > 3 days old or missing)
+	try:
+		import os
+		import time as _time
+
+		bdir = frappe.get_site_path("private", "backups")
+		db_files = [
+			os.path.join(bdir, fn)
+			for fn in (os.listdir(bdir) if os.path.isdir(bdir) else [])
+			if fn.endswith("database.sql.gz") or fn.endswith("database.sql")
+		]
+		if not db_files:
+			_add(
+				cards,
+				"backup_missing",
+				"warn",
+				"System",
+				"No local database backup found",
+				"Run `bench backup` or enable scheduled backups to protect your ledger data.",
+				score=70,
+			)
+		else:
+			newest = max(os.path.getmtime(p) for p in db_files)
+			age_days = (_time.time() - newest) / 86400.0
+			if age_days > 3.0:
+				_add(
+					cards,
+					"backup_stale",
+					"warn",
+					"System",
+					f"Last database backup is {int(age_days)} day(s) old",
+					"Verify your automated backup cron so recent statement imports are safely backed up.",
+					score=70,
+				)
 	except Exception:
 		pass
 
@@ -568,3 +1195,20 @@ def set_advisory_tax_regime(regime):
 		frappe.throw(_("Regime must be 'New' or 'Old'."))
 	frappe.db.set_default(_regime_key(company), val)
 	return {"ok": True, "tax_regime": val}
+
+
+@frappe.whitelist()
+def get_advisory_settings():
+	company, can_write = _resolve_portal_company()
+	return {"ok": True, "can_write": can_write, "settings": _load_advisory_settings(company)}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_advisory_settings(settings_json):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	raw = json.loads(settings_json) if isinstance(settings_json, str) else (settings_json or {})
+	cleaned = _clamp_advisory_settings(raw)
+	frappe.db.set_default(_settings_key(company), json.dumps(cleaned))
+	return {"ok": True, "settings": cleaned}

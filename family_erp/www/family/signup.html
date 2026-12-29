@@ -40,7 +40,7 @@
     </div>
 
     {% if invite_group_name %}
-      <div class="banner">You've been invited to join <strong>{{ invite_group_name }}</strong>.</div>
+      <div class="banner">You've been invited to join <strong>{{ invite_group_name | e }}</strong>.</div>
     {% elif invite_code %}
       <div class="banner" style="background:#fef2f2;color:#b91c1c;border-color:#fecaca;">This invite link is invalid or disabled.</div>
     {% endif %}
@@ -52,9 +52,9 @@
       <a class="btn btn-primary" href="/login?redirect-to={{ (('/family/signup?invite=' + invite_code) if invite_code else '/family/signup') | urlencode }}">Sign In to Continue</a>
       <a class="btn btn-outline" href="/family">Back to Portal</a>
     {% else %}
-      <p style="font-size:0.8rem;color:var(--muted);margin:0 0 0.5rem;">Signed in as <strong>{{ user_name or user }}</strong> ({{ user }})</p>
+      <p style="font-size:0.8rem;color:var(--muted);margin:0 0 0.5rem;">Signed in as <strong>{{ (user_name or user) | e }}</strong> ({{ user | e }})</p>
       {% if existing_group %}
-        <div class="banner">You are already a member of <strong>{{ existing_group }}</strong>.</div>
+        <div class="banner">You are already a member of <strong>{{ existing_group | e }}</strong>.</div>
       {% endif %}
 
       <div class="tabs">
@@ -80,7 +80,7 @@
       <form id="f-join" style="{% if not invite_code %}display:none;{% endif %}" onsubmit="submitJoin(event)">
         <div class="field">
           <label for="j-code">Invite Code *</label>
-          <input type="text" id="j-code" value="{{ invite_code }}" placeholder="Paste invite code" required>
+          <input type="text" id="j-code" value="{{ invite_code | e }}" placeholder="Paste invite code" required>
         </div>
         <div class="field">
           <label for="j-co">Your Personal Company Name (optional)</label>

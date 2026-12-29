@@ -212,12 +212,7 @@ def update_recurring_rule(name, **kwargs):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
-	if not name or not frappe.db.exists("Family Recurring Rule", name):
-		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
-
-	doc = frappe.get_doc("Family Recurring Rule", name)
-	if doc.company != company:
-		frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+	doc = _get_company_recurring_rule(name, require_write=True, for_update=True)
 
 	for key, val in kwargs.items():
 		if key not in RECURRING_EDITABLE_FIELDS:
@@ -281,12 +276,7 @@ def toggle_recurring_rule(name, is_active=None):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
-	if not name or not frappe.db.exists("Family Recurring Rule", name):
-		frappe.throw(_("Recurring Rule '{0}' does not exist.").format(name))
-
-	doc = frappe.get_doc("Family Recurring Rule", name)
-	if doc.company != company:
-		frappe.throw(_("Recurring Rule does not belong to Company '{0}'.").format(company), frappe.PermissionError)
+	doc = _get_company_recurring_rule(name, require_write=True, for_update=True)
 
 	doc.is_active = (0 if cint(doc.is_active) else 1) if is_active is None else cint(is_active)
 	doc.flags.ignore_permissions = True
@@ -341,6 +331,23 @@ def run_recurring_rule_now(name):
 		frappe.throw(_("Recurring Rule has passed its end date ({0}).").format(doc.end_date))
 	if cint(doc.max_occurrences) > 0 and cint(doc.repetitions_done) >= cint(doc.max_occurrences):
 		frappe.throw(_("Recurring Rule has reached its maximum occurrences ({0}).").format(doc.max_occurrences))
+	import json as _json
+	fo_raw = frappe.db.get_default(f"family_forecast_only_rules::{doc.company}")
+	if fo_raw:
+		try:
+			fo_list = _json.loads(fo_raw) if isinstance(fo_raw, str) else fo_raw
+			if isinstance(fo_list, list) and doc.name in fo_list:
+				frappe.throw(_("This rule is marked Forecast-Only and cannot post transactions."))
+		except (ValueError, TypeError):
+			frappe.throw(_("Unable to verify Forecast-Only status for this rule; please retry."))
+	if (
+		doc.last_run_date
+		and getdate(doc.last_run_date) == getdate(run_dt)
+		and doc.last_created_doctype
+		and doc.last_created_docname
+		and frappe.db.exists({"doctype": doc.last_created_doctype, "name": doc.last_created_docname, "docstatus": ["!=", 2]})
+	):
+		frappe.throw(_("This recurring rule already ran today ({0} {1}).").format(doc.last_created_doctype, doc.last_created_docname))
 
 	anchor_day = getdate(doc.start_date).day if doc.start_date else None
 	created_doctype, created_name = execute_recurring_rule(doc, posting_date=run_dt)

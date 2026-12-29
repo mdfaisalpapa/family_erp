@@ -20,11 +20,10 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('message', (event) => {
@@ -42,15 +41,15 @@ self.addEventListener('fetch', (event) => {
   if (!STATIC_PATH_SET.has(url.pathname)) return;
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
+    caches.match(req, { ignoreSearch: true }).then((cached) => {
+      const net = fetch(req).then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
+          caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, clone)).catch(() => {});
         }
         return res;
-      });
+      }).catch(() => cached || Response.error());
+      return cached || net;
     })
   );
 });

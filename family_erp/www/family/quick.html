@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Quick Expense — {{ company }}</title>
+  <title>Quick Expense — {{ company | e }}</title>
   <link rel="manifest" href="/family/manifest.json">
   <meta name="theme-color" content="#1e3a8a">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -101,18 +101,18 @@
 <body>
   <div class="card">
     <h1>Quick Expense</h1>
-    <div class="sub">{{ company }} &middot; 3-second mobile logger</div>
+    <div class="sub">{{ company | e }} &middot; 3-second mobile logger</div>
     {% if can_write %}
     <form id="qf" onsubmit="saveQuick(event)">
       <label for="q-amt">Amount (&#8377;)</label>
       <input id="q-amt" type="number" step="0.01" min="0.01" inputmode="decimal" enterkeyhint="next" placeholder="0.00" required autofocus>
       <label for="q-to">Category</label>
       <select id="q-to" required>
-        {% for a in expense_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
+        {% for a in expense_accounts %}<option value="{{ a.name | e }}">{{ a.account_name | e }}</option>{% endfor %}
       </select>
       <label for="q-from">Paid From</label>
       <select id="q-from" required>
-        {% for a in bank_accounts %}<option value="{{ a.name }}">{{ a.account_name }}</option>{% endfor %}
+        {% for a in bank_accounts %}<option value="{{ a.name | e }}">{{ a.account_name | e }}</option>{% endfor %}
       </select>
       <label for="q-desc">Note (optional)</label>
       <input id="q-desc" type="text" enterkeyhint="done" placeholder="e.g. Chai, Auto, Veggies">
@@ -138,6 +138,7 @@
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': {{ csrf_token | tojson }} },
           credentials: 'same-origin',
           body: JSON.stringify({
+            company: {{ company | tojson }},
             tx_type: 'Expense',
             amount: document.getElementById('q-amt').value,
             from_account: document.getElementById('q-from').value,

@@ -41,9 +41,9 @@ class TestNewFeatures(unittest.TestCase):
 		html = """
 		<html><body>
 		<p>Dear Customer, Please find your Instant Voucher details below:</p>
-		<p>Amazon Fresh E-Gift Card Code ABC123 Value 2000 PIN 6014867391878411 Valid Till 17 Dec 2027 ,
+		<p>Amazon Fresh E-Gift Card Code ABC123 Value 2000 PIN 6014000000000001 Valid Till 17 Dec 2027 ,
 		For Important Instructions Click Here</p>
-		<p>Zepto E-Gift Card Code ZEP999 Value 1000 PIN 262754 Valid Till 31 Dec 2027 ,
+		<p>Zepto E-Gift Card Code ZEP999 Value 1000 PIN 100001 Valid Till 31 Dec 2027 ,
 		For Important Instructions Click Here</p>
 		</body></html>
 		"""
@@ -56,12 +56,12 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(vouchers[0]["brand"], "Amazon Fresh E-Gift Card")
 		self.assertEqual(vouchers[0]["amount"], 2000.0)
 		self.assertTrue(vouchers[0]["reference_no"].startswith("PINSHA:"))
-		self.assertNotIn("6014867391878411", vouchers[0]["reference_no"])
+		self.assertNotIn("6014000000000001", vouchers[0]["reference_no"])
 		self.assertEqual(vouchers[0]["voucher_ref_id"], vouchers[0]["reference_no"])
 		self.assertEqual(vouchers[1]["brand"], "Zepto E-Gift Card")
 		self.assertEqual(vouchers[1]["amount"], 1000.0)
 		self.assertTrue(vouchers[1]["reference_no"].startswith("PINSHA:"))
-		self.assertNotIn("262754", vouchers[1]["reference_no"])
+		self.assertNotIn("100001", vouchers[1]["reference_no"])
 
 	def test_audit_fixes_regressions(self):
 		from types import SimpleNamespace
@@ -132,14 +132,14 @@ class TestNewFeatures(unittest.TestCase):
 
 		body = (
 			"Please find your instant voucher details. "
-			"Amazon Gift Card Code XYZ1 Value 2000 Reference ID 6014880782409145 Valid Till 11 Jun 2027 "
-			"Amazon E-Gift Card Code XYZ2 Value 250 GCID 6014880782988003 Valid Till 17 Nov 2026"
+			"Amazon Gift Card Code XYZ1 Value 2000 Reference ID 6014000000000002 Valid Till 11 Jun 2027 "
+			"Amazon E-Gift Card Code XYZ2 Value 250 GCID 6014000000000003 Valid Till 17 Nov 2026"
 		)
 		vouchers = parse_gyftr_email_vouchers(subject="GyFTR", body=body, tx_date="2026-06-11")
 		self.assertEqual(len(vouchers), 2)
-		self.assertEqual(vouchers[0]["reference_no"], "6014880782409145")
+		self.assertEqual(vouchers[0]["reference_no"], "6014000000000002")
 		self.assertEqual(vouchers[0]["brand"], "Amazon Gift Card")
-		self.assertEqual(vouchers[1]["reference_no"], "6014880782988003")
+		self.assertEqual(vouchers[1]["reference_no"], "6014000000000003")
 		self.assertEqual(vouchers[1]["brand"], "Amazon E-Gift Card")
 
 	def test_merge_row_note_preserves_sticky_prefixes(self):
@@ -340,36 +340,36 @@ class TestNewFeatures(unittest.TestCase):
 				"Your bill payment transaction through SBI Unipay has been successfully processed. "
 				"Biller Name: HDFC Credit Card Transaction Amount : 943.00 "
 				"Transaction Date : 21-12-2026 06:41:25 AM "
-				"Transaction reference No.: SB41635555A4FD6AME77 "
+				"Transaction reference No.: SB000000000000000001 "
 				"For any queries please write to us at support.unipay@sbi.co.in."
 			),
-			to_address="mdfaisalpapa@gmail.com",
+			to_address="parent@example.com",
 		)
 		self.assertEqual(ok["status"], "Success")
 		self.assertEqual(ok["tx_date"], "2026-12-21")
 		self.assertEqual(ok["amount"], 943.0)
 		self.assertEqual(ok["biller_name"], "HDFC Credit Card")
-		self.assertEqual(ok["reference_no"], "SB41635555A4FD6AME77")
+		self.assertEqual(ok["reference_no"], "SB000000000000000001")
 
 		fail = parse_sbi_unipay_email(
 			subject="SBI Unipay - Bill Payment Failure Notification",
 			body=(
 				"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
-				"Your transaction of Rs. 50000 for HDFC Credit Card under reference no. SB416335AB04F973M43A is Failed."
+				"Your transaction of Rs. 50000 for HDFC Credit Card under reference no. SB000000000000000002 is Failed."
 			),
 			received_on="2026-12-01",
 		)
 		self.assertEqual(fail["status"], "Failed")
-		self.assertEqual(fail["reference_no"], "SB416335AB04F973M43A")
+		self.assertEqual(fail["reference_no"], "SB000000000000000002")
 
 		banks = ["Bank - SBI Faisal - FH", "Bank - SBI Saba - FH", "Bank - SBI Ibbu - FH"]
 		sample_map = {
-			"saba.frims@gmail.com": "Bank - SBI Saba",
-			"md.ibrahim.bin.faisal@gmail.com": "Bank - SBI Ibbu",
+			"spouse@example.com": "Bank - SBI Saba",
+			"member@example.com": "Bank - SBI Ibbu",
 			"faisal": "Bank - SBI Faisal",
 		}
-		self.assertEqual(match_unipay_from_account(banks, recipient_email="saba.frims@gmail.com", custom_map=sample_map), "Bank - SBI Saba - FH")
-		self.assertEqual(match_unipay_from_account(banks, recipient_email="md.ibrahim.bin.faisal@gmail.com", custom_map=sample_map), "Bank - SBI Ibbu - FH")
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="spouse@example.com", custom_map=sample_map), "Bank - SBI Saba - FH")
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="member@example.com", custom_map=sample_map), "Bank - SBI Ibbu - FH")
 		self.assertEqual(match_unipay_from_account(banks, outer_subject="SBI Faisal UNIPAY Bulk Transactions", custom_map=sample_map), "Bank - SBI Faisal - FH")
 
 		cards = [
@@ -387,23 +387,23 @@ class TestNewFeatures(unittest.TestCase):
 
 		from family_erp.tasks.parsers.sbi_unipay import parse_sbi_unipay_attachments
 		inline_bulk = (
-			"From: donotreply.bbps@alerts.sbi.bank.in To: saba.frims@gmail.com "
+			"From: donotreply.bbps@alerts.sbi.bank.in To: spouse@example.com "
 			"Subject: SBI Unipay - Bill Payment Success notification Date: Wed, 02 Dec 2026 06:46:00 +0530 "
 			"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
 			"Biller Name: Kotak Mahindra Bank Credit Card Transaction Amount : 13618.44 "
-			"Transaction Date : 02-12-2026 06:46:00 AM Transaction reference No.: SB416336BEC650A0M2EB "
+			"Transaction Date : 02-12-2026 06:46:00 AM Transaction reference No.: SB000000000000000003 "
 			"Best Regards, SBI Unipay "
-			"From: donotreply.bbps@alerts.sbi.bank.in To: saba.frims@gmail.com "
+			"From: donotreply.bbps@alerts.sbi.bank.in To: spouse@example.com "
 			"Subject: SBI Unipay - Bill Payment Failure Notification Date: Wed, 02 Dec 2026 06:22:10 +0530 "
 			"Dear Customer, Thank you for choosing SBI UNIPAY Services. "
-			"Your transaction of Rs. 13618.44 for Kotak Mahindra Bank Credit Card under reference no. SB416336625EC191M6AB is Failed."
+			"Your transaction of Rs. 13618.44 for Kotak Mahindra Bank Credit Card under reference no. SB000000000000000004 is Failed."
 		)
 		s_items, f_items = parse_sbi_unipay_attachments([], outer_subject="Bulk", body=inline_bulk)
 		self.assertEqual(len(s_items), 1)
-		self.assertEqual(s_items[0]["reference_no"], "SB416336BEC650A0M2EB")
-		self.assertEqual(s_items[0]["recipient_email"], "saba.frims@gmail.com")
+		self.assertEqual(s_items[0]["reference_no"], "SB000000000000000003")
+		self.assertEqual(s_items[0]["recipient_email"], "spouse@example.com")
 		self.assertEqual(len(f_items), 1)
-		self.assertEqual(f_items[0]["reference_no"], "SB416336625EC191M6AB")
+		self.assertEqual(f_items[0]["reference_no"], "SB000000000000000004")
 
 	def test_ledger_events_hooks(self):
 		from types import SimpleNamespace
@@ -411,6 +411,7 @@ class TestNewFeatures(unittest.TestCase):
 		from family_erp.utils import ledger_events
 
 		mock_frappe = MagicMock()
+		mock_frappe.get_all.return_value = ["user@example.com"]
 		with patch.object(ledger_events, "frappe", mock_frappe):
 			ft = SimpleNamespace(
 				doctype="Family Transaction",
@@ -422,6 +423,8 @@ class TestNewFeatures(unittest.TestCase):
 			ledger_events.on_ledger_doc_change(ft, "on_submit")
 			self.assertEqual(mock_frappe.cache.set_value.call_count, 2)
 			self.assertEqual(mock_frappe.publish_realtime.call_count, 2)
+			for c in mock_frappe.publish_realtime.call_args_list:
+				self.assertEqual(c.kwargs.get("user"), "user@example.com")
 			keys = {c.args[0] for c in mock_frappe.cache.set_value.call_args_list}
 			self.assertEqual(keys, {"family_ledger_version::Faisal Household", "family_ledger_version::Farida Begum"})
 			mock_frappe.cache.get_value.return_value = "123456789"
@@ -540,10 +543,10 @@ class TestNewFeatures(unittest.TestCase):
 		)
 		from family_erp.api import strategic
 
-		# Wrapped 12-char ISIN across lines (observed in Saba's HDFC SDF statement)
+		# Wrapped 12-char ISIN across lines (observed in MF statement)
 		fake_page = MagicMock()
 		fake_page.extract_text.return_value = (
-			"BO ID: 1208870097209321\nPAN number: BNUPS4765C\n"
+			"BO ID: 1200000000000001\nPAN number: ABCDE1234F\n"
 			"HOLDINGS BALANCE\nAs on 31-10-2026\n"
 			"INF179K01YM HDFC SDF D-GROW 8468.61 8468.61 0.00 0.00 0.00 0.00 0.00 0.00 35.28 298772.60\n"
 			"7\n298772.60\nTotal\n"
@@ -558,7 +561,7 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(tchs["holdings"][0]["current_value"], 298772.6)
 
 		self.assertTrue(is_groww_statement_message(subject="Groww Bulk Statements"))
-		self.assertTrue(is_groww_statement_message(attachments=[{"filename": "tchs_1208870053397810_NOVEMBER.pdf"}]))
+		self.assertTrue(is_groww_statement_message(attachments=[{"filename": "tchs_1200000000000002_NOVEMBER.pdf"}]))
 		self.assertFalse(is_groww_statement_message(subject="Swiggy Order", from_address="noreply@swiggy.in"))
 
 		wb = openpyxl.Workbook()
@@ -678,3 +681,424 @@ class TestNewFeatures(unittest.TestCase):
 
 		with patch.object(es_mod, "get_group_settings_for_company", return_value=fake_fg):
 			self.assertEqual(es_mod._get_company_forwarders("Faisal Household"), ["fwd@example.com"])
+
+	def test_cams_cas_parser_wrapped_isins_and_modes(self):
+		from family_erp.tasks.parsers.cams import parse_cams_cas_text
+
+		pages = [
+			"Consolidated Account Statement\n"
+			"01-Apr-2025 To 31-Mar-2026\n"
+			"Folio No: 1000000001 PAN: ABCDE1234F KYC: OK\n"
+			"B02GZ-Aditya Birla Sun Life ELSS Tax Saver Fund - Direct Plan (Non-Demat) - ISIN: INF209K01UN8(Advisor: Registrar : CAMS\n"
+			"Closing Unit Balance: 1,398.414 NAV on 31-Mar-2026: INR 60.97 Total Cost Value: 44,500.00 Market Value on 31-Mar-2026: INR 85,261.30\n"
+			"Folio No: 10000002 / 01 PAN: ABCDE1234F KYC: OK\n"
+			"HSTOGT-HDFC Short Term Fund - Direct Plan - Growth (Non-Demat) - ISIN: INF179K01 Registrar : CAMS\n"
+			"YM7(Advisor: INZ000208032)\n"
+			"Closing Unit Balance: 6,071.472 NAV on 31-Mar-2026: INR 34.3596 Total Cost Value: 200,000.00 Market Value on 31-Mar-2026: INR 208,613.35\n",
+			"Folio No: 10000003 / 02 PAN: ABCDE1234F PAN: OK\n"
+			"P8009-ICICI Prudential Short Term Fund - Direct Plan (Demat) - ISIN: INF109K013N Registrar : CAMS\n"
+			"3(Advisor: INZ000208032)\n"
+			"Closing Unit Balance: 1,488.776 NAV on 31-Mar-2026: INR 68.4524 Total Cost Value: 100,000.00 Market Value on 31-Mar-2026: INR 101,910.29\n"
+			"Folio No: 10000000004 / 0 PAN: ABCDE1234F KYC: OK\n"
+			"166OFDGG-quant Mid Cap Fund - Direct Plan (Non Demat) - ISIN: INF966L01887(Advisor: INZ000208032) Registrar :\n"
+			"KFINTECH\n"
+			"Closing Unit Balance: 206.948 NAV on 31-Mar-2026: INR 212.3571 Total Cost Value: 50,000.00 Market Value on 31-Mar-2026: INR 43,946.88\n",
+		]
+		res = parse_cams_cas_text(pages)
+		self.assertEqual(res["period_from"], "2025-04-01")
+		self.assertEqual(res["period_to"], "2026-03-31")
+		self.assertEqual(len(res["schemes"]), 4)
+		by_isin = {s["isin"]: s for s in res["schemes"]}
+		self.assertEqual(set(by_isin.keys()), {"INF209K01UN8", "INF179K01YM7", "INF109K013N3", "INF966L01887"})
+		self.assertEqual(by_isin["INF209K01UN8"]["advisor"], "")
+		self.assertEqual(by_isin["INF209K01UN8"]["mode"], "Non-Demat")
+		self.assertEqual(by_isin["INF179K01YM7"]["registrar"], "CAMS")
+		self.assertEqual(by_isin["INF109K013N3"]["mode"], "Demat")
+		self.assertEqual(by_isin["INF966L01887"]["registrar"], "KFINTECH")
+		self.assertEqual(by_isin["INF966L01887"]["cost_basis"], 50000.0)
+		self.assertEqual(by_isin["INF966L01887"]["market_value"], 43946.88)
+
+	def test_audit_batch_critical_regressions(self):
+		from types import SimpleNamespace
+		from unittest.mock import MagicMock, patch
+		import frappe
+		import family_erp.api.portal as portal_mod
+		from family_erp.api.portal_common import parse_json_dict, resolve_portal_company
+		from family_erp.tasks.email_statements import _normalize_table_rows, _parse_amount_val
+		from family_erp.tasks.parsers.cams import parse_cams_cas_text
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
+
+		# 1. portal.py imports _is_clearing_account_name
+		self.assertTrue(portal_mod._is_clearing_account_name("Due from Spouse - FH"))
+		self.assertFalse(portal_mod._is_clearing_account_name("HDFC Bank - FH"))
+
+		# 2. parse_json_dict returns {} for non-dict JSON
+		self.assertEqual(parse_json_dict("[1,2,3]"), {})
+		self.assertEqual(parse_json_dict("123"), {})
+		self.assertEqual(parse_json_dict('{"a": 1}'), {"a": 1})
+
+		# 3. resolve_portal_company rejects unauthorized ?company= instead of silent fallback
+		def fake_throw(msg, exc=Exception, **kw):
+			raise exc(msg)
+
+		with (
+			patch.object(frappe, "session", SimpleNamespace(user="a@example.com")),
+			patch.object(frappe, "form_dict", {"company": "Other Co"}),
+			patch.object(frappe, "get_roles", return_value=["Family Portal User"]),
+			patch.object(frappe, "get_all", return_value=["My Co"]),
+			patch("family_erp.utils.family_group.get_head_manageable_companies", return_value=[]),
+			patch.object(frappe, "db", MagicMock(exists=MagicMock(return_value=True))),
+			patch("family_erp.api.portal_common._", side_effect=lambda s: s),
+			patch.object(frappe, "throw", side_effect=fake_throw),
+		):
+			with self.assertRaises(frappe.PermissionError):
+				resolve_portal_company()
+
+		# 4. Debit Amount / Withdrawal Amt. headers do NOT invert to Income
+		rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income")
+		matrix = [
+			["Date", "Narration", "Withdrawal Amt.", "Deposit Amt."],
+			["01/04/2026", "UPI SWIGGY", "500.00", ""],
+			["02/04/2026", "SALARY", "", "50000.00"],
+		]
+		rows = _normalize_table_rows(matrix, rule)
+		self.assertEqual(len(rows), 2)
+		self.assertEqual(rows[0]["tx_type"], "Expense")
+		self.assertEqual(rows[0]["amount"], 500.0)
+		self.assertEqual(rows[1]["tx_type"], "Income")
+		self.assertEqual(rows[1]["amount"], 50000.0)
+
+		# 5. Glued Dr/Cr suffix parsing
+		self.assertEqual(_parse_amount_val("1,200.00Dr"), -1200.0)
+		self.assertEqual(_parse_amount_val("500.00CR"), 500.0)
+
+		# 6. CAMS resets PAN/scheme across folios and handles INR Total Cost Value & ARN-
+		cas_pages = [
+			"\n".join([
+				"Folio No: 111 / 1 PAN: ABCDE1234F KYC: OK",
+				"ABC-Scheme One (Non-Demat) - ISIN: INF179K01YM7(Advisor: ARN-123456) Registrar : CAMS",
+				"Folio No: 222 / 2 KYC: OK",
+				"XYZ-Scheme Two (Non-Demat) - ISIN: INF200K01VD3(Advisor: ARN-999999) Registrar : KFINTECH",
+				"Closing Unit Balance: 10.000 NAV on 01-Apr-2026: INR 100.00 Total Cost Value: INR 900.00 Market Value on 01-Apr-2026: INR 1,000.00",
+			])
+		]
+		cas_res = parse_cams_cas_text(cas_pages)
+		self.assertEqual(len(cas_res["schemes"]), 1)
+		self.assertEqual(cas_res["schemes"][0]["pan"], "")
+		self.assertEqual(cas_res["schemes"][0]["advisor"], "ARN-999999")
+		self.assertEqual(cas_res["schemes"][0]["cost_basis"], 900.0)
+
+		# 7. GyFTR multi-voucher clamps inconsistent discount/paid (no negative amounts)
+		body = (
+			"Amazon Code XXXX1111 Rs. 1000\n"
+			"Swiggy Code YYYY2222 Rs. 1000\n"
+			"Discount Rs. 100\n"
+			"Amount Paid Rs. 100\n"
+		)
+		vouchers = parse_gyftr_email_vouchers("Order Confirmed", body)
+		self.assertTrue(all(v["amount"] >= 0 for v in vouchers))
+
+	def test_audit_pass2_regressions(self):
+		from datetime import date, datetime
+		from types import SimpleNamespace
+		from family_erp.tasks.email_statements import _mark_contra_staged_rows, _split_ref_tokens
+		from family_erp.tasks.parsers.groww import _dmy_to_iso, _num
+		from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers
+		from family_erp.tasks.parsers.sbi_unipay import parse_sbi_unipay_email
+		from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
+		from family_erp.tasks.sbi_loan_summary import _clean_float
+		from family_erp.utils.rules_engine import evaluate_rules
+
+		# 1. GyFTR ignores % discounts and bare year after Paid
+		vs = parse_gyftr_email_vouchers(
+			"Amazon Gift Card",
+			"Denomination Rs. 1000 Discount: 10% Paid 2026",
+		)
+		self.assertEqual(len(vs), 1)
+		self.assertEqual(vs[0]["discount"], 0.0)
+		self.assertEqual(vs[0]["amount"], 1000.0)
+
+		# 2. SBI UniPay footer "in case of payment failed" keeps Success status
+		up = parse_sbi_unipay_email(
+			subject="SBI UniPay Bill Payment Success",
+			body=(
+				"Biller Name: HDFC Card Transaction Amount: Rs. 5,000.00 "
+				"Transaction Date: 01-12-2026 Transaction reference No: UP123456789 "
+				"In case of payment failed, amount will be refunded."
+			),
+		)
+		self.assertIsNotNone(up)
+		self.assertEqual(up["status"], "Success")
+
+		# 3. tx_alerts ignores policy text "refund of any failed" on a debit alert
+		al = parse_tx_alert_email(
+			subject="Debit Alert",
+			body="Rs. 450.00 debited from a/c XX1234 at SWIGGY on 01-12-2026. For refund of any failed txn contact bank.",
+		)
+		self.assertIsNotNone(al)
+		self.assertEqual(al["tx_type"], "Expense")
+
+		# 4. groww handles datetime/date cells and parenthesized negatives
+		self.assertEqual(_dmy_to_iso(datetime(2026, 4, 1, 10, 30)), "2026-04-01")
+		self.assertEqual(_dmy_to_iso(date(2026, 4, 2)), "2026-04-02")
+		self.assertEqual(_num("(1,234.50)"), -1234.5)
+
+		# 5. sbi_loan_summary parses minus after currency prefix
+		self.assertEqual(_clean_float("Rs. -5,000.00"), -5000.0)
+
+		# 6. email_statements _split_ref_tokens preserves spaces inside a ref & _mark_contra scopes by target_account
+		self.assertEqual(_split_ref_tokens("REF 123456, UTR999"), ["REF 123456", "UTR999"])
+		r1 = SimpleNamespace(stage_status="Pending", reference_no="ORD1", orig_tx_type="Expense", tx_type="Expense", amount=500.0, target_account="Bank A", notes="")
+		r2 = SimpleNamespace(stage_status="Pending", reference_no="ORD1", orig_tx_type="Income", tx_type="Income", amount=500.0, target_account="Bank B", notes="")
+		_mark_contra_staged_rows([r1, r2])
+		self.assertEqual(r1.stage_status, "Pending")
+		self.assertEqual(r2.stage_status, "Pending")
+
+		# 7. rules_engine description_is pipe-OR, set_amount rejects inf, skip_transaction halts remaining actions
+		rule = {
+			"name": "r1",
+			"title": "Test",
+			"is_active": 1,
+			"match_all": 1,
+			"stop_processing": 0,
+			"triggers": [{"trigger_type": "description_is", "trigger_value": "swiggy | zomato", "negated": 0}],
+			"actions": [
+				{"action_type": "set_amount", "action_value": "inf"},
+				{"action_type": "skip_transaction", "action_value": ""},
+				{"action_type": "add_tag", "action_value": "should-not-apply"},
+			],
+		}
+		res = evaluate_rules({"description": "ZOMATO", "amount": 250.0, "tags": []}, rules=[rule])
+		self.assertTrue(res["skipped"])
+		self.assertEqual(res["payload"]["amount"], 250.0)
+		self.assertEqual(res["payload"]["tags"], [])
+
+	def test_dp_holding_parser_and_holdings_sync(self):
+		from types import SimpleNamespace
+		from unittest.mock import patch
+		from family_erp.tasks.parsers.dp_holding import parse_dp_holding_text
+		from family_erp.tasks.holdings_sync import (
+			_infer_holder,
+			_resolve_linked_account,
+			is_holdings_rule,
+			upsert_holdings_snapshot,
+		)
+
+		sample_dp = "\n".join([
+			"INDUSIND SECURITIES LIMITED",
+			"Bo ID 13040000 00000001 Status Active",
+			"Name TEST INVESTOR",
+			"Holding Statement As on Date 29-Dec-2026",
+			"SAMPLE STOCK LTD INE001A01001",
+			"10 10 0 0 0 0 0 0 0",
+			"Value (Rs.) : 12500.50",
+			"Total Value of Holding (Prices as on 29-Dec-2026) Rs.12500.50",
+		])
+		parsed = parse_dp_holding_text(sample_dp)
+		self.assertIsNotNone(parsed)
+		self.assertEqual(parsed["bo_id"], "1304000000000001")
+		self.assertEqual(parsed["as_on_date"], "2026-12-29")
+		self.assertEqual(parsed["total_value"], 12500.5)
+		self.assertEqual(len(parsed["holdings"]), 1)
+		self.assertEqual(parsed["holdings"][0]["isin"], "INE001A01001")
+		self.assertEqual(parsed["holdings"][0]["units"], 10.0)
+		self.assertAlmostEqual(parsed["holdings"][0]["rate"], 1250.05)
+
+		self.assertTrue(is_holdings_rule(SimpleNamespace(parser_key="cams_cas")))
+		self.assertTrue(is_holdings_rule(SimpleNamespace(parser_key="groww_tchs")))
+		self.assertTrue(is_holdings_rule(SimpleNamespace(parser_key="dp_holding")))
+		self.assertFalse(is_holdings_rule(SimpleNamespace(parser_key="hdfc_bank")))
+
+		r_cams = SimpleNamespace(rule_name="CAMS CAS (Alice)", target_account="Inv - Alice MFs")
+		self.assertEqual(_infer_holder(r_cams), "Alice")
+		self.assertEqual(
+			_resolve_linked_account(r_cams, {"demat": "Inv - Alice Demat", "non-demat": "Inv - Alice MFs"}, mode="Demat"),
+			"Inv - Alice Demat",
+		)
+
+		store = [
+			{
+				"id": "h1",
+				"name": "Existing MF",
+				"asset_class": "Mutual Fund",
+				"holder": "Alice",
+				"isin": "INF001A01001",
+				"cost_basis": 10000.0,
+				"current_value": 12000.0,
+				"units": 100.0,
+				"updated_on": "2026-12-28",
+				"linked_account": "Inv - Alice MFs",
+			}
+		]
+
+		def fake_locked_update(_key, fn, default=list):
+			return fn(store)
+
+		with patch("family_erp.api.portal_common.locked_update_default_json", side_effect=fake_locked_update):
+			# Older snapshot must NOT overwrite newer market value/units
+			st1 = upsert_holdings_snapshot(
+				"Demo Co",
+				[{"isin": "INF001A01001", "name": "Existing MF", "units": 90.0, "current_value": 9500.0, "cost_basis": 9000.0}],
+				holder="Alice",
+				as_on_date="2026-03-31",
+			)
+			self.assertEqual(st1["skipped_stale"], 1)
+			self.assertEqual(store[0]["current_value"], 12000.0)
+			# Newer snapshot without cost_basis must preserve existing cost_basis
+			st2 = upsert_holdings_snapshot(
+				"Demo Co",
+				[{"isin": "INF001A01001", "name": "Existing MF", "units": 100.0, "current_value": 12500.0, "cost_basis": 0.0}],
+				holder="Alice",
+				as_on_date="2026-12-29",
+			)
+			self.assertEqual(st2["updated"], 1)
+			self.assertEqual(store[0]["current_value"], 12500.0)
+			self.assertEqual(store[0]["cost_basis"], 10000.0)
+
+		# Multi-token comma/pipe from_pattern matching (and spoofed suffix still blocked)
+		from family_erp.tasks.email_statements import _sender_matches_pattern
+		self.assertTrue(_sender_matches_pattern("saba@example.com", "saba@example.com,*indusind*,*reliancemoney*"))
+		self.assertTrue(_sender_matches_pattern("noreply@indusind.com", "saba@example.com,*indusind*,*reliancemoney*"))
+		self.assertTrue(_sender_matches_pattern("alerts@dbs.com", "*dbs.com|*other*"))
+		self.assertFalse(_sender_matches_pattern("bad@evildbs.com", "dbs.com|*other*"))
+
+	def test_portfolio_perf_trailing_returns_and_parsers(self):
+		from datetime import date, timedelta
+		from family_erp.api.portfolio_perf import (
+			_is_non_cash_contra,
+			compute_trailing_returns,
+			parse_mfapi_history,
+			parse_yahoo_history,
+		)
+
+		ref = date(2026, 12, 29)
+		# Build 400-day linear series: 100.0 at -365d, 110.0 at -182d, 115.0 at -91d, 118.0 at -30d, 119.0 at -1d, 120.0 at ref
+		series = [
+			(ref - timedelta(days=366), 100.0),
+			(ref - timedelta(days=183), 110.0),
+			(ref - timedelta(days=92), 115.0),
+			(ref - timedelta(days=31), 118.0),
+			(ref - timedelta(days=1), 119.0),
+			(ref, 120.0),
+		]
+		res = compute_trailing_returns(series, units=50.0, ref_date=ref)
+		self.assertIsNotNone(res)
+		self.assertAlmostEqual(res["d1_pct"], 0.84, places=2)
+		self.assertAlmostEqual(res["d1_val"], 50.0, places=2)
+		self.assertAlmostEqual(res["m1_pct"], ((120.0 - 118.0) / 118.0) * 100.0, places=1)
+		self.assertAlmostEqual(res["m3_pct"], ((120.0 - 115.0) / 115.0) * 100.0, places=1)
+		self.assertAlmostEqual(res["m6_pct"], ((120.0 - 110.0) / 110.0) * 100.0, places=1)
+		self.assertAlmostEqual(res["y1_pct"], 20.0, places=2)
+		self.assertIsNone(res["y3_pct"])
+		self.assertIsNone(res["y3_cagr_pct"])
+
+		mf = parse_mfapi_history({"data": [{"date": "29-12-2026", "nav": "120.5"}, {"date": "28-12-2026", "nav": "119.5"}]})
+		self.assertEqual(len(mf), 2)
+		self.assertEqual(mf[0][0], date(2026, 12, 28))
+		self.assertEqual(mf[1][1], 120.5)
+
+		yh = parse_yahoo_history({
+			"chart": {"result": [{"timestamp": [1766880000, 1766966400], "indicators": {"quote": [{"close": [250.0, 255.0]}]}}]}
+		})
+		self.assertEqual(len(yh), 2)
+		self.assertEqual(yh[-1][1], 255.0)
+
+		self.assertTrue(_is_non_cash_contra("Investment Revaluation - FH"))
+		self.assertTrue(_is_non_cash_contra("Dividend Income - FH"))
+		self.assertFalse(_is_non_cash_contra("Bank - HDFC Ibbu - FH"))
+
+	def test_advisory_technicals_and_optimal_cash(self):
+		from datetime import date, timedelta
+		from family_erp.api.portfolio_perf import compute_trailing_returns
+		from family_erp.api.advisory import _evaluate_cash_position, _is_non_equity_mf
+
+		ref = date(2026, 12, 29)
+		# 260 points dropping from 200 to 120 (-40% off 52W high, well below 200-DMA)
+		pts = [(ref - timedelta(days=260 - i), 200.0 if i < 60 else 150.0) for i in range(259)]
+		pts.append((ref, 120.0))
+		stats = compute_trailing_returns(pts, ref_date=ref)
+		self.assertEqual(stats["high_52w"], 200.0)
+		self.assertEqual(stats["drawdown_52w_pct"], -40.0)
+		self.assertIsNotNone(stats["sma_200"])
+		self.assertLess(stats["below_dma200_pct"], -15.0)
+
+		self.assertTrue(_is_non_equity_mf("HDFC ARBFD WH PL DGR"))
+		self.assertTrue(_is_non_equity_mf("quant Overnight Dir Gr"))
+		self.assertFalse(_is_non_equity_mf("HDFC Flexi Cap Dir Gr"))
+
+		excess = _evaluate_cash_position(total_bank=800000, liquid_mf_val=1000000, avg_monthly_exp=150000, cc_owed=50000)
+		self.assertEqual(excess["gross_bank"], 800000.0)
+		self.assertEqual(excess["bank"], 750000.0)
+		self.assertEqual(excess["op_target"], 300000.0)
+		self.assertEqual(excess["excess_bank"], 450000.0)
+		self.assertEqual(excess["em_shortfall"], 0.0)
+		self.assertGreater(excess["est_annual_upside"], 0)
+
+		low = _evaluate_cash_position(total_bank=100000, liquid_mf_val=200000, avg_monthly_exp=150000)
+		self.assertEqual(low["bank_shortfall"], 50000.0)
+		self.assertEqual(low["em_shortfall"], 600000.0)
+
+	def test_eml_unpack_regular_plan_and_advisory_settings(self):
+		from email.message import EmailMessage
+		from family_erp.tasks.email_statements import _unpack_eml_attachments
+		from family_erp.api.advisory import _clamp_advisory_settings, _evaluate_cash_position, _is_regular_mf_plan
+		from family_erp.api.portfolio_perf import compute_trailing_returns
+		from datetime import date, timedelta
+
+		# Nested .eml containing a PDF and an ignored PNG
+		em = EmailMessage()
+		em["Subject"] = "Nested Groww"
+		em.set_content("body")
+		em.add_attachment(b"%PDF-1.4 sample", maintype="application", subtype="pdf", filename="tchs_demo.pdf")
+		em.add_attachment(b"\x89PNG", maintype="image", subtype="png", filename="logo.png")
+		extracted = _unpack_eml_attachments("bundle.eml", em.as_bytes())
+		self.assertEqual([x["filename"] for x in extracted], ["tchs_demo.pdf"])
+
+		# Regular vs Direct MF plan detector
+		self.assertTrue(_is_regular_mf_plan("HDFC Flexi Cap Regular Plan Growth"))
+		self.assertFalse(_is_regular_mf_plan("HDFC Flexi Cap Direct Growth"))
+		self.assertFalse(_is_regular_mf_plan("HDFC ARBFD WH PL DGR"))
+		self.assertFalse(_is_regular_mf_plan("SBI AF DP GR"))
+
+		# Configurable advisory settings clamping + cash override
+		cfg = _clamp_advisory_settings({"op_min_months": 0.1, "op_target_months": 3.0, "op_max_months": 2.0, "emergency_months": 9.0})
+		self.assertEqual(cfg["op_min_months"], 0.5)
+		self.assertEqual(cfg["op_max_months"], 3.0)
+		pos = _evaluate_cash_position(500000, 100000, 100000, cfg=cfg)
+		self.assertEqual(pos["op_target"], 300000.0)
+		self.assertEqual(pos["em_target"], 900000.0)
+
+		# Volatility & max 1Y drawdown populated on 25+ daily points
+		ref = date(2026, 12, 29)
+		pts = [(ref - timedelta(days=40 - i), 100.0 + (i % 5) * 2.0) for i in range(40)]
+		stats = compute_trailing_returns(pts, ref_date=ref)
+		self.assertIsNotNone(stats["vol_1y_pct"])
+		self.assertLessEqual(stats["max_dd_1y_pct"], 0.0)
+
+	def test_rebalance_plan_and_cost_basis_csv_parser(self):
+		from family_erp.api.portfolio_perf import (
+			classify_rebalance_bucket,
+			compute_rebalance_plan,
+			parse_cost_basis_rows,
+		)
+
+		holdings = [
+			{"name": "HDFC Flexi Cap Dir Gr", "asset_class": "Mutual Fund", "current_value": 500000},
+			{"name": "HDFC ARBFD WH PL DGR", "asset_class": "Mutual Fund", "current_value": 400000},
+			{"name": "HDFC G ETF FOF DP GR", "asset_class": "Mutual Fund", "current_value": 100000},
+		]
+		self.assertEqual(classify_rebalance_bucket(holdings[0]), "Equity")
+		self.assertEqual(classify_rebalance_bucket(holdings[1]), "Debt & Arbitrage")
+		self.assertEqual(classify_rebalance_bucket(holdings[2]), "Gold")
+
+		plan = compute_rebalance_plan(holdings, {"Equity": 60, "Debt & Arbitrage": 30, "Gold": 10})
+		by_b = {r["bucket"]: r for r in plan["rows"]}
+		self.assertEqual(by_b["Equity"]["delta"], 100000.0)
+		self.assertEqual(by_b["Debt & Arbitrage"]["delta"], -100000.0)
+		self.assertEqual(by_b["Gold"]["delta"], 0.0)
+
+		csv_txt = "ISIN,Symbol,Avg Price,Qty\nINE044A01036,SUNPHARMA,1200.50,10\nINE213A01029,ONGC,200,5"
+		parsed = parse_cost_basis_rows(csv_txt)
+		self.assertEqual(len(parsed), 2)
+		self.assertEqual(parsed[0]["cost_basis"], 12005.0)
+		self.assertEqual(parsed[1]["cost_basis"], 1000.0)

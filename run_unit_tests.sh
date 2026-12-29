@@ -20,6 +20,11 @@ done
 echo "==> Running DB-independent unit tests..."
 PYTHONPATH="$BENCH_DIR/apps/frappe:$BENCH_DIR/apps/erpnext:$APP_DIR:${PYTHONPATH:-}" \
   "$PYTHON_BIN" -m unittest \
+  family_erp.api.test_automation_rules \
+  family_erp.api.test_portal_and_recurring \
+  family_erp.tasks.test_email_statements \
+  family_erp.tests.test_batches \
+  family_erp.tests.test_sbi_loan_summary \
   family_erp.tests.test_wealth_alerts \
   family_erp.tests.test_new_features \
   family_erp.tests.test_improvements \

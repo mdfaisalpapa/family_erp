@@ -27,8 +27,14 @@ def _clean_float(raw: str | None) -> float:
     if not raw:
         return 0.0
     txt = str(raw).strip()
-    neg = txt.startswith("-") or (txt.startswith("(") and txt.endswith(")"))
-    s = re.sub(r"[^0-9.]", "", txt)
+    stripped_cur = re.sub(r"^(?:₹|Rs\.?|INR)\s*", "", txt, flags=re.IGNORECASE).strip()
+    neg = (
+        txt.startswith("-")
+        or stripped_cur.startswith("-")
+        or (txt.startswith("(") and txt.endswith(")"))
+        or (stripped_cur.startswith("(") and stripped_cur.endswith(")"))
+    )
+    s = re.sub(r"[^0-9.]", "", stripped_cur)
     if not s:
         return 0.0
     try:
@@ -181,9 +187,9 @@ def _resolve_password_candidates(company: str | None = None, extra_passwords: li
     for p in extra_passwords or []:
         if p and p not in candidates:
             candidates.append(p)
-    filters = {"enabled": 1}
-    if company:
-        filters["company"] = company
+    if not company:
+        return candidates
+    filters = {"enabled": 1, "company": company}
     rules = frappe.get_all("Statement Email Rule", filters=filters, fields=["name", "rule_name"])
     # Prefer SBI rules first
     rules.sort(key=lambda r: (0 if "sbi" in (r.rule_name or "").lower() else 1, r.name))
@@ -220,7 +226,8 @@ def _resolve_liability_account_for_suffix(company: str, suffix: str) -> str:
             if not line or line.startswith("#") or "=" not in line:
                 continue
             lhs, rhs = line.split("=", 1)
-            lhs_clean = re.sub(r"[^0-9A-Za-z]", "", lhs).upper()
+            m_masked = re.search(r"[X*]{4,}(\d{4,6})\b", lhs, flags=re.IGNORECASE)
+            lhs_clean = m_masked.group(1).upper() if m_masked else re.sub(r"[^0-9A-Za-z]", "", lhs).upper()
             if lhs_clean == suffix.upper():
                 target = rhs.split("|", 1)[0].strip()
                 if target and target.upper() != "SKIP":

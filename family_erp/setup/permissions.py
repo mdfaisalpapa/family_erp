@@ -191,6 +191,10 @@ def grant_cross_company_property_access(user_email, companies=None, role=PROPERT
 		user.flags.ignore_permissions = True
 		user.save()
 
+	if not companies:
+		frappe.logger("family_erp").warning(
+			f"grant_cross_company_property_access called for {user_email} without explicit companies; granting all companies."
+		)
 	target_companies = companies or frappe.get_all("Company", pluck="name", order_by="name asc")
 	global_companies = set(
 		frappe.get_all(
@@ -333,7 +337,8 @@ def provision_family_user(email, first_name, company, password=None, allow_desk=
 		user.first_name = first_name
 		user.send_welcome_email = 0
 
-	user.user_type = "System User" if allow_desk else "Website User"
+	has_sm = any(r.role == "System Manager" for r in user.roles)
+	user.user_type = "System User" if (allow_desk or has_sm) else "Website User"
 
 	# Set portal role while preserving non-portal roles (e.g. System Manager, Property Manager)
 	portal_roles = {FAMILY_VIEWER_ROLE, FAMILY_PORTAL_USER_ROLE}

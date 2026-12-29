@@ -98,7 +98,10 @@ def resolve_portal_company():
 			if req_company in get_head_manageable_companies(user):
 				company = req_company
 			else:
-				company = user_allowed_companies[0]
+				frappe.throw(
+					_("You do not have access to Company '{0}'.").format(req_company),
+					frappe.PermissionError,
+				)
 		else:
 			company = user_allowed_companies[0]
 
@@ -202,7 +205,8 @@ def parse_json_dict(raw):
 	if raw is None:
 		return {}
 	if isinstance(raw, str):
-		return frappe.parse_json(raw) or {}
+		parsed = frappe.parse_json(raw)
+		return parsed if isinstance(parsed, dict) else {}
 	if isinstance(raw, dict):
 		return raw
 	return {}

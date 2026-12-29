@@ -27,12 +27,35 @@ from family_erp.setup.permissions import has_cross_company_property_access
 def get_consolidated_family_overview():
 	"""Return read-only consolidated KPIs across all accessible family companies."""
 	portal_company, _can_write = _resolve_portal_company()
-	can_multi = has_cross_company_property_access()
-
-	if can_multi:
-		companies = frappe.get_all("Company", pluck="name", order_by="name asc", ignore_permissions=True)
+	user = frappe.session.user
+	roles = set(frappe.get_roles(user))
+	if "System Manager" in roles:
+		# Honor explicit Company User Permissions even for scoped System Managers
+		up_cos = frappe.get_all(
+			"User Permission",
+			filters={"user": user, "allow": "Company", "apply_to_all_doctypes": 1},
+			pluck="for_value",
+			ignore_permissions=True,
+		)
+		if up_cos:
+			companies = sorted(set(up_cos))
+		else:
+			companies = frappe.get_all("Company", pluck="name", order_by="name asc", ignore_permissions=True)
 	else:
-		companies = [portal_company] if portal_company else []
+		from family_erp.utils.family_group import get_head_manageable_companies
+
+		allowed_cos = set(
+			frappe.get_all(
+				"User Permission",
+				filters={"user": user, "allow": "Company", "apply_to_all_doctypes": 1},
+				pluck="for_value",
+				ignore_permissions=True,
+			)
+		)
+		allowed_cos.update(get_head_manageable_companies(user))
+		if portal_company:
+			allowed_cos.add(portal_company)
+		companies = sorted(allowed_cos)
 
 	cur_month = str(today())[:7]
 	m_start = f"{cur_month}-01"
@@ -413,7 +436,7 @@ def _load_enriched_loans(company):
 		rec_id = (ln.get("recurring_rule") or "").strip()
 		has_live = bool(liab_acct and liab_acct in gl_bal_map)
 		live_bal = flt(gl_bal_map.get(liab_acct, 0.0), 2) if has_live else None
-		effective_principal = live_bal if (has_live and live_bal > 0) else flt(ln.get("principal"))
+		effective_principal = max(0.0, live_bal) if has_live else flt(ln.get("principal"))
 		rec_info = rec_map.get(rec_id) or (rec_by_account.get(liab_acct) if liab_acct else None)
 		int_info = int_info_map.get(liab_acct, {}) if liab_acct else {}
 		stmt_meta = stmt_meta_map.get(liab_acct) if liab_acct else None
@@ -570,7 +593,14 @@ def save_loan(loan_json):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	data = json.loads(loan_json) if isinstance(loan_json, str) else (loan_json or {})
+	import math
+
+	try:
+		data = json.loads(loan_json) if isinstance(loan_json, str) else (loan_json or {})
+	except (ValueError, TypeError):
+		frappe.throw(_("Invalid loan_json payload."), frappe.ValidationError)
+	if not isinstance(data, dict):
+		frappe.throw(_("loan_json must be a JSON object."), frappe.ValidationError)
 	name = str(data.get("name") or "").strip()
 	if not name:
 		frappe.throw(_("Loan Name is required."))
@@ -587,15 +617,23 @@ def save_loan(loan_json):
 			frappe.throw(_("Recurring Rule '{0}' does not exist.").format(rec_rule), frappe.ValidationError)
 		if rec_company != company:
 			frappe.throw(_("Recurring Rule '{0}' belongs to another company.").format(rec_rule), frappe.PermissionError)
+	principal = flt(data.get("principal"))
+	annual_rate = flt(data.get("annual_rate"))
+	rem_months_raw = flt(data.get("remaining_months") or 12)
+	emi = flt(data.get("emi"))
+	if not all(math.isfinite(x) for x in (principal, annual_rate, rem_months_raw, emi)):
+		frappe.throw(_("Loan numeric fields must be finite numbers."), frappe.ValidationError)
+	annual_rate = min(max(0.0, annual_rate), 100.0)
+	rem_months = min(max(1, int(rem_months_raw)), 600)
 	entry = {
 		"id": lid,
 		"name": name[:80],
 		"loan_type": str(data.get("loan_type") or "Home Loan")[:40],
 		"lender": str(data.get("lender") or "")[:60],
-		"principal": round(max(0.0, flt(data.get("principal"))), 2),
-		"annual_rate": round(max(0.0, flt(data.get("annual_rate"))), 3),
-		"remaining_months": max(1, int(flt(data.get("remaining_months") or 12))),
-		"emi": round(max(0.0, flt(data.get("emi"))), 2),
+		"principal": round(max(0.0, principal), 2),
+		"annual_rate": round(annual_rate, 3),
+		"remaining_months": rem_months,
+		"emi": round(max(0.0, emi), 2),
 		"liability_account": liab_acct,
 		"recurring_rule": rec_rule,
 	}

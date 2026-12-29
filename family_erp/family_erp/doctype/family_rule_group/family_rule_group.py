@@ -33,6 +33,9 @@ class FamilyRuleGroup(Document):
 				frappe.throw(_("A Rule Group titled '{0}' already exists in this Family Group.").format(self.title))
 
 	def on_update(self):
+		old = self.get_doc_before_save()
+		if old and (old.family_group or None) != (self.family_group or None):
+			clear_rules_cache(family_group=old.family_group or None)
 		clear_rules_cache(family_group=self.family_group or None)
 
 	def on_trash(self):

@@ -27,14 +27,30 @@ ALLOWED_PARSER_MODES = ("line_regex", "multiline_block", "running_balance", "pre
 MAX_CONFIG_JSON_BYTES = 32 * 1024
 MAX_REGEX_LENGTH = 400
 MAX_PATTERNS_COUNT = 25
+_KEY_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+_LIST_OF_STR_KEYS = (
+	"stop_prefixes",
+	"stop_contains",
+	"page_skip_prefixes",
+	"page_break_prefixes",
+	"header_skip_prefixes",
+	"header_skip_contains",
+	"continuation_skip_prefixes",
+	"continuation_skip_contains",
+	"credit_section_prefixes",
+	"debit_section_prefixes",
+	"card_no_keywords",
+	"trailing_skip_contains",
+	"prev_skip_contains",
+)
 # Heuristic ReDoS detectors:
 # 1. Nested quantifiers inside a group repeated by +, *, {m,}, or large {m,n} (n >= 10), outside character classes
 _REDOS_NESTED_QUANT_RE = re.compile(
-	r"\((?:[^()\\\[\]]|\\.|\[[^\]]*\])*[+*](?:[^()\\\[\]]|\\.|\[[^\]]*\])*\)\s*(?:[+*]|\{\d+,\s*\}|\{\d*,\s*[1-9]\d+\})"
+	r"\((?:[^()\\\[\]]|\\.|\[[^\]]*\])*(?:[+*]|\{\d+,\s*\}|\{\d*,\s*\d{2,}\})(?:[^()\\\[\]]|\\.|\[[^\]]*\])*\)\s*(?:[+*]|\{\d+,\s*\}|\{\d*,\s*[1-9]\d+\})"
 )
-# 2. Repeated group with alternation containing identical or wildcard branches like (a|a)+ or (.*|x)+
+# 2. Repeated group with alternation (e.g. (a|a)+, (?:a|b|a)+, (.*|x)+)
 _REDOS_ALT_REPEAT_RE = re.compile(
-	r"\(([^()|]+)\|([^()|]+)(?:\|[^()]+)*\)\s*(?:[+*]|\{\d+(?:,\d*)?\})"
+	r"\((?:\?:|\?P<[A-Za-z_][A-Za-z0-9_]*>)?([^()]+)\)\s*(?:[+*]|\{\d+(?:,\d*)?\})"
 )
 _REGEX_FIELD_KEYS = (
 	"line_regex",
@@ -73,16 +89,80 @@ def clear_parser_config_cache(parser_key=None):
 		_CONFIG_CACHE.clear()
 
 
+def _has_nested_quantifier_in_parens(pattern):
+	"""Detect nested quantifiers across arbitrary paren depth, e.g. `((a+)b)+`."""
+	stack = []
+	in_class = False
+	i = 0
+	n = len(pattern)
+	while i < n:
+		ch = pattern[i]
+		if ch == "\\" and i + 1 < n:
+			i += 2
+			continue
+		if in_class:
+			if ch == "]":
+				in_class = False
+			i += 1
+			continue
+		if ch == "[":
+			in_class = True
+			i += 1
+			continue
+		if ch == "(":
+			stack.append(False)
+			i += 1
+			continue
+		if ch == ")" and stack:
+			has_q = stack.pop()
+			j = i + 1
+			while j < n and pattern[j].isspace():
+				j += 1
+			is_rep = False
+			if j < n:
+				if pattern[j] in ("+", "*"):
+					is_rep = True
+				elif pattern[j] == "{":
+					mq = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[j:])
+					if mq:
+						hi = mq.group(2)
+						if hi == "" or (hi is not None and int(hi) >= 10):
+							is_rep = True
+			if is_rep and has_q:
+				return True
+			if stack and (has_q or is_rep):
+				stack[-1] = True
+			i += 1
+			continue
+		if stack:
+			if ch in ("+", "*"):
+				stack[-1] = True
+			elif ch == "{":
+				mq = re.match(r"\{(\d+)(?:,(\d*))?\}", pattern[i:])
+				if mq:
+					hi = mq.group(2)
+					if hi == "" or (hi is not None and int(hi) >= 10):
+						stack[-1] = True
+					i += mq.end()
+					continue
+		i += 1
+	return False
+
+
 def _has_unsafe_quantifier(pattern):
-	if _REDOS_NESTED_QUANT_RE.search(pattern):
+	if _REDOS_NESTED_QUANT_RE.search(pattern) or _has_nested_quantifier_in_parens(pattern):
 		return True
 	for m in _REDOS_ALT_REPEAT_RE.finditer(pattern):
-		a, b = m.group(1).strip(), m.group(2).strip()
-		# Exact duplicate or prefix-overlapping literal/wildcard alternation under repetition
-		if a == b or (a and b and (a.startswith(b) or b.startswith(a))):
+		inner = m.group(1)
+		if "|" not in inner:
+			continue
+		branches = [b.strip() for b in inner.split("|")]
+		if any(tok in (".*", ".+") for tok in branches):
 			return True
-		if any(tok in (".*", ".+") for tok in (a, b)):
-			return True
+		for i, a in enumerate(branches):
+			for b in branches[i + 1 :]:
+				if a == b or (a and b and (a.startswith(b) or b.startswith(a))):
+					return True
 	return False
 
 
@@ -133,7 +213,7 @@ def _validate_date_template(date_template, known_groups, errors):
 		if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", field_name):
 			errors.append(f"date_template contains invalid placeholder '{field_name}'")
 			return
-		if known_groups and field_name not in known_groups:
+		if known_groups is not None and field_name not in known_groups:
 			errors.append(f"date_template placeholder '{{{field_name}}}' is not captured by block_regexes")
 			return
 
@@ -156,12 +236,25 @@ def validate_parser_config(config, allow_post_hook=True):
 	if len(json.dumps(config).encode("utf-8")) > MAX_CONFIG_JSON_BYTES:
 		return False, [f"Config JSON exceeds {MAX_CONFIG_JSON_BYTES} bytes"]
 
-	mode = (config.get("mode") or "line_regex").lower()
+	raw_mode = config.get("mode")
+	if raw_mode is not None and not isinstance(raw_mode, str):
+		errors.append("mode must be a string")
+		mode = "line_regex"
+	else:
+		mode = (raw_mode or "line_regex").lower()
 	if mode not in ALLOWED_PARSER_MODES:
 		errors.append(f"Unsupported mode '{mode}'. Allowed: {', '.join(ALLOWED_PARSER_MODES)}")
 
-	if not allow_post_hook and config.get("post_hook"):
+	post_hook = config.get("post_hook")
+	if post_hook is not None and not isinstance(post_hook, str):
+		errors.append("post_hook must be a string")
+	elif not allow_post_hook and post_hook:
 		errors.append("Custom parser templates may not specify 'post_hook'")
+
+	for list_key in _LIST_OF_STR_KEYS:
+		lv = config.get(list_key)
+		if lv is not None and (not isinstance(lv, list) or not all(isinstance(x, str) for x in lv)):
+			errors.append(f"{list_key} must be a list of strings")
 
 	base_flags = config.get("regex_flags")
 	if base_flags is not None:
@@ -228,8 +321,10 @@ def validate_parser_config(config, allow_post_hook=True):
 		rx = None
 		if isinstance(spec, dict):
 			rx = _check_safe_regex(spec.get("regex"), f"block_regexes[{i}].regex", errors, spec.get("flags") if spec.get("flags") is not None else base_flags)
-		else:
+		elif isinstance(spec, str):
 			rx = _check_safe_regex(spec, f"block_regexes[{i}]", errors, base_flags)
+		else:
+			errors.append(f"block_regexes[{i}] must be a regex string or object")
 		if rx is not None:
 			block_groups.update(rx.groupindex.keys())
 
@@ -303,18 +398,31 @@ def _load_db_template_config(parser_key, family_group=None):
 	return None
 
 
+def _safe_config_path(parser_key):
+	key = str(parser_key or "").strip().lower()
+	if not _KEY_RE.match(key):
+		return None
+	base_dir = os.path.realpath(_CONFIG_DIR)
+	cand = os.path.realpath(os.path.join(base_dir, f"{key}.json"))
+	if not cand.startswith(base_dir + os.sep):
+		return None
+	return cand
+
+
 def load_parser_config(parser_key, family_group=None):
 	"""Load JSON parser config: DB tenant template > DB global template > built-in JSON file."""
 	key = str(parser_key or "").strip().lower()
+	if not _KEY_RE.match(key):
+		raise FileNotFoundError(f"Invalid parser config key '{parser_key}'")
 	if not key.startswith("_"):
 		db_cfg = _load_db_template_config(key, family_group=family_group)
 		if isinstance(db_cfg, dict):
 			return db_cfg
 	if key in _CONFIG_CACHE:
 		return _CONFIG_CACHE[key]
-	path = os.path.join(_CONFIG_DIR, f"{key}.json")
-	if not os.path.isfile(path):
-		raise FileNotFoundError(f"Parser config '{key}' not found at {path}")
+	path = _safe_config_path(key)
+	if not path or not os.path.isfile(path):
+		raise FileNotFoundError(f"Parser config '{key}' not found")
 	with open(path, encoding="utf-8") as fh:
 		cfg = json.load(fh)
 	_CONFIG_CACHE[key] = cfg
@@ -323,11 +431,12 @@ def load_parser_config(parser_key, family_group=None):
 
 def has_parser_config(parser_key, family_group=None):
 	key = str(parser_key or "").strip().lower()
-	if not key or key.startswith("_"):
+	if not key or key.startswith("_") or not _KEY_RE.match(key):
 		return False
 	if _load_db_template_config(key, family_group=family_group) is not None:
 		return True
-	return os.path.isfile(os.path.join(_CONFIG_DIR, f"{key}.json"))
+	path = _safe_config_path(key)
+	return bool(path and os.path.isfile(path))
 
 
 def _get_helpers():
@@ -340,19 +449,26 @@ def _parse_date(raw_dt, config, rule, parse_date_val, default_rule_fmt=None):
 	raw = (raw_dt or "").strip()
 	if not raw:
 		return None
-	if config.get("try_rule_date_format", True):
-		date_fmt = getattr(rule, "date_format", "auto") or "auto"
-		if default_rule_fmt and date_fmt == "auto":
-			date_fmt = default_rule_fmt
+	date_fmt = getattr(rule, "date_format", "auto") or "auto"
+	explicit_rule_fmt = date_fmt if date_fmt != "auto" else None
+	cfg_fmts = config.get("date_formats") or []
+	if config.get("try_rule_date_format", True) and explicit_rule_fmt:
 		try:
-			return parse_date_val(raw, date_fmt)
+			return parse_date_val(raw, explicit_rule_fmt)
 		except Exception:
 			pass
-	for fmt in config.get("date_formats") or []:
+	if cfg_fmts:
+		for fmt in cfg_fmts:
+			try:
+				return datetime.strptime(raw, fmt).date().isoformat()
+			except Exception:
+				continue
+	if config.get("try_rule_date_format", True):
+		eff_fmt = explicit_rule_fmt or default_rule_fmt or "auto"
 		try:
-			return datetime.strptime(raw, fmt).date().isoformat()
+			return parse_date_val(raw, eff_fmt)
 		except Exception:
-			continue
+			pass
 	return None
 
 
@@ -450,7 +566,8 @@ def _run_line_regex(pages_text, rule, mappings, config, meta, helpers, allow_pos
 	]
 
 	ref_regexes = _compile_ref_regexes(config)
-	card_no_re = _compile_regex(config["card_no_regex"], config.get("card_no_flags") or flags) if config.get("card_no_regex") else None
+	card_no_flags = config.get("card_no_flags")
+	card_no_re = _compile_regex(config["card_no_regex"], card_no_flags if card_no_flags is not None else flags) if config.get("card_no_regex") else None
 	card_no_keywords = tuple(str(k).upper() for k in (config.get("card_no_keywords") or []))
 	if config.get("card_no_group") is not None:
 		card_no_group = config["card_no_group"]
@@ -485,6 +602,7 @@ def _run_line_regex(pages_text, rule, mappings, config, meta, helpers, allow_pos
 	extracted = []
 	detected_suffixes = []
 	current_suffix = None
+	last_item_suffix = None
 	in_table = not needs_table
 	in_credits_section = False
 	current_item = None
@@ -661,6 +779,7 @@ def _run_multiline_block(pages_text, rule, mappings, config, meta, helpers, allo
 	extracted = []
 	detected_suffixes = []
 	current_suffix = None
+	last_item_suffix = None
 
 	for page_txt in (pages_text or []):
 		if not page_txt:
@@ -813,6 +932,7 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 			up = ln.upper()
 
 			if opening_bal_prefix and up.startswith(opening_bal_prefix):
+				pending_narr = []
 				if opening_bal_re and current_seg["opening_bal"] is None:
 					m_ob = opening_bal_re.search(ln)
 					if m_ob:
@@ -826,6 +946,7 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 				continue
 			if (stop_prefixes and any(up.startswith(p) for p in stop_prefixes)) or (stop_contains and any(c in up for c in stop_contains)):
 				_flush_item()
+				pending_narr = []
 				if stop_resets_table:
 					in_table = False
 				break
@@ -859,6 +980,7 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 					wd = 0.0 if wd_s == "-" else (parse_amount_val(wd_s) or 0.0)
 					dep = 0.0 if dep_s == "-" else (parse_amount_val(dep_s) or 0.0)
 					if wd <= 0 and dep <= 0:
+						pending_narr = []
 						continue
 					is_credit = dep > 0
 					amt = dep if is_credit else wd
@@ -909,8 +1031,17 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 		rows = seg["rows"]
 		if reverse_if_desc:
 			is_desc = len(rows) >= 2 and rows[0]["tx_date"] > rows[-1]["tx_date"]
+			if not is_desc and len(rows) >= 2 and rows[0]["tx_date"] == rows[-1]["tx_date"] and seg["opening_bal"] is not None:
+				ob = seg["opening_bal"]
+				first_b, first_a = rows[0]["balance_after"], rows[0]["amount"]
+				last_b, last_a = rows[-1]["balance_after"], rows[-1]["amount"]
+				if first_b is not None and last_b is not None:
+					first_ok = abs(abs(first_b - ob) - first_a) < 0.05
+					last_ok = abs(abs(last_b - ob) - last_a) < 0.05
+					if last_ok and not first_ok:
+						is_desc = True
 			ordered = list(reversed(rows)) if is_desc else rows
-			p_bal = None if is_desc else seg["opening_bal"]
+			p_bal = seg["opening_bal"]
 			for item in ordered:
 				bal = item["balance_after"]
 				is_credit = (bal - p_bal) >= 0 if (p_bal is not None and bal is not None) else False
@@ -941,6 +1072,7 @@ def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers, a
 	extracted = []
 	detected_suffixes = []
 	current_suffix = None
+	last_item_suffix = None
 
 	for page_txt in (pages_text or []):
 		if not page_txt or not page_txt.strip():
@@ -983,7 +1115,7 @@ def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers, a
 							body = f"{body} {nxt}".strip()
 							idx += 1
 
-				if extracted and idx > 0:
+				if extracted and idx > 0 and last_item_suffix == current_suffix:
 					prev = lines[idx - 1]
 					is_prev_fragment = (
 						not rx.match(prev)
@@ -997,13 +1129,15 @@ def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers, a
 						clean_prev = prev_strip_re.sub("", prev).strip() if prev_strip_re else prev.strip()
 						if clean_prev and clean_prev not in extracted[-1]["narration"]:
 							extracted[-1]["narration"] = f"{extracted[-1]['narration']} {clean_prev}"[:240]
-							rp = _extract_ref(extracted[-1]["narration"], ref_regexes)
-							if rp:
-								extracted[-1]["reference_no"] = rp
+							if not extracted[-1].get("reference_no"):
+								rp = _extract_ref(extracted[-1]["narration"], ref_regexes)
+								if rp:
+									extracted[-1]["reference_no"] = rp
 
 				is_credit = _is_credit_match(gd, body.upper(), config, body_raw=body)
 				ref_no = _extract_ref(body, ref_regexes)
 				extracted.append(_build_item(tx_dt, credit_type if is_credit else debit_type, amt, body[:240], ref_no, override))
+				last_item_suffix = current_suffix
 			idx += 1
 
 	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=allow_post_hook)

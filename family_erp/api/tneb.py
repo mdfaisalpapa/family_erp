@@ -110,6 +110,7 @@ def ingest_tneb_readings(readings):
 		info = service_map.get(service_no)
 		if not info:
 			unmatched.append(service_no)
+			continue
 
 		amount_to_be_paid = flt(item.get("amount_to_be_paid") or item.get("amount") or 0)
 		amount_paid = flt(item.get("amount_paid") or 0)
@@ -144,8 +145,8 @@ def ingest_tneb_readings(readings):
 				ex_due = flt(ex.amount_to_be_paid)
 				ex_paid = flt(ex.amount_paid)
 				eff_due = amount_to_be_paid if (amount_to_be_paid > 0 and ex_due <= 0) else (ex_due if amount_to_be_paid == 0 and ex_due > 0 else amount_to_be_paid)
-				eff_paid = max(ex_paid, amount_paid) if (ex.payment_status == "Paid" and amount_paid <= 0) else amount_paid
-				eff_status = "Paid" if (eff_paid > 0 and eff_due > 0 and eff_paid >= eff_due) else ("Paid" if ex.payment_status == "Paid" and amount_paid <= 0 else "Unpaid")
+				eff_paid = max(ex_paid, amount_paid) if amount_paid <= 0 else amount_paid
+				eff_status = "Paid" if (eff_paid > 0 and eff_due > 0 and eff_paid >= eff_due) else "Unpaid"
 				if eff_due != ex_due and amount_to_be_paid > 0:
 					updates["amount_to_be_paid"] = eff_due
 				if eff_paid != ex_paid:

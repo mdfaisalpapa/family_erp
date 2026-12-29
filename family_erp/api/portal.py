@@ -12,6 +12,7 @@ from frappe.utils import add_days, cint, flt, get_first_day, get_last_day, getda
 from family_erp.api.portal_common import (
 	classify_account_group as _classify_account_group,
 	escape_like as _escape_like,
+	is_clearing_account_name as _is_clearing_account_name,
 	is_liquid_account as _is_liquid_account,
 	normalize_tx_type as _normalize_tx_type,
 	parse_csv_list as _parse_csv_list,
@@ -117,12 +118,19 @@ def _get_property_match_index(company=None, companies=None):
 			_register_ids(p.get(f_key), label)
 
 	try:
-		eb_rows = frappe.get_all("Property EB Service", fields=["parent", "service_no"], limit_page_length=500)
-		for er in eb_rows:
-			parent_key = str(er.get("parent") or "").strip().lower()
-			label = name_map.get(parent_key)
-			if label:
-				_register_ids(er.get("service_no"), label)
+		prop_names = [str(p.get("name") or "").strip() for p in properties if p.get("name")]
+		if prop_names:
+			eb_rows = frappe.get_all(
+				"Property EB Service",
+				filters={"parent": ["in", prop_names]},
+				fields=["parent", "service_no"],
+				limit_page_length=500,
+			)
+			for er in eb_rows:
+				parent_key = str(er.get("parent") or "").strip().lower()
+				label = name_map.get(parent_key)
+				if label:
+					_register_ids(er.get("service_no"), label)
 	except Exception:
 		pass
 
@@ -1978,7 +1986,12 @@ def update_transaction(
 			new_desc = _strip_refund_of_marker(new_desc)
 
 		# Preserve multi-leg split accounts when editing metadata without passing replacement splits
-		if not splits and hydrated_old.get("is_split") and not ft_existing:
+		splits_is_empty_list = isinstance(splits, (list, tuple)) and len(splits) == 0
+		if isinstance(splits, str):
+			s_trim = splits.strip()
+			if s_trim == "[]":
+				splits_is_empty_list = True
+		if (not splits or splits_is_empty_list) and hydrated_old.get("is_split") and not ft_existing:
 			if amount is not None and str(amount).strip() != "" and abs(new_amt - flt(old_je.total_debit, 2)) > 0.01:
 				frappe.throw(_("To change the amount of a split transaction, please provide updated split rows."))
 			old_mirrors = frappe.get_all(
@@ -2406,12 +2419,6 @@ def save_template(
 	if tx_type not in ("Expense", "Income", "Transfer", "Family"):
 		frappe.throw(_("Invalid transaction type: {0}").format(tx_type))
 
-	if from_account:
-		_validate_account_belongs_to(from_account, company, "From Account")
-	if to_account:
-		target_company = family_company if (tx_type == "Family" and family_company) else company
-		_validate_account_belongs_to(to_account, target_company, "To Account")
-
 	if tx_type == "Family" or family_company:
 		from family_erp.utils.family_group import get_group_settings_for_company
 
@@ -2425,6 +2432,12 @@ def save_template(
 			mapped = [m.family_company for m in settings.company_mappings if m.family_company]
 			if family_company not in mapped:
 				frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
+
+	if from_account:
+		_validate_account_belongs_to(from_account, company, "From Account")
+	if to_account:
+		target_company = family_company if (tx_type == "Family" and family_company) else company
+		_validate_account_belongs_to(to_account, target_company, "To Account")
 
 	if name:
 		if not frappe.db.exists("Family Transaction Template", name):
@@ -2647,7 +2660,7 @@ def _find_adjustment_account(company, exclude_account):
 	for acc_name in preferred:
 		match = frappe.db.get_value(
 			"Account",
-			{"company": company, "account_name": acc_name, "is_group": 0, "name": ["!=", exclude_account]},
+			{"company": company, "account_name": acc_name, "is_group": 0, "disabled": 0, "name": ["!=", exclude_account]},
 			"name",
 		)
 		if match:
@@ -3631,6 +3644,7 @@ def _serialize_statement_log(log_doc, balances_map: dict[str, float] | None = No
 			"suggested_account": r.suggested_account or "",
 			"family_company": getattr(r, "family_company", None) or "",
 			"family_tx_type": getattr(r, "family_tx_type", None) or ("Refund on Behalf" if (getattr(r, "orig_tx_type", None) or r.tx_type) == "Income" else "Expense Paid on Behalf"),
+			"splits_json": getattr(r, "splits_json", None) or "",
 			"stage_status": r.stage_status or "Pending",
 			"imported_reference": r.imported_reference or "",
 			"notes": r.notes or "",
@@ -3988,9 +4002,25 @@ def get_statement_log_email(log_name):
 	mid = (log_doc.message_id or "").strip()
 	comm_name = None
 	if mid:
-		comm_name = frappe.db.get_value("Communication", {"message_id": mid}, "name")
-		if not comm_name and frappe.db.exists("Communication", mid):
+		from family_erp.utils.family_group import get_group_settings_for_company
+
+		settings = get_group_settings_for_company(company)
+		allowed_ea = getattr(settings, "statement_email_account", None) if settings else None
+		comm_filters = {"message_id": mid}
+		if allowed_ea:
+			comm_filters["email_account"] = allowed_ea
+		comm_name = frappe.db.get_value("Communication", comm_filters, "name")
+		if not comm_name and allowed_ea and frappe.db.exists("Communication", {"name": mid, "email_account": allowed_ea}):
 			comm_name = mid
+		elif not comm_name and not allowed_ea and frappe.db.exists("Communication", {"name": mid, "sent_or_received": "Received"}):
+			# Defense-in-depth: only allow fallback if caller has explicit read permission on that Communication
+			cand = frappe.get_doc("Communication", mid)
+			if frappe.has_permission("Communication", "read", doc=cand):
+				comm_name = mid
+		if comm_name and not allowed_ea:
+			cand = frappe.get_doc("Communication", comm_name)
+			if not frappe.has_permission("Communication", "read", doc=cand):
+				comm_name = None
 
 	if not comm_name:
 		atts = []
@@ -4529,6 +4559,11 @@ def update_staged_row_fields(
 			from family_erp.utils.family_group import get_group_settings_for_company
 
 			settings = get_group_settings_for_company(company)
+			if company != settings.primary_company:
+				frappe.throw(
+					_("Family transactions can only be created from {0}.").format(settings.primary_company),
+					frappe.PermissionError,
+				)
 			mappings = [m for m in (settings.company_mappings or []) if m.family_company]
 			chosen_fc = (family_company or getattr(target_row, "family_company", None) or "").strip()
 			matched = next((m for m in mappings if m.family_company == chosen_fc), None)
@@ -4549,7 +4584,7 @@ def update_staged_row_fields(
 		_sync_statement_log_counters(log_doc)
 	log_doc.flags.ignore_permissions = True
 	log_doc.save()
-	if splits:
+	if splits is not None:
 		splits_str = json.dumps(splits) if isinstance(splits, (list, dict)) else str(splits)
 		set_staged_row_splits(log_name, row_name, splits_str)
 		log_doc.reload()
@@ -4618,6 +4653,16 @@ from family_erp.api.strategic import (  # noqa: F401
 	get_manual_holdings,
 	save_manual_holding,
 	delete_manual_holding,
+)
+
+from family_erp.api.portfolio_perf import (  # noqa: F401
+	get_holdings_performance,
+	refresh_holdings_performance,
+	get_holdings_history,
+	get_allocation_targets,
+	save_allocation_targets,
+	get_dividend_summary,
+	import_stock_cost_basis,
 )
 
 from family_erp.api.tier1 import (  # noqa: F401
@@ -4784,6 +4829,8 @@ from family_erp.api.advisory import (  # noqa: F401
 	dismiss_home_advisory,
 	restore_home_advisories,
 	set_advisory_tax_regime,
+	get_advisory_settings,
+	save_advisory_settings,
 )
 
 from family_erp.api.groups import (  # noqa: F401

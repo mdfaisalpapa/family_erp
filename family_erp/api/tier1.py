@@ -3,6 +3,7 @@
 
 """Tier-1 bundle APIs: Safe to Spend, Reviewed sign-off, Since Last Run due items, side-by-side Pending Inbox JE match & link, and Credit Card cycle settings."""
 
+import html
 import json
 
 import frappe
@@ -372,6 +373,7 @@ def link_pending_row_to_je(row_name, je_name):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
+	frappe.db.sql("SELECT name FROM `tabEmail Statement Log` WHERE name = %s FOR UPDATE", (sr.parent,))
 	sr_rows = frappe.db.sql(
 		"SELECT name, parent, stage_status FROM `tabStatement Staged Row` WHERE name = %s FOR UPDATE",
 		(row_name,),
@@ -454,7 +456,7 @@ def _cc_settings_key(company):
 
 @frappe.whitelist()
 def get_cc_settings():
-	"""Return saved credit limit, statement day & due day per credit card account."""
+	"""Return saved credit limit, statement day, due day & default payment bank per credit card account."""
 	company, can_write = _resolve_portal_company()
 	raw = frappe.db.get_default(_cc_settings_key(company)) or "{}"
 	try:
@@ -463,12 +465,23 @@ def get_cc_settings():
 			data = {}
 	except Exception:
 		data = {}
-	return {"ok": True, "can_write": can_write, "settings": data}
+	banks = frappe.get_all(
+		"Account",
+		filters={"company": company, "account_type": "Bank", "is_group": 0, "disabled": 0},
+		fields=["name", "account_name", "parent_account"],
+		order_by="account_name asc",
+	)
+	bank_list = [
+		{"name": b["name"], "label": str(b.get("account_name") or b["name"]).replace("Bank - ", "").strip()}
+		for b in banks
+		if str(b.get("parent_account") or "").lower().startswith("bank accounts")
+	]
+	return {"ok": True, "can_write": can_write, "settings": data, "bank_accounts": bank_list}
 
 
 @frappe.whitelist(methods=["POST"])
-def save_cc_setting(account, limit=0, stmt_day=None, due_day=None):
-	"""Persist credit card limit, statement generation day, and due day for the locked company."""
+def save_cc_setting(account, limit=0, stmt_day=None, due_day=None, pay_account=""):
+	"""Persist credit card limit, statement generation day, due day & default payment bank."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -489,6 +502,12 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None):
 		if dd < 1 or dd > 31:
 			frappe.throw(_("Due day must be between 1 and 31."), frappe.ValidationError)
 		entry["due_day"] = dd
+	pay_acct = str(pay_account or "").strip()
+	if pay_acct:
+		pay_co = frappe.db.get_value("Account", pay_acct, "company")
+		if pay_co != company:
+			frappe.throw(_("Payment bank account does not belong to your company."), frappe.PermissionError)
+		entry["pay_account"] = pay_acct
 
 	def _updater(cur):
 		data = cur if isinstance(cur, dict) else {}
@@ -585,7 +604,7 @@ def get_tx_comments(voucher_no):
 	return {
 		"ok": True,
 		"comments": [
-			{"name": r.name, "by": r.owner, "at": str(r.creation), "content": frappe.utils.strip_html(r.content or "")}
+			{"name": r.name, "by": r.owner, "at": str(r.creation), "content": html.unescape(frappe.utils.strip_html(r.content or ""))}
 			for r in rows
 		],
 	}
@@ -637,7 +656,14 @@ def link_all_safe_pending_matches(max_days_diff=2):
 				continue
 			r_ref = (m.get("reference_no") or "").strip().lower()
 			j_ref = (m.get("je_ref") or "").strip().lower()
-			ref_match = bool(r_ref and j_ref and (r_ref == j_ref or r_ref in j_ref or j_ref in r_ref))
+			ref_match = bool(
+				r_ref
+				and j_ref
+				and (
+					r_ref == j_ref
+					or (min(len(r_ref), len(j_ref)) >= 6 and (r_ref in j_ref or j_ref in r_ref))
+				)
+			)
 			narr = " ".join((m.get("narration") or "").lower().split())
 			rem = " ".join((m.get("je_remark") or "").lower().split())
 			sim = difflib.SequenceMatcher(None, narr, rem).ratio() if (narr and rem) else 0.0

@@ -283,6 +283,53 @@ class TestParserEngine(unittest.TestCase):
 		)
 		self.assertEqual([(r["tx_date"], r["tx_type"], r["amount"]) for r in rows], [("2026-12-01", "Expense", 250.0), ("2026-12-02", "Income", 50.0)])
 
+	def test_pass2_engine_hardening(self):
+		# Nested parens & 3-branch repeated alternation ReDoS detection
+		for bad_rx in (r"^((a+)b)+$", r"^(?:a|b|a)+$", r"^(a{1,})+$"):
+			ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": bad_rx})
+			self.assertFalse(ok, f"Expected ReDoS reject for {bad_rx}")
+			self.assertTrue(any("redos" in e.lower() for e in errs))
+
+		# Non-string mode/post_hook and non-list stop_prefixes rejected
+		ok, _ = engine.validate_parser_config({"mode": 123, "line_regex": "^.*$"})
+		self.assertFalse(ok)
+		ok, _ = engine.validate_parser_config({"mode": "line_regex", "line_regex": "^.*$", "post_hook": 42})
+		self.assertFalse(ok)
+		ok, _ = engine.validate_parser_config({"mode": "line_regex", "line_regex": "^.*$", "stop_prefixes": "TOTAL"})
+		self.assertFalse(ok)
+
+		# Empty known_groups in multiline_block still rejects unknown date_template placeholders
+		ok, _ = engine.validate_parser_config({
+			"mode": "multiline_block",
+			"block_regexes": [r"^\d+$"],
+			"date_template": "{ghost}",
+		})
+		self.assertFalse(ok)
+
+		# Path traversal blocked in load_parser_config / has_parser_config
+		self.assertFalse(engine.has_parser_config("../__init__"))
+		with self.assertRaises(FileNotFoundError):
+			engine.load_parser_config("../../hooks")
+
+		# Same-day descending running_balance resolved using opening_bal
+		cfg = {
+			"mode": "running_balance",
+			"try_rule_date_format": False,
+			"date_formats": ["%d-%b-%Y"],
+			"opening_balance_prefix": "OPENING BALANCE ",
+			"opening_balance_regex": r"([\d,]+\.\d{2})",
+			"pending_narration_before": False,
+			"reverse_if_descending": True,
+			"line_patterns": [{"kind": "single", "regex": r"^(?P<date>\d{2}-[A-Za-z]{3}-\d{4})\s+(?P<body>.*?)\s+(?P<amt>[\d,]+\.\d{2})\s+(?P<bal>[\d,]+\.\d{2})$"}],
+		}
+		pages = [
+			"Opening Balance 1,000.00\n"
+			"05-Dec-2026 SECOND 200.00 1,100.00\n"
+			"05-Dec-2026 FIRST 100.00 900.00\n"
+		]
+		rows = engine.extract_rows_with_config(pages, self.rule, {}, cfg, helpers=_fake_helpers())
+		self.assertEqual([(r["narration"], r["tx_type"]) for r in rows], [("FIRST", "Expense"), ("SECOND", "Income")])
+
 
 if __name__ == "__main__":
 	unittest.main()

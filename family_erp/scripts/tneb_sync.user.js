@@ -117,7 +117,7 @@
         (td.innerText || "").trim()
       );
       // Consumption Charges and Collection Details rows start with DD/MM/YYYY in col 0
-      if (cells.length < 21 || !/^\d{2}\/\d{2}\/\d{4}$/.test(cells[0])) continue;
+      if (cells.length < 22 || !/^\d{2}\/\d{2}\/\d{4}$/.test(cells[0])) continue;
 
       const assessment_date = parseDate(cells[0]);
       if (!assessment_date) continue;
@@ -249,19 +249,16 @@
           } else {
             console.error("Family ERP error:", res.responseText);
             btn.textContent = "Sync Failed (check console)";
-            markDetconwsDone(false, serviceNo);
           }
         } catch (e) {
           console.error("Parse error:", e, res.responseText);
           btn.textContent = "Sync Failed (check console)";
-          markDetconwsDone(false, serviceNo);
         }
       },
       onerror: function (err) {
         btn.disabled = false;
         console.error("Network error:", err);
         btn.textContent = "Sync Error (check console)";
-        markDetconwsDone(false, serviceNo);
       },
     });
   }
@@ -271,6 +268,8 @@
 
   function _stopBatch(btn, label) {
     GM_setValue("tneb_batch_running", false);
+    GM_setValue("tneb_batch_pages", 0);
+    GM_setValue("tneb_batch_started_at", 0);
     _batchInFlight = false;
     if (_activeWaitInterval) {
       clearInterval(_activeWaitInterval);
@@ -349,11 +348,14 @@
         clearInterval(_activeWaitInterval);
         _activeWaitInterval = null;
         clearDoneKeys();
+        const pagesDone = Number(GM_getValue("tneb_batch_pages", 0)) + 1;
+        const MAX_TNEB_PAGES = 25;
         const nextBtn = document.querySelector(
           ".ui-paginator-next:not(.ui-state-disabled)"
         );
-        if (nextBtn) {
-          btn.textContent = "Moving to next page...";
+        if (nextBtn && pagesDone < MAX_TNEB_PAGES) {
+          GM_setValue("tneb_batch_pages", pagesDone);
+          btn.textContent = `Moving to next page (${pagesDone}/${MAX_TNEB_PAGES})...`;
           nextBtn.click();
           let attempts = 0;
           const pollPageChange = setInterval(() => {
@@ -410,6 +412,8 @@
     btn.addEventListener("click", () => {
       if (isBillStatus) {
         GM_setValue("tneb_batch_running", true);
+        GM_setValue("tneb_batch_pages", 0);
+        GM_setValue("tneb_batch_started_at", Date.now());
         runBillStatusPage(btn);
         return;
       }
@@ -426,9 +430,14 @@
 
     document.body.appendChild(btn);
 
-    // Auto-continue batch across pages on billStatus
+    // Auto-continue batch across pages on billStatus (expire stale runs after 30 min)
     if (isBillStatus && GM_getValue("tneb_batch_running", false)) {
-      setTimeout(() => runBillStatusPage(btn), 1200);
+      const batchStart = Number(GM_getValue("tneb_batch_started_at", 0));
+      if (batchStart && Date.now() - batchStart > 30 * 60 * 1000) {
+        GM_setValue("tneb_batch_running", false);
+      } else {
+        setTimeout(() => runBillStatusPage(btn), 1200);
+      }
     }
 
     // Auto-sync whenever detconws.php loads

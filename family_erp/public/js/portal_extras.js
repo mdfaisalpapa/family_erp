@@ -766,7 +766,7 @@
         const chipBg = it.overdue ? 'background:#fef2f2;color:#dc2626;' : (it.kind === 'TNEB' ? 'background:#fef3c7;color:#92400e;' : (it.kind === 'Rent Due' ? 'background:#dcfce7;color:#166534;' : (it.kind === 'Credit Card' ? 'background:#f3e8ff;color:#6b21a8;' : 'background:#eff6ff;color:#1d4ed8;')));
         const clickAction = it.kind === 'Rent Due'
           ? `showTab('properties');setTimeout(()=>{if(typeof openTenantBillModal==='function')openTenantBillModal('${escJs(it.ref)}')},200);`
-          : (it.kind === 'TNEB' ? `jumpToTnebService('','${escJs(String(it.title || '').split(' · ')[0])}')` : (it.kind === 'Credit Card' ? `showTab('accounts');setTimeout(()=>{const p=document.querySelector('.sub-pill[data-subtab="accounts-cards"]');if(typeof showSubTab==='function')showSubTab('accounts','accounts-cards',p);},80);` : `showTab('${escJs(it.tab)}')`));
+          : (it.kind === 'TNEB' ? `jumpToTnebService('','${escJs(String(it.title || '').split(' · ')[0])}')` : (it.kind === 'Credit Card' ? `showTab('accounts');setTimeout(()=>{const p=document.querySelector('.sub-pill[data-subtab=accounts-cards]');if(typeof showSubTab==='function')showSubTab('accounts','accounts-cards',p);},80);` : `showTab('${escJs(it.tab)}')`));
         return `<div onclick="${clickAction}" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.38rem 0;border-bottom:1px solid var(--border-color);font-size:0.79rem;">
           <div style="min-width:0;">
             <span class="pie-period-badge" style="${chipBg}font-size:0.66rem;padding:0.06rem 0.4rem;">${esc(it.kind)}</span>

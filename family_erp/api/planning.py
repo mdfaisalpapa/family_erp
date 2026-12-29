@@ -554,7 +554,7 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 	leases = frappe.get_all(
 		"Lease Agreement",
 		filters={"owner_company": company, "status": "Active"},
-		fields=["name", "property", "tenant", "monthly_rent", "end_date"],
+		fields=["name", "property", "tenant", "monthly_rent", "start_date", "end_date"],
 		ignore_permissions=True,
 	)
 	for l in leases:
@@ -570,18 +570,20 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 		)
 		if already_in_recurring:
 			continue
+		l_start = getdate(l.start_date) if l.start_date else today_d
 		l_end = getdate(l.end_date) if l.end_date else end_d
 		m_cur = date(today_d.year, today_d.month, min(5, 28))
 		if m_cur <= today_d:
 			m_cur = add_months(m_cur, 1)
 		while m_cur <= end_d and m_cur <= l_end:
-			events.append({
-				"date": str(m_cur),
-				"title": f"Rent: {l.property} ({l.tenant})",
-				"source": "Lease",
-				"amount": round(rent, 2),
-				"sort_priority": 2,
-			})
+			if m_cur >= l_start:
+				events.append({
+					"date": str(m_cur),
+					"title": f"Rent: {l.property} ({l.tenant})",
+					"source": "Lease",
+					"amount": round(rent, 2),
+					"sort_priority": 2,
+				})
 			m_cur = add_months(m_cur, 1)
 
 	# 5. Optional Assumed Monthly Expenditure (with annual inflation %)

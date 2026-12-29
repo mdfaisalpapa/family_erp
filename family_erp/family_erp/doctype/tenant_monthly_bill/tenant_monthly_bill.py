@@ -56,9 +56,30 @@ def ensure_selling_price_list(currency="INR"):
 
 class TenantMonthlyBill(Document):
 	def validate(self):
+		if self.lease_agreement and self.billing_month:
+			dup = frappe.db.get_value(
+				"Tenant Monthly Bill",
+				{
+					"lease_agreement": self.lease_agreement,
+					"billing_month": self.billing_month,
+					"docstatus": ["!=", 2],
+					"name": ["!=", self.name or ""],
+				},
+				"name",
+			)
+			if dup:
+				frappe.throw(
+					_("A bill ({0}) already exists for lease {1} in {2}.").format(
+						dup, self.lease_agreement, self.billing_month
+					)
+				)
 		self.calculate_charges()
 
 	def calculate_charges(self):
+		if (self.eb_curr_reading is not None and flt(self.eb_curr_reading) > 0 and self.eb_prev_reading is None) or (
+			self.eb_prev_reading is not None and flt(self.eb_prev_reading) > 0 and self.eb_curr_reading is None
+		):
+			frappe.throw(_("Provide both Previous and Current EB readings, or leave both empty."))
 		if self.eb_curr_reading is not None and self.eb_prev_reading is not None:
 			diff = flt(self.eb_curr_reading) - flt(self.eb_prev_reading)
 			if diff < 0:

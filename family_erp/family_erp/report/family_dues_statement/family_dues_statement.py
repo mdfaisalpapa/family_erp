@@ -14,6 +14,11 @@ def execute(filters=None):
 	if not company:
 		frappe.throw(_("Company is mandatory"))
 
+	from_date = filters.get("from_date")
+	to_date = filters.get("to_date")
+	if from_date and to_date and str(from_date) > str(to_date):
+		frappe.throw(_("From Date cannot be after To Date."))
+
 	# Validate user permission for the selected company
 	if not frappe.has_permission("Company", ptype="read", doc=company):
 		frappe.throw(
@@ -26,6 +31,14 @@ def execute(filters=None):
 
 	clearing_account = None
 	settings = get_group_settings_for_company(company)
+	primary_name = (getattr(settings, "primary_company", None) or "").strip()
+
+	if primary_name and company == primary_name:
+		frappe.throw(
+			_("Select a family member company (not primary company {0}) to view the Family Dues Statement.").format(
+				primary_name
+			)
+		)
 
 	for mapping in settings.company_mappings:
 		if mapping.family_company == company:
@@ -34,7 +47,6 @@ def execute(filters=None):
 
 	if not clearing_account:
 		# Fallback: check if standard Due to <primary_company> exists in that company
-		primary_name = (settings.primary_company or "").strip()
 		candidate = (
 			frappe.db.get_value(
 				"Account",
@@ -51,13 +63,14 @@ def execute(filters=None):
 				_("No clearing account found for Company {0} in Family Group / Settings").format(company)
 			)
 
-	columns = get_columns()
+	columns = get_columns(primary_name=primary_name)
 	data = get_data(filters, clearing_account)
 
 	return columns, data
 
 
-def get_columns():
+def get_columns(primary_name=None):
+	bal_label = _("Net Due to {0} (Balance)").format(primary_name) if primary_name else _("Net Due to Primary (Balance)")
 	return [
 		{
 			"label": _("Posting Date"),
@@ -98,7 +111,7 @@ def get_columns():
 			"width": 150,
 		},
 		{
-			"label": _("Net Due to Faisal (Balance)"),
+			"label": bal_label,
 			"fieldname": "balance",
 			"fieldtype": "Currency",
 			"width": 200,

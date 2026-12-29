@@ -314,7 +314,7 @@ def get_tenant_statement(lease_name):
 	if si_names:
 		for si in frappe.get_all(
 			"Sales Invoice",
-			filters={"name": ["in", si_names]},
+			filters={"name": ["in", si_names], "docstatus": 1},
 			fields=["name", "outstanding_amount"],
 			ignore_permissions=True,
 		):
@@ -479,37 +479,53 @@ def quick_learn_rule(narration, account, tx_type="Expense"):
 	from family_erp.api.portal_common import require_rules_manager
 	from family_erp.utils.rules_engine import clear_rules_cache
 
+	from family_erp.utils.family_group import get_family_group_for_company
+
 	company = require_rules_manager()
+	fg = get_family_group_for_company(company)
+	fg_name = fg.name if fg else None
 	token = normalize_merchant(narration)
 	if not token or token == "Unspecified" or len(token) < 3:
 		frappe.throw(_("Could not extract a reliable keyword from narration."))
-	if not account or frappe.db.get_value("Account", account, "company") != company:
-		frappe.throw(_("Select a valid account in your company."))
+	acct_info = frappe.db.get_value("Account", account, ["company", "is_group", "disabled"], as_dict=True) if account else None
+	if not acct_info or acct_info.company != company or acct_info.is_group or acct_info.disabled:
+		frappe.throw(_("Select a valid active leaf account in your company."))
 	title = f"Auto: {token} → {account.split(' - ')[0]}"[:80]
-	if frappe.db.exists("Family Automation Rule", {"title": title}):
+	dup_filters = {"title": title}
+	if fg_name:
+		dup_filters["family_group"] = fg_name
+	if frappe.db.exists("Family Automation Rule", dup_filters):
 		return {"ok": True, "existing": True, "keyword": token, "title": title}
-	rule_group = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value(
-		"Family Rule Group", {}, "name"
+	rg_filters = {"is_active": 1}
+	if fg_name:
+		rg_filters["family_group"] = fg_name
+	rule_group = frappe.db.get_value("Family Rule Group", rg_filters, "name") or frappe.db.get_value(
+		"Family Rule Group", {"family_group": fg_name} if fg_name else {}, "name"
 	)
 	if not rule_group:
 		grp_doc = frappe.new_doc("Family Rule Group")
 		grp_doc.title = "Auto Learned"
 		grp_doc.is_active = 1
+		if fg_name:
+			grp_doc.family_group = fg_name
 		grp_doc.flags.ignore_permissions = True
 		grp_doc.insert()
 		rule_group = grp_doc.name
 	action_type = "set_source_account" if str(tx_type or "").strip() == "Income" else "set_destination_account"
-	doc = frappe.get_doc({
+	doc_payload = {
 		"doctype": "Family Automation Rule",
 		"title": title,
 		"rule_group": rule_group,
 		"is_active": 1,
 		"triggers": [{"trigger_type": "description_contains", "trigger_value": token}],
 		"actions": [{"action_type": action_type, "action_value": account}],
-	})
+	}
+	if fg_name:
+		doc_payload["family_group"] = fg_name
+	doc = frappe.get_doc(doc_payload)
 	doc.flags.ignore_permissions = True
 	doc.insert()
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True, "created": True, "name": doc.name, "keyword": token, "title": title}
 
 

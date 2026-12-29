@@ -463,30 +463,50 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0, pru
 			"unmapped": unmapped,
 		}
 
-	# 1. Upsert the 7 streamlined groups cleanly (never delete hand-created custom groups)
+	# 1. Upsert the 7 streamlined groups cleanly scoped to company's Family Group
+	from family_erp.utils.family_group import get_family_group_for_company
+
+	fg = get_family_group_for_company(company)
+	fg_name = fg.name if fg else None
+	group_name_by_title = {}
 	for title, sort_order, desc in STREAMLINED_GROUPS:
-		if frappe.db.exists("Family Rule Group", title):
-			gdoc = frappe.get_doc("Family Rule Group", title)
+		g_filters = {"title": title}
+		if fg_name:
+			g_filters["family_group"] = fg_name
+		existing_gname = frappe.db.get_value("Family Rule Group", g_filters, "name")
+		if existing_gname:
+			gdoc = frappe.get_doc("Family Rule Group", existing_gname)
 			gdoc.sort_order = sort_order
 			gdoc.is_active = 1
 			gdoc.description = desc
 			gdoc.flags.ignore_permissions = True
 			gdoc.save()
+			group_name_by_title[title] = gdoc.name
 		else:
-			gdoc = frappe.get_doc({
+			g_payload = {
 				"doctype": "Family Rule Group",
 				"title": title,
 				"sort_order": sort_order,
 				"is_active": 1,
 				"description": desc,
-			})
+			}
+			if fg_name:
+				g_payload["family_group"] = fg_name
+			gdoc = frappe.get_doc(g_payload)
 			gdoc.flags.ignore_permissions = True
 			gdoc.insert()
+			group_name_by_title[title] = gdoc.name
+
+	for r in final_rules:
+		if r["rule_group"] in group_name_by_title:
+			r["rule_group"] = group_name_by_title[r["rule_group"]]
 
 	# 2. Upsert rules idempotently by (rule_group, title); only prune stale rules explicitly owned by prior migration
 	desired_keys = {(r["rule_group"], r["title"]) for r in final_rules}
+	rule_filters = {"family_group": fg_name} if fg_name else {}
 	existing_rules = frappe.get_all(
 		"Family Automation Rule",
+		filters=rule_filters,
 		fields=["name", "rule_group", "title"],
 	)
 	existing_by_key = {(r.rule_group, r.title): r.name for r in existing_rules}
@@ -537,7 +557,7 @@ def run(export_path=DEFAULT_EXPORT_PATH, company=DEFAULT_COMPANY, dry_run=0, pru
 
 	frappe.db.set_default(manifest_key, json.dumps(sorted([list(k) for k in desired_keys])))
 	frappe.db.commit()
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 
 	summary = {
 		"groups": frappe.db.count("Family Rule Group"),

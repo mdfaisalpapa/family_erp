@@ -49,9 +49,6 @@ def get_context(context):
 	# Fetch mapped companies from Family Group (with fallback to Family Accounting Settings)
 	from family_erp.utils.family_group import get_group_settings_for_company
 
-	settings = get_group_settings_for_company(frappe.form_dict.get("company") if is_system_manager else None)
-	all_mapped_companies = [m.family_company for m in settings.company_mappings if m.family_company]
-
 	# Check global User Permissions for Company (ignore scoped applicable_for rows used by Property Manager)
 	user_allowed_companies = frappe.get_all(
 		"User Permission",
@@ -59,6 +56,15 @@ def get_context(context):
 		pluck="for_value",
 		order_by="is_default DESC, creation ASC",
 	)
+
+	from family_erp.utils.family_group import get_head_manageable_companies
+
+	settings = get_group_settings_for_company(
+		frappe.form_dict.get("company")
+		if is_system_manager
+		else (user_allowed_companies[0] if user_allowed_companies else None)
+	)
+	all_mapped_companies = [m.family_company for m in settings.company_mappings if m.family_company]
 
 	company = None
 	is_admin_preview = False
@@ -84,8 +90,6 @@ def get_context(context):
 	else:
 		# Family user: locked to User Permission companies plus any consenting member companies
 		# when acting as a Family Group Head. Ignore arbitrary ?company= params to prevent IDOR!
-		from family_erp.utils.family_group import get_head_manageable_companies
-
 		head_cos = get_head_manageable_companies(user)
 		allowed_for_user = list(dict.fromkeys(list(user_allowed_companies) + list(head_cos)))
 		req_company = frappe.form_dict.get("company")
@@ -101,6 +105,8 @@ def get_context(context):
 			context["no_company_linked"] = True
 			context["title"] = _("Family Portal")
 			return
+		# Re-resolve settings strictly for the chosen company so non-default Family Groups never see legacy settings
+		settings = get_group_settings_for_company(company)
 
 	context["is_admin_preview"] = is_admin_preview
 	context["show_company_switcher"] = show_company_switcher

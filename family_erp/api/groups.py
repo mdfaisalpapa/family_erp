@@ -462,8 +462,12 @@ def set_member_consent(can_head_manage, member_user=None, family_group=None):
 	if not fg:
 		frappe.throw(_("You do not belong to an active Family Group."), frappe.PermissionError)
 	target_user = str(member_user or user).strip()
-	if target_user != user and not is_group_head(user, fg):
-		frappe.throw(_("You can only change your own delegation consent."), frappe.PermissionError)
+	desired = 1 if cint(can_head_manage) else 0
+	if target_user != user:
+		if not is_group_head(user, fg):
+			frappe.throw(_("You can only change your own delegation consent."), frappe.PermissionError)
+		if desired == 1:
+			frappe.throw(_("Only the member can grant delegation consent."), frappe.PermissionError)
 	row = next((mb for mb in (fg.members or []) if mb.user == target_user and mb.status == "Active"), None)
 	if not row:
 		frappe.throw(_("Active member not found in group."))
@@ -511,8 +515,18 @@ def update_family_group_settings(group_name=None, invite_enabled=None, statement
 		fg.invite_enabled = 1 if cint(invite_enabled) else 0
 	if statement_email_account is not None:
 		ea = str(statement_email_account or "").strip()
-		if ea and not frappe.db.exists("Email Account", ea):
-			frappe.throw(_("Email Account '{0}' does not exist.").format(ea))
+		if ea:
+			if not frappe.db.exists("Email Account", ea):
+				frappe.throw(_("Email Account '{0}' does not exist.").format(ea))
+			if "System Manager" not in set(frappe.get_roles(user)) and not frappe.has_permission("Email Account", "read", doc=ea):
+				frappe.throw(_("You do not have permission to bind Email Account '{0}'.").format(ea), frappe.PermissionError)
+			other_fg = frappe.db.get_value(
+				"Family Group",
+				{"statement_email_account": ea, "name": ["!=", fg.name], "is_active": 1},
+				"name",
+			)
+			if other_fg:
+				frappe.throw(_("Email Account '{0}' is already linked to another Family Group.").format(ea), frappe.PermissionError)
 		fg.statement_email_account = ea or None
 	fg.flags.ignore_permissions = True
 	fg.save()

@@ -50,7 +50,7 @@ class TestEmailStatements(unittest.TestCase):
             "Subject: Credit Card Statement - Nov 2026\n"
         )
         msg = {
-            "from_address": "mdfaisalpapa@gmail.com",
+            "from_address": "user@example.com",
             "subject": "Fwd: Credit Card Statement - Nov 2026",
             "body": body,
             "attachments": [{"filename": "hdfc_cc.PDF"}],
@@ -62,7 +62,7 @@ class TestEmailStatements(unittest.TestCase):
     def test_html_forwarded_email_matches(self):
         body = "<div><b>From:</b> ICICI Bank &lt;statements@icicibank.com&gt;<br>Subject: Monthly Account Statement</div>"
         msg = {
-            "from_address": "mdfaisalpapa@gmail.com",
+            "from_address": "user@example.com",
             "subject": "FW: Monthly Account Statement",
             "body": body,
             "attachments": [{"filename": "icici.xlsx"}],
@@ -132,10 +132,11 @@ class TestEmailStatements(unittest.TestCase):
 
         msg = {"message_id": "m1", "from_address": "Evil <evil@attacker.com>", "subject": "Credit Card Statement"}
         with (
-            patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[
-                [{"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "*"}],
-                ["trusted@example.com"],
+            patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[
+                {"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "*"},
             ]),
+            patch("family_erp.tasks.email_statements._get_company_forwarders", return_value=["trusted@example.com"]),
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
             patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("FH", "Inbox-FH")]),
             patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg]),
             patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False))),
@@ -150,13 +151,15 @@ class TestEmailStatements(unittest.TestCase):
             mock_parse.assert_not_called()
 
     def test_empty_forwarder_list_keeps_permissive_matching(self):
-        mock_doc = MagicMock(name="LOG-2", attachment_file=None)
+        mock_doc = MagicMock(attachment_file=None)
+        mock_doc.name = "LOG-2"
         msg = {"message_id": "m2", "from_address": "alerts@hdfcbank.net", "subject": "Credit Card Statement"}
         with (
-            patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[
-                [{"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "hdfcbank.net", "subject_pattern": "Statement"}],
-                [],
+            patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[
+                {"name": "R1", "company": "FH", "target_account": "Card", "from_pattern": "hdfcbank.net", "subject_pattern": "Statement"},
             ]),
+            patch("family_erp.tasks.email_statements._get_company_forwarders", return_value=[]),
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
             patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("FH", "Inbox-FH")]),
             patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg]),
             patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False))),
@@ -187,6 +190,7 @@ class TestEmailStatements(unittest.TestCase):
             tx_type="Expense",
             orig_tx_type="Expense",
             reference_no="",
+            narration="ATM Withdrawal",
             amount=500.0,
             notes="",
         )
@@ -198,6 +202,7 @@ class TestEmailStatements(unittest.TestCase):
             tx_type="Expense",
             orig_tx_type="Expense",
             reference_no="",
+            narration="ATM Withdrawal",
             amount=500.0,
             notes="Previous error",
         )
@@ -407,14 +412,14 @@ class TestEmailStatements(unittest.TestCase):
 
         page1 = "\n".join([
             "Credit Card Statement",
-            "MOHAMMED FAISAL Credit Card Account Number : 1010000005933671",
+            "TEST USER Credit Card Account Number : 1010000000000001",
             "Super Value Titanium Mastercard 554623XXXXXX4116",
             "Date Description Transaction Reference Rewards Type Amount (INR)",
             "040326 CUR3XEK1DRKZW9 - Bill Desk 0 001 1010.00 CR",
             "Payment",
             "Super Value Titanium Mastercard 554623XXXXXX7224",
             "Date Description Transaction Reference Rewards Type Amount (INR)",
-            "070326 THE ELITE PETROL SERV, 75503726067039182045809 51 001 1010.00",
+            "070326 THE ELITE PETROL SERV, 70000000000000000000001 51 001 1010.00",
             "CHENNAI",
             "REWARDS POINTS SUMMARY",
         ])
@@ -434,7 +439,7 @@ class TestEmailStatements(unittest.TestCase):
         self.assertEqual(rows[1]["tx_date"], "2026-03-07")
         self.assertEqual(rows[1]["tx_type"], "Expense")
         self.assertEqual(rows[1]["amount"], 1010.0)
-        self.assertEqual(rows[1]["reference_no"], "75503726067039182045809")
+        self.assertEqual(rows[1]["reference_no"], "70000000000000000000001")
         self.assertIn("CHENNAI", rows[1]["narration"])
 
     def test_dbs_cc_detection_and_parsing(self):
@@ -447,8 +452,8 @@ class TestEmailStatements(unittest.TestCase):
             "Card No: 451487******3443",
             "DOMESTIC TRANSACTIONS",
             "Date Transaction ID Transaction Description Amount in INR Cash Points",
-            "18-02-2026 74012566049606001577525 RAZ*VIVERATI INTERACTI, HTTPS://POSHV, IN 1.00 Dr",
-            "06-03-2026 HD016064BAKAAAD7D0CG Digital Payment - HD016064BAKAAAD7D0CG 116.82 Cr",
+            "18-02-2026 70000000000000000000002 RAZ*TEST MERCHANT, HTTPS://EXAMPLE, IN 1.00 Dr",
+            "06-03-2026 HD000000000000000001 Digital Payment - HD000000000000000001 116.82 Cr",
             "Download Now",
         ])
         self.assertTrue(_is_dbs_cc_statement([page1]))
@@ -458,11 +463,11 @@ class TestEmailStatements(unittest.TestCase):
         self.assertEqual(rows[0]["tx_date"], "2026-02-18")
         self.assertEqual(rows[0]["tx_type"], "Expense")
         self.assertEqual(rows[0]["amount"], 1.0)
-        self.assertEqual(rows[0]["reference_no"], "74012566049606001577525")
+        self.assertEqual(rows[0]["reference_no"], "70000000000000000000002")
         self.assertEqual(rows[1]["tx_date"], "2026-03-06")
         self.assertEqual(rows[1]["tx_type"], "Income")
         self.assertEqual(rows[1]["amount"], 116.82)
-        self.assertEqual(rows[1]["reference_no"], "HD016064BAKAAAD7D0CG")
+        self.assertEqual(rows[1]["reference_no"], "HD000000000000000001")
 
     def test_axis_cc_alphanumeric_ref_no_crash(self):
         from types import SimpleNamespace
@@ -471,16 +476,16 @@ class TestEmailStatements(unittest.TestCase):
         page_text = "\n".join([
             "AXIS BANK",
             "ACCOUNT SUMMARY",
-            "Card No: 451457******6866 Name MOHAMMED FAISAL",
+            "Card No: 451457******0001 Name TEST USER",
             "TRANSACTION DETAILS",
             "DATE TRANSACTION DETAILS MERCHANT CATEGORY AMOUNT (Rs.)",
-            "12/11/2026 AMAZON PAY TXN74012566049606001 SHOPPING 499.00 Dr",
+            "12/11/2026 AMAZON PAY TXN70000000000000001 SHOPPING 499.00 Dr",
             "**** End of Statement ****",
         ])
         rule = SimpleNamespace(date_format="DD/MM/YYYY", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")
         rows = _extract_axis_cc_rows([page_text], rule, {})
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["reference_no"], "TXN74012566049606001")
+        self.assertEqual(rows[0]["reference_no"], "TXN70000000000000001")
 
     def test_hdfc_cc_with_account_mapping_override(self):
         from types import SimpleNamespace
@@ -506,7 +511,7 @@ class TestEmailStatements(unittest.TestCase):
             "Card No: 451487******3443",
             "INTERNATIONAL TRANSACTIONS",
             "Date Transaction ID Transaction Description Amount in INR Cash Points",
-            "20-02-2026 74012566049606001577999 OPENAI, SAN FRANCISCO, US 1750.00 Dr",
+            "20-02-2026 70000000000000000000003 OPENAI, SAN FRANCISCO, US 1750.00 Dr",
             "Download Now",
         ])
         rule = SimpleNamespace(date_format="auto", debit_tx_type="Expense", credit_tx_type="Income", section_filter="Auto")

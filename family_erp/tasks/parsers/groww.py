@@ -7,9 +7,13 @@ and FY Capital Gains Excel reports (`Capital Gain Report.xlsx`).
 Has zero Frappe DB dependencies so it can be unit-tested directly.
 """
 
-from datetime import datetime
+from datetime import date, datetime
 import io
 import re
+
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 100
+MAX_XLSX_BYTES = 20 * 1024 * 1024
 
 _AS_ON_RE = re.compile(r"As\s+on\s+(\d{2}-\d{2}-\d{4})", re.IGNORECASE)
 _BO_ID_RE = re.compile(r"BO\s+ID\s*:\s*(\d{8,20})", re.IGNORECASE)
@@ -30,6 +34,10 @@ _TX_ROW_RE = re.compile(
 
 
 def _dmy_to_iso(raw):
+	if isinstance(raw, datetime):
+		return raw.date().isoformat()
+	if isinstance(raw, date):
+		return raw.isoformat()
 	s = str(raw or "").strip()
 	for fmt in ("%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y"):
 		try:
@@ -44,9 +52,14 @@ def _num(raw):
 		return 0.0
 	if isinstance(raw, (int, float)):
 		return float(raw)
-	s = str(raw).replace(",", "").strip()
+	s = str(raw).strip()
+	neg = s.startswith("(") and s.endswith(")")
+	if neg:
+		s = s[1:-1].strip()
+	s = s.replace(",", "").strip()
 	try:
-		return float(s) if s else 0.0
+		val = float(s) if s else 0.0
+		return -val if neg and val != 0 else val
 	except ValueError:
 		return 0.0
 
@@ -71,11 +84,13 @@ def parse_groww_tchs_pdf(raw_bytes, password=""):
 	"""
 	import pdfplumber
 
-	if not raw_bytes:
+	if not raw_bytes or len(raw_bytes) > MAX_PDF_BYTES:
 		return None
 	pw = password or None
 	full_text_parts = []
 	with pdfplumber.open(io.BytesIO(raw_bytes), password=pw) as pdf:
+		if len(pdf.pages) > MAX_PDF_PAGES:
+			return None
 		for page in pdf.pages:
 			txt = (page.extract_text() or "").strip()
 			if txt:
@@ -185,7 +200,7 @@ def parse_groww_capital_gains_xlsx(raw_bytes, password=""):
 	"""
 	import openpyxl
 
-	if not raw_bytes:
+	if not raw_bytes or len(raw_bytes) > MAX_XLSX_BYTES:
 		return None
 	data = _decrypt_xlsx_if_needed(raw_bytes, password=password)
 	wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)

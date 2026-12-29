@@ -70,12 +70,13 @@
   };
 
   window.markVisibleTxAllReviewed = async function () {
-    const vouchers = [];
+    const voucherSet = new Set();
     document.querySelectorAll('#tab-transactions .clickable-tx-row, #tx-list-container [data-voucher]').forEach((row) => {
       if (row.style.display === 'none') return;
       const v = row.dataset.voucher || (row.getAttribute('onclick') || '').match(/openTxDetailModal\('([^']+)'\)/)?.[1] || '';
-      if (v && !_reviewedSet.has(v)) vouchers.push(v);
+      if (v && !_reviewedSet.has(v)) voucherSet.add(v);
     });
+    const vouchers = Array.from(voucherSet);
     if (!vouchers.length) { toast('No unreviewed visible transactions.', 'info'); return; }
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.mark_all_jes_reviewed'), {
@@ -149,28 +150,38 @@
     m.classList.add('open');
   };
 
+  let _postingDueRules = false;
   window.postSelectedDueRules = async function () {
+    if (_postingDueRules) return;
     const names = Array.from(document.querySelectorAll('.due-rule-chk:checked')).map((c) => c.value);
     if (!names.length) { toast('Select at least one rule.', 'warning'); return; }
+    _postingDueRules = true;
+    const postBtn = document.querySelector('#due-review-modal button.btn-primary');
+    if (postBtn) postBtn.disabled = true;
     let ok = 0;
-    for (const nm of names) {
-      try {
-        const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.run_recurring_rule_now'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
-          credentials: 'same-origin',
-          body: JSON.stringify({ name: nm }),
-        });
-        const j = await r.json().catch(() => ({}));
-        if (r.ok && !j.exc) ok++;
-      } catch (_) {}
+    try {
+      for (const nm of names) {
+        try {
+          const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.run_recurring_rule_now'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+            credentials: 'same-origin',
+            body: JSON.stringify({ name: nm }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && !j.exc) ok++;
+        } catch (_) {}
+      }
+      const m = document.getElementById('due-review-modal');
+      if (m) m.classList.remove('open');
+      toast(`Posted ${ok}/${names.length} due recurring rule(s)`, ok === names.length ? 'success' : 'warning');
+      window.loadHomeTier1Widgets();
+      if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('recurring-post');
+      else if (typeof window.loadDashboard === 'function') window.loadDashboard();
+    } finally {
+      _postingDueRules = false;
+      if (postBtn) postBtn.disabled = false;
     }
-    const m = document.getElementById('due-review-modal');
-    if (m) m.classList.remove('open');
-    toast(`Posted ${ok}/${names.length} due recurring rule(s)`, ok === names.length ? 'success' : 'warning');
-    window.loadHomeTier1Widgets();
-    if (typeof window.notifyLedgerChanged === 'function') window.notifyLedgerChanged('recurring-post');
-    else if (typeof window.loadDashboard === 'function') window.loadDashboard();
   };
 
   window.loadHomeTier1Widgets = async function () {
@@ -451,7 +462,16 @@
     return { day: dayOfCycle, pct: Math.round((dayOfCycle / totalDays) * 100) };
   }
 
-  window.openCcSettingModal = function (acct, acctName) {
+  window.openCcSettingModal = async function (acct, acctName) {
+    let bankAccounts = [];
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_cc_settings'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (j.message && j.message.ok) {
+        _ccSettingsCache = j.message.settings || _ccSettingsCache;
+        bankAccounts = j.message.bank_accounts || [];
+      }
+    } catch (_) {}
     const cur = _ccSettingsCache[acct] || {};
     let m = document.getElementById('cc-setting-modal');
     if (!m) {
@@ -461,7 +481,10 @@
       m.onclick = (e) => { if (e.target === m) m.classList.remove('open'); };
       document.body.appendChild(m);
     }
-    m.innerHTML = `<div class="modal-dialog" style="max-width:390px;width:94%;">
+    const bankOpts = [`<option value="">— None (skip auto-debit check) —</option>`].concat(
+      bankAccounts.map((b) => `<option value="${esc(b.name)}"${cur.pay_account === b.name ? ' selected' : ''}>${esc(b.label)}</option>`)
+    ).join('');
+    m.innerHTML = `<div class="modal-dialog" style="max-width:410px;width:94%;">
       <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Card Settings</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('cc-setting-modal').classList.remove('open')">&times;</button></div>
       <div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.65rem;">${esc(acctName || acct)}</div>
       <form onsubmit="submitCcSettingForm(event, '${escJs(acct)}')">
@@ -470,6 +493,7 @@
           <div class="form-field"><label>Statement Day (1–31)</label><input type="number" id="ccs-stmt" min="1" max="31" class="form-control" value="${cur.stmt_day || ''}" placeholder="e.g. 15"></div>
           <div class="form-field"><label>Due Day (1–31)</label><input type="number" id="ccs-due" min="1" max="31" class="form-control" value="${cur.due_day || ''}" placeholder="e.g. 5"></div>
         </div>
+        <div class="form-field"><label>Default Payment Bank (auto-debit check)</label><select id="ccs-pay-acct" class="form-control">${bankOpts}</select></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.8rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('cc-setting-modal').classList.remove('open')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save</button>
@@ -491,6 +515,7 @@
           limit: document.getElementById('ccs-limit').value || 0,
           stmt_day: document.getElementById('ccs-stmt').value || '',
           due_day: document.getElementById('ccs-due').value || '',
+          pay_account: (document.getElementById('ccs-pay-acct') || {}).value || '',
         }),
       });
       const j = await r.json();

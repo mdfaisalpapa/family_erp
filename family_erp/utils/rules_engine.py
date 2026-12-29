@@ -75,6 +75,9 @@ def get_active_rules(family_group=None, company=None):
 			family_group = fg.name if fg else None
 		except Exception:
 			family_group = None
+		# Never fall back to global cross-tenant rules when a company fails to resolve a Family Group
+		if not family_group:
+			return []
 
 	cache_key = _rules_cache_key(family_group)
 	cached = frappe.cache().get_value(cache_key)
@@ -231,7 +234,8 @@ def _match_trigger(trigger, payload):
 	elif t_type == "description_contains":
 		matched = _match_expr_contains(desc_l, raw_val, collapse_ws=True)
 	elif t_type == "description_is":
-		matched = desc_l == val_l
+		tokens = _pipe_tokens(raw_val)
+		matched = desc_l in tokens if tokens else desc_l == val_l
 	elif t_type == "description_starts":
 		tokens = _pipe_tokens(raw_val)
 		matched = any(desc_l.startswith(tok) for tok in tokens)
@@ -365,10 +369,15 @@ def _apply_rule_actions(rule, payload):
 		elif a_type == "set_description":
 			payload["description"] = a_val
 		elif a_type == "set_amount":
+			import math
+
 			if not a_val:
 				continue
 			try:
-				parsed_amt = flt(float(a_val), 2)
+				raw_f = float(a_val)
+				if not math.isfinite(raw_f):
+					continue
+				parsed_amt = flt(raw_f, 2)
 			except (TypeError, ValueError):
 				continue
 			if parsed_amt <= 0:
@@ -376,6 +385,8 @@ def _apply_rule_actions(rule, payload):
 			payload["amount"] = parsed_amt
 		elif a_type == "skip_transaction":
 			skipped = True
+			applied.append({"action_type": a_type, "action_value": a_val})
+			break
 		else:
 			continue
 

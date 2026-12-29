@@ -62,7 +62,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "default": "Faisal Household",
    "fieldname": "company",
    "fieldtype": "Link",
    "label": "Company",

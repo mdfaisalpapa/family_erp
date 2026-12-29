@@ -9,11 +9,24 @@ class Property(Document):
 		self.sync_eb_consumer_no()
 
 	def sync_eb_consumer_no(self):
-		active_nos = [r.service_no for r in (self.get("eb_services") or []) if r.service_no and r.is_active]
+		eb_rows = self.get("eb_services") or []
+		if not eb_rows:
+			return
+		active_nos = [r.service_no for r in eb_rows if r.service_no and r.is_active]
 		self.eb_consumer_no = ", ".join(active_nos) if active_nos else ""
 
 	def ensure_cost_center(self):
-		if self.cost_center or not self.owner_company:
+		if self.cost_center:
+			if self.owner_company:
+				cc_company = frappe.db.get_value("Cost Center", self.cost_center, "company")
+				if cc_company and cc_company != self.owner_company:
+					frappe.throw(
+						frappe._("Cost Center {0} belongs to {1}, not {2}.").format(
+							self.cost_center, cc_company, self.owner_company
+						)
+					)
+			return
+		if not self.owner_company:
 			return
 
 		abbr = frappe.get_cached_value("Company", self.owner_company, "abbr")

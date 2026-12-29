@@ -47,6 +47,8 @@ class StatementParserTemplate(Document):
 			cfg = json.loads(self.config_json or "")
 		except Exception as exc:
 			frappe.throw(_("Invalid JSON in Config JSON: {0}").format(exc))
+		if not isinstance(cfg, dict):
+			frappe.throw(_("Config JSON must be a JSON object."))
 		cfg["key"] = self.template_key
 		if not cfg.get("label") and self.label:
 			cfg["label"] = self.label

@@ -318,7 +318,7 @@
       el.innerHTML = `<div class="stmt-rows-table-wrap"><table class="statement-table">
       <thead><tr><th>Document / Account</th><th>Category</th><th>Ref Hint</th><th>Nominee</th><th>Contact</th><th>Expiry</th>${canW ? '<th class="num">Action</th>' : ''}</tr></thead>
       <tbody>${_vaultCache.map((v) => `<tr>
-        <td><strong>${esc(v.title)}</strong>${v.doc_url && (!_core.safeUrl || _core.safeUrl(v.doc_url)) ? ` <a href="${esc(_core.safeUrl ? _core.safeUrl(v.doc_url) : v.doc_url)}" target="_blank" rel="noopener" style="font-size:0.7rem;color:var(--primary);">Open</a>` : ''}</td>
+        <td><strong>${esc(v.title)}</strong>${v.doc_url && typeof _core.safeUrl === 'function' && _core.safeUrl(v.doc_url) ? ` <a href="${esc(_core.safeUrl(v.doc_url))}" target="_blank" rel="noopener" style="font-size:0.7rem;color:var(--primary);">Open</a>` : ''}</td>
         <td><span class="acct-group-badge">${esc(v.category)}</span></td>
         <td>${esc(v.ref_hint || '-')}</td>
         <td>${esc(v.nominee || '-')}</td>

@@ -87,7 +87,75 @@
   const ASSET_CLASSES = ['Mutual Fund', 'Stocks', 'Fixed Deposit (FD)', 'Gold / SGB', 'PPF / EPF', 'NPS', 'Real Estate', 'Vehicle', 'Other'];
   let _holdingsCache = [];
   let _holdingsMeta = {};
+  let _holdingsPerf = null;
+  let _holdingsPerfLoading = false;
+  let _holdingsHist = null;
+  let _holdingsShowChart = false;
+  let _holdingsSortCol = 'current_value';
+  let _holdingsSortDir = 'desc';
   let _holdingsInstFilter = '';
+  let _holdingsClassFilter = '';
+
+  function _holdingsFilterKey() {
+    const co = (_holdingsMeta && _holdingsMeta.company)
+      || (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY)
+      || window.PORTAL_COMPANY
+      || 'default';
+    return `family_holdings_filters::${co}`;
+  }
+
+  function _loadHoldingsFilters() {
+    try {
+      const raw = localStorage.getItem(_holdingsFilterKey());
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === 'object') {
+        _holdingsInstFilter = String(obj.investor || '');
+        _holdingsClassFilter = String(obj.asset_class || '');
+      }
+    } catch (_) {}
+  }
+
+  function _saveHoldingsFilters() {
+    try {
+      localStorage.setItem(_holdingsFilterKey(), JSON.stringify({
+        investor: _holdingsInstFilter,
+        asset_class: _holdingsClassFilter,
+      }));
+    } catch (_) {}
+  }
+
+  _loadHoldingsFilters();
+
+  function _holdingInvestor(h) {
+    const explicit = String((h && h.holder) || '').trim();
+    if (explicit) return explicit;
+    const inst = String((h && h.institution) || '').trim();
+    const m = inst.match(/\(([^)]+)\)\s*$/);
+    if (m && m[1]) return m[1].trim();
+    return '';
+  }
+
+  function _holdingClassLabel(cls) {
+    if (cls === 'Mutual Fund') return 'MF';
+    if (cls === 'Stocks') return 'Stocks';
+    if (cls === 'Fixed Deposit (FD)') return 'FD';
+    return cls || 'Other';
+  }
+
+  function _shortInr(n) {
+    const v = Number(n || 0);
+    const abs = Math.abs(v);
+    const sign = v < 0 ? '-' : '';
+    if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(2).replace(/\.00$/, '')}Cr`;
+    if (abs >= 1e5) return `${sign}₹${(abs / 1e5).toFixed(2).replace(/\.00$/, '')}L`;
+    if (abs >= 1e3) return `${sign}₹${(abs / 1e3).toFixed(1).replace(/\.0$/, '')}k`;
+    return `${sign}₹${Math.round(abs).toLocaleString('en-IN')}`;
+  }
+
+  function _sumVal(list) {
+    return list.reduce((s, h) => s + Number(h.current_value || 0), 0);
+  }
 
   function _renderHoldingsView() {
     const strip = document.getElementById('holdings-summary-strip');
@@ -97,13 +165,31 @@
 
     const m = _holdingsMeta || {};
     const canW = Boolean(m.can_write);
-    const institutions = Array.from(new Set(_holdingsCache.map((h) => String(h.institution || '').trim()).filter(Boolean))).sort();
-    if (_holdingsInstFilter && !institutions.includes(_holdingsInstFilter)) _holdingsInstFilter = '';
-    const rows = _holdingsInstFilter
-      ? _holdingsCache.filter((h) => String(h.institution || '').trim() === _holdingsInstFilter)
-      : _holdingsCache;
+    const investors = Array.from(new Set(_holdingsCache.map((h) => _holdingInvestor(h)).filter(Boolean))).sort();
+    if (_holdingsInstFilter && !investors.includes(_holdingsInstFilter)) _holdingsInstFilter = '';
 
-    const totVal = rows.reduce((s, h) => s + Number(h.current_value || 0), 0);
+    const presentClasses = Array.from(new Set(_holdingsCache.map((h) => String(h.asset_class || 'Other').trim()))).sort((a, b) => {
+      const order = { 'Mutual Fund': 0, 'Stocks': 1 };
+      const oa = Object.prototype.hasOwnProperty.call(order, a) ? order[a] : 99;
+      const ob = Object.prototype.hasOwnProperty.call(order, b) ? order[b] : 99;
+      return oa !== ob ? oa - ob : a.localeCompare(b);
+    });
+    const classPills = Array.from(new Set(['Mutual Fund', 'Stocks', ...presentClasses]));
+    if (_holdingsClassFilter && !classPills.includes(_holdingsClassFilter)) _holdingsClassFilter = '';
+
+    const investorScoped = _holdingsInstFilter
+      ? _holdingsCache.filter((h) => _holdingInvestor(h) === _holdingsInstFilter)
+      : _holdingsCache;
+    const classScoped = _holdingsClassFilter
+      ? _holdingsCache.filter((h) => String(h.asset_class || 'Other').trim() === _holdingsClassFilter)
+      : _holdingsCache;
+    const rows = investorScoped.filter((h) => !_holdingsClassFilter || String(h.asset_class || 'Other').trim() === _holdingsClassFilter);
+
+    const activeFilterLabel = [_holdingsInstFilter, _holdingsClassFilter ? _holdingClassLabel(_holdingsClassFilter) : ''].filter(Boolean).join(' · ');
+
+    const totVal = _sumVal(rows);
+    const allTotVal = _sumVal(_holdingsCache);
+    const pctOfAll = allTotVal > 0 ? Math.round((totVal / allTotVal) * 100) : 0;
     let costKnownSum = 0;
     let valKnownSum = 0;
     let costKnownCnt = 0;
@@ -111,7 +197,7 @@
     rows.forEach((h) => {
       const v = Number(h.current_value || 0);
       const c = Number(h.cost_basis || 0);
-      const cls = h.asset_class || 'Other';
+      const cls = String(h.asset_class || 'Other').trim();
       byClass[cls] = (byClass[cls] || 0) + v;
       if (c > 0) {
         costKnownSum += c;
@@ -121,38 +207,97 @@
     });
     const hasGain = costKnownCnt > 0;
     const gainVal = hasGain ? (valKnownSum - costKnownSum) : 0;
+    const gainPct = (hasGain && costKnownSum > 0) ? ((gainVal / costKnownSum) * 100) : null;
     const gainCls = gainVal >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
-    const gainText = hasGain ? `${gainVal >= 0 ? '+' : ''}${esc(inr(gainVal))}` : '—';
+    const gainText = hasGain ? `${gainVal >= 0 ? '+' : ''}${esc(inr(gainVal))}${gainPct !== null ? ` <span style="font-size:0.76rem;font-weight:600;">(${gainPct >= 0 ? '+' : ''}${gainPct.toFixed(1)}%)</span>` : ''}` : '—';
     const gainHint = !hasGain
       ? '<div style="font-size:0.65rem;color:var(--text-muted);">Cost basis not set yet</div>'
       : (costKnownCnt < rows.length ? `<div style="font-size:0.65rem;color:var(--text-muted);">${costKnownCnt}/${rows.length} with cost</div>` : '');
 
+    const perfMap = (_holdingsPerf && _holdingsPerf.by_holding) || {};
+    let d1ValSum = 0;
+    let d1BaseSum = 0;
+    let d1Cnt = 0;
+    rows.forEach((h) => {
+      const p = perfMap[h.id];
+      if (p && p.d1_val !== null && p.d1_val !== undefined) {
+        const dv = Number(p.d1_val);
+        const cv = Number(h.current_value || 0);
+        d1ValSum += dv;
+        d1BaseSum += (cv - dv);
+        d1Cnt += 1;
+      }
+    });
+    const d1PctTot = d1BaseSum > 0 ? ((d1ValSum / d1BaseSum) * 100) : null;
+    const d1Cls = d1ValSum >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+    const d1TileHint = d1Cnt > 0
+      ? `<div style="font-size:0.65rem;color:${d1Cls};font-weight:600;">1D: ${d1ValSum >= 0 ? '+' : ''}${esc(inr(d1ValSum))}${d1PctTot !== null ? ` (${d1PctTot >= 0 ? '+' : ''}${d1PctTot.toFixed(2)}%)` : ''}</div>`
+      : (_holdingsPerfLoading ? '<div style="font-size:0.65rem;color:var(--text-muted);">Loading 1D / returns...</div>' : '');
+
     if (strip) {
       strip.innerHTML = `
         <div class="aging-tile"><span>Ledger Net Worth</span><strong>${esc(inr(m.ledger_net_worth))}</strong></div>
-        <div class="aging-tile"><span>${_holdingsInstFilter ? esc(_holdingsInstFilter) : 'Tracked Holdings'}</span><strong>${esc(inr(totVal))}</strong><div style="font-size:0.65rem;color:var(--text-muted);">${rows.length} holding${rows.length === 1 ? '' : 's'}</div></div>
+        <div class="aging-tile"><span>${activeFilterLabel ? esc(activeFilterLabel) : 'Tracked Holdings'}</span><strong>${esc(inr(totVal))}</strong><div style="font-size:0.65rem;color:var(--text-muted);">${rows.length} holding${rows.length === 1 ? '' : 's'}${activeFilterLabel && allTotVal > 0 ? ` · ${pctOfAll}% of total` : ''}</div>${d1TileHint}</div>
         <div class="aging-tile"><span>Unrealized Gain</span><strong style="color:${hasGain ? gainCls : 'var(--text-muted)'};">${gainText}</strong>${gainHint}</div>
         <div class="aging-tile"><span>Combined Net Worth</span><strong style="color:var(--primary);">${esc(inr(m.combined_net_worth))}</strong></div>`;
     }
 
     const alloc = Object.entries(byClass).map(([asset_class, value]) => ({ asset_class, value })).sort((a, b) => b.value - a.value);
     if (allocEl) {
-      const pillsHtml = institutions.length > 1
-        ? `<div class="pill-group" style="margin-bottom:0.6rem;flex-wrap:wrap;">
-            <button type="button" class="pill-btn${!_holdingsInstFilter ? ' active' : ''}" onclick="setHoldingsFilter('')">All (${_holdingsCache.length})</button>
-            ${institutions.map((inst) => {
-              const cnt = _holdingsCache.filter((h) => String(h.institution || '').trim() === inst).length;
-              return `<button type="button" class="pill-btn${_holdingsInstFilter === inst ? ' active' : ''}" onclick="setHoldingsFilter('${escJs(inst)}')">${esc(inst)} (${cnt})</button>`;
+      const investorPillsHtml = investors.length > 0
+        ? `<div class="pill-group" style="flex-wrap:wrap;">
+            <button type="button" class="pill-btn${!_holdingsInstFilter ? ' active' : ''}" onclick="setHoldingsFilter('')">All Investors (${classScoped.length}) · ${esc(_shortInr(_sumVal(classScoped)))}</button>
+            ${investors.map((inv) => {
+              const sub = classScoped.filter((h) => _holdingInvestor(h) === inv);
+              return `<button type="button" class="pill-btn${_holdingsInstFilter === inv ? ' active' : ''}" title="${esc(inv)}: ${esc(inr(_sumVal(sub)))}" onclick="setHoldingsFilter('${escJs(inv)}')">${esc(inv)} (${sub.length}) · ${esc(_shortInr(_sumVal(sub)))}</button>`;
             }).join('')}
           </div>`
         : '';
+      const classPillsHtml = _holdingsCache.length
+        ? `<div class="pill-group" style="flex-wrap:wrap;">
+            <button type="button" class="pill-btn${!_holdingsClassFilter ? ' active' : ''}" onclick="setHoldingsClassFilter('')">All Types (${investorScoped.length}) · ${esc(_shortInr(_sumVal(investorScoped)))}</button>
+            ${classPills.map((cls) => {
+              const sub = investorScoped.filter((h) => String(h.asset_class || 'Other').trim() === cls);
+              return `<button type="button" class="pill-btn${_holdingsClassFilter === cls ? ' active' : ''}" title="${esc(cls)}: ${esc(inr(_sumVal(sub)))}" onclick="setHoldingsClassFilter('${escJs(cls)}')">${esc(_holdingClassLabel(cls))} (${sub.length}) · ${esc(_shortInr(_sumVal(sub)))}</button>`;
+            }).join('')}
+          </div>`
+        : '';
+      const filterTotalHtml = activeFilterLabel
+        ? `<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.5rem;">Showing <strong>${esc(activeFilterLabel)}</strong>: <strong style="color:var(--text-primary,#0f172a);">${esc(inr(totVal))}</strong> across ${rows.length} holding${rows.length === 1 ? '' : 's'}${allTotVal > 0 ? ` (${pctOfAll}% of ${esc(inr(allTotVal))})` : ''}${hasGain ? ` · Gain <strong style="color:${gainCls};">${gainText}</strong>` : ''}</div>`
+        : '';
+      const pillsHtml = (investorPillsHtml || classPillsHtml)
+        ? `<div style="display:flex;gap:0.65rem;align-items:center;flex-wrap:wrap;margin-bottom:0.5rem;">${investorPillsHtml}${classPillsHtml}</div>${filterTotalHtml}`
+        : filterTotalHtml;
+      const visibleAccts = new Set(rows.map((h) => String(h.linked_account || '').trim()).filter(Boolean));
+      const xirrMap = (_holdingsPerf && _holdingsPerf.account_xirr) || {};
+      const xirrBadges = Object.entries(xirrMap)
+        .filter(([acct, info]) => visibleAccts.has(acct) && info && info.xirr_pct !== null && info.xirr_pct !== undefined)
+        .map(([acct, info]) => {
+          const shortNm = acct.replace(/^Investment\s*-\s*/i, '').replace(/\s*-\s*[A-Z0-9]+$/i, '');
+          const xr = Number(info.xirr_pct);
+          const col = xr >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+          const xrNote = info.xirr_note ? ` · ${info.xirr_note}` : '';
+          return `<span title="${esc(acct)} · Cash in ${esc(inr(info.invested))} · Since ${esc(info.start_date)}${esc(xrNote)}" style="display:inline-flex;align-items:center;gap:0.25rem;padding:0.15rem 0.48rem;border:1px solid var(--border-color);border-radius:999px;font-size:0.7rem;background:var(--bg-soft);color:var(--text-main);">${esc(shortNm)} <strong style="color:${col};">XIRR ${xr >= 0 ? '+' : ''}${xr.toFixed(1)}%${info.xirr_note ? '*' : ''}</strong></span>`;
+        });
+      const perfBarHtml = (xirrBadges.length || _holdingsPerf || _holdingsPerfLoading)
+        ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;margin-bottom:0.65rem;">
+            ${xirrBadges.length ? `<span style="font-size:0.7rem;color:var(--text-muted);font-weight:600;">Account XIRR:</span>${xirrBadges.join('')}` : ''}
+            <div style="display:flex;gap:0.35rem;margin-left:auto;flex-wrap:wrap;">
+              <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="openRebalanceModal()">Rebalance</button>
+              ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="openCostCsvModal()">Cost CSV</button>` : ''}
+              <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="toggleHoldingsChartUI()">${_holdingsShowChart ? 'Hide Chart' : 'Chart vs Nifty 50'}</button>
+              ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="refreshHoldingsPerfUI()" ${_holdingsPerfLoading ? 'disabled' : ''}>${_holdingsPerfLoading ? 'Updating...' : 'Refresh Returns'}</button>` : ''}
+            </div>
+          </div>${_holdingsShowChart ? _renderHoldingsChart() : ''}`
+        : '';
+
       if (alloc.length && totVal > 0) {
         const colors = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#64748b'];
         const bar = alloc.map((a, i) => `<div title="${esc(a.asset_class)}: ${esc(inr(a.value))}" style="width:${((a.value / totVal) * 100).toFixed(1)}%;background:${colors[i % colors.length]};height:100%;"></div>`).join('');
         const leg = alloc.map((a, i) => `<span style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.72rem;"><i style="width:9px;height:9px;border-radius:2px;background:${colors[i % colors.length]};display:inline-block;"></i>${esc(a.asset_class)} <strong>${Math.round((a.value / totVal) * 100)}%</strong></span>`).join('');
-        allocEl.innerHTML = `${pillsHtml}<div style="display:flex;height:12px;border-radius:999px;overflow:hidden;margin-bottom:0.4rem;">${bar}</div><div style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.75rem;">${leg}</div>`;
+        allocEl.innerHTML = `${pillsHtml}<div style="display:flex;height:12px;border-radius:999px;overflow:hidden;margin-bottom:0.4rem;">${bar}</div><div style="display:flex;gap:0.75rem;flex-wrap:wrap;margin-bottom:0.5rem;">${leg}</div>${perfBarHtml}`;
       } else {
-        allocEl.innerHTML = pillsHtml;
+        allocEl.innerHTML = `${pillsHtml}${perfBarHtml}`;
       }
     }
 
@@ -162,32 +307,360 @@
     }
 
     const fmtCost = (h) => Number(h.cost_basis || 0) > 0 ? esc(inr(h.cost_basis)) : '<span style="color:var(--text-muted);">—</span>';
+    const fmtPct = (v, extraTitle) => {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return '<span style="color:var(--text-muted);">—</span>';
+      const n = Number(v);
+      const t = extraTitle ? ` title="${esc(extraTitle)}"` : '';
+      return `<span${t} style="color:${n >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};font-weight:600;">${n >= 0 ? '+' : ''}${n.toFixed(1)}%</span>`;
+    };
     const fmtGain = (h) => {
       const c = Number(h.cost_basis || 0);
       if (c <= 0) return '<span style="color:var(--text-muted);">—</span>';
       const g = Number(h.current_value || 0) - c;
-      return `<span style="color:${g >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};">${g >= 0 ? '+' : ''}${esc(inr(g))}</span>`;
+      const gp = (g / c) * 100;
+      const col = g >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+      return `<div style="color:${col};">${g >= 0 ? '+' : ''}${esc(inr(g))}</div><div style="font-size:0.68rem;color:${col};opacity:0.9;">${gp >= 0 ? '+' : ''}${gp.toFixed(1)}%</div>`;
     };
+    const fmtDay = (h) => {
+      const p = perfMap[h.id];
+      if (!p || p.d1_pct === null || p.d1_pct === undefined) return '<span style="color:var(--text-muted);">—</span>';
+      const dp = Number(p.d1_pct);
+      const dv = (p.d1_val !== null && p.d1_val !== undefined) ? Number(p.d1_val) : null;
+      const col = dp >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+      return `<div style="color:${col};font-weight:600;">${dp >= 0 ? '+' : ''}${dp.toFixed(2)}%</div>${dv !== null ? `<div style="font-size:0.66rem;color:${col};">${dv >= 0 ? '+' : ''}${esc(_shortInr(dv))}</div>` : ''}`;
+    };
+    const _sortVal = (h) => {
+      const p = perfMap[h.id] || {};
+      switch (_holdingsSortCol) {
+        case 'name': return String(h.name || '').toLowerCase();
+        case 'cost_basis': return Number(h.cost_basis || 0) > 0 ? Number(h.cost_basis) : null;
+        case 'gain_pct': {
+          const c = Number(h.cost_basis || 0);
+          return c > 0 ? ((Number(h.current_value || 0) - c) / c) * 100 : null;
+        }
+        case 'd1_pct': return p.d1_pct !== undefined ? p.d1_pct : null;
+        case 'm1_pct': return p.m1_pct !== undefined ? p.m1_pct : null;
+        case 'm3_pct': return p.m3_pct !== undefined ? p.m3_pct : null;
+        case 'y1_pct': return p.y1_pct !== undefined ? p.y1_pct : null;
+        default: return Number(h.current_value || 0);
+      }
+    };
+    const sortedRows = rows.slice().sort((a, b) => {
+      const va = _sortVal(a);
+      const vb = _sortVal(b);
+      if (va === null && vb === null) return 0;
+      if (va === null) return 1;
+      if (vb === null) return -1;
+      const cmp = (typeof va === 'string') ? va.localeCompare(vb) : (Number(va) - Number(vb));
+      return _holdingsSortDir === 'asc' ? cmp : -cmp;
+    });
+    const _th = (col, label, align) => {
+      const act = _holdingsSortCol === col;
+      const arrow = act ? (_holdingsSortDir === 'asc' ? ' &#9652;' : ' &#9662;') : '';
+      return `<th align="${align || 'right'}" style="padding:0.32rem;cursor:pointer;user-select:none;white-space:nowrap;" onclick="sortHoldingsBy('${col}')">${label}${arrow}</th>`;
+    };
+    const bm = (_holdingsPerf && _holdingsPerf.benchmark) || null;
+    const bmRowHtml = bm
+      ? `<tr style="border-bottom:2px solid var(--border-color);background:var(--bg-soft);">
+          <td style="padding:0.3rem 0.34rem;"><strong>${esc(bm.name || 'Nifty 50')}</strong><div style="font-size:0.68rem;color:var(--text-muted);">Benchmark · ${esc(bm.symbol || '^NSEI')}${bm.last_price ? ` · ${Number(bm.last_price).toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}</div></td>
+          <td style="padding:0.3rem 0.34rem;"><span class="acct-group-badge" style="font-size:0.65rem;">Index</span></td>
+          <td align="right" style="padding:0.3rem 0.34rem;color:var(--text-muted);">—</td>
+          <td align="right" style="padding:0.3rem 0.34rem;color:var(--text-muted);">—</td>
+          <td align="right" style="padding:0.3rem 0.34rem;color:var(--text-muted);">—</td>
+          <td align="right" style="padding:0.3rem 0.34rem;white-space:nowrap;">${fmtPct(bm.d1_pct)}</td>
+          <td align="right" style="padding:0.3rem 0.34rem;white-space:nowrap;">${fmtPct(bm.m1_pct)}</td>
+          <td align="right" style="padding:0.3rem 0.34rem;white-space:nowrap;">${fmtPct(bm.m3_pct)}</td>
+          <td align="right" style="padding:0.3rem 0.34rem;white-space:nowrap;">${fmtPct(bm.y1_pct, bm.y3_cagr_pct !== null && bm.y3_cagr_pct !== undefined ? `3Y CAGR: ${bm.y3_cagr_pct >= 0 ? '+' : ''}${Number(bm.y3_cagr_pct).toFixed(1)}%` : '')}</td>
+          ${canW ? '<td></td>' : ''}
+        </tr>`
+      : '';
     listEl.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.78rem;border-collapse:collapse;">
-      <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.32rem;">Holding</th><th align="left" style="padding:0.32rem;">Class</th><th align="right" style="padding:0.32rem;">Cost Basis</th><th align="right" style="padding:0.32rem;">Current Value</th><th align="right" style="padding:0.32rem;">Gain / Loss</th>${canW ? '<th align="right" style="padding:0.32rem;">Action</th>' : ''}</tr></thead>
-      <tbody>${rows.map((h) => `<tr style="border-bottom:1px solid var(--border-color);">
-          <td style="padding:0.34rem;"><strong>${esc(h.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(h.institution || '')}${h.updated_on ? ` · Updated ${esc(h.updated_on)}` : ''}${h.last_nav ? ` · ${h.asset_class === 'Stocks' ? 'LTP' : 'NAV'} ₹${Number(h.last_nav).toFixed(2)}` : ''}</div></td>
+      <thead><tr style="border-bottom:1px solid var(--border-color);">${_th('name', 'Holding', 'left')}<th align="left" style="padding:0.32rem;">Class</th>${_th('cost_basis', 'Cost Basis', 'right')}${_th('current_value', 'Current Value', 'right')}${_th('gain_pct', 'Gain / Loss', 'right')}${_th('d1_pct', '1D', 'right')}${_th('m1_pct', '1M', 'right')}${_th('m3_pct', '3M', 'right')}${_th('y1_pct', '1Y', 'right')}${canW ? '<th align="right" style="padding:0.32rem;">Action</th>' : ''}</tr></thead>
+      <tbody>${bmRowHtml}${sortedRows.map((h) => {
+          const inv = _holdingInvestor(h);
+          const metaParts = [inv, h.institution || ''].filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i);
+          const subLine = metaParts.join(' · ');
+          const pf = perfMap[h.id] || {};
+          const y1Title = [
+            pf.m6_pct !== null && pf.m6_pct !== undefined ? `6M: ${pf.m6_pct >= 0 ? '+' : ''}${Number(pf.m6_pct).toFixed(1)}%` : '',
+            pf.y3_pct !== null && pf.y3_pct !== undefined ? `3Y Abs: ${pf.y3_pct >= 0 ? '+' : ''}${Number(pf.y3_pct).toFixed(1)}%` : '',
+            pf.y3_cagr_pct !== null && pf.y3_cagr_pct !== undefined ? `3Y CAGR: ${pf.y3_cagr_pct >= 0 ? '+' : ''}${Number(pf.y3_cagr_pct).toFixed(1)}%` : '',
+            pf.vol_1y_pct !== null && pf.vol_1y_pct !== undefined ? `1Y Vol: ${Number(pf.vol_1y_pct).toFixed(1)}%` : '',
+            pf.max_dd_1y_pct !== null && pf.max_dd_1y_pct !== undefined ? `Max 1Y DD: ${Number(pf.max_dd_1y_pct).toFixed(1)}%` : '',
+          ].filter(Boolean).join(' · ');
+          const exclBadge = h.perf_exclude_reason ? ` <span title="${esc(h.perf_exclude_reason)}" style="font-size:0.62rem;padding:0.04rem 0.3rem;border-radius:4px;background:var(--warning-bg);color:var(--warning-text);">Note</span>` : '';
+          return `<tr style="border-bottom:1px solid var(--border-color);">
+          <td style="padding:0.34rem;"><strong>${esc(h.name)}</strong>${exclBadge}<div style="font-size:0.7rem;color:var(--text-muted);">${esc(subLine)}${h.updated_on ? ` · Updated ${esc(h.updated_on)}` : ''}${h.last_nav ? ` · ${h.asset_class === 'Stocks' ? 'LTP' : 'NAV'} ₹${Number(h.last_nav).toFixed(2)}` : ''}</div></td>
           <td style="padding:0.34rem;"><span class="acct-group-badge">${esc(h.asset_class)}</span></td>
           <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${fmtCost(h)}</td>
           <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(h.current_value))}</td>
           <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${fmtGain(h)}</td>
+          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${fmtDay(h)}</td>
+          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${fmtPct(pf.m1_pct)}</td>
+          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${fmtPct(pf.m3_pct)}</td>
+          <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${fmtPct(pf.y1_pct, y1Title)}</td>
           ${canW ? `<td align="right" style="padding:0.34rem;white-space:nowrap;"><button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="openHoldingModal('${escJs(h.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.14rem 0.45rem;font-size:0.7rem;" onclick="deleteHoldingUI('${escJs(h.id)}')">Delete</button></td>` : ''}
-        </tr>`).join('')}</tbody></table></div>
-      <div class="stmt-rows-mobile-cards">${rows.map((h) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
+        </tr>`;
+        }).join('')}</tbody></table></div>
+      <div class="stmt-rows-mobile-cards">${sortedRows.map((h) => {
+        const inv = _holdingInvestor(h);
+        const subLine = [inv, h.institution || ''].filter(Boolean).filter((v, i, arr) => arr.indexOf(v) === i).join(' · ');
+        const pf = perfMap[h.id] || {};
+        const c = Number(h.cost_basis || 0);
+        const gp = c > 0 ? ((Number(h.current_value || 0) - c) / c) * 100 : null;
+        const chips = [
+          gp !== null ? `Gain ${fmtPct(gp)}` : '',
+          pf.d1_pct !== null && pf.d1_pct !== undefined ? `1D ${fmtPct(pf.d1_pct)}` : '',
+          pf.m1_pct !== null && pf.m1_pct !== undefined ? `1M ${fmtPct(pf.m1_pct)}` : '',
+          pf.y1_pct !== null && pf.y1_pct !== undefined ? `1Y ${fmtPct(pf.y1_pct)}` : '',
+        ].filter(Boolean).join(' · ');
+        return `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.55rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
         <div style="display:flex;justify-content:space-between;"><strong>${esc(h.name)}</strong><span class="acct-group-badge">${esc(h.asset_class)}</span></div>
-        <div style="font-size:0.7rem;color:var(--text-muted);">${esc(h.institution || '')}${h.updated_on ? ` · ${esc(h.updated_on)}` : ''}${Number(h.cost_basis || 0) > 0 ? ` · Cost ${esc(inr(h.cost_basis))}` : ''}</div>
+        <div style="font-size:0.7rem;color:var(--text-muted);">${esc(subLine)}${h.updated_on ? ` · ${esc(h.updated_on)}` : ''}${Number(h.cost_basis || 0) > 0 ? ` · Cost ${esc(inr(h.cost_basis))}` : ''}</div>
+        ${chips ? `<div style="font-size:0.69rem;color:var(--text-muted);">${chips}</div>` : ''}
         <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(inr(h.current_value))}</strong>${canW ? `<div style="display:flex;gap:0.3rem;"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="openHoldingModal('${escJs(h.id)}')">Edit</button><button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.42rem;font-size:0.7rem;" onclick="deleteHoldingUI('${escJs(h.id)}')">Del</button></div>` : ''}</div>
-      </div>`).join('')}</div>`;
+      </div>`;
+      }).join('')}</div>`;
   }
+
+  function _renderHoldingsChart() {
+    if (!_holdingsHist || !_holdingsHist.ok) {
+      return '<div style="padding:0.65rem;margin-bottom:0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);font-size:0.76rem;color:var(--text-muted);">Loading Nifty 50 &amp; portfolio history...</div>';
+    }
+    const nifty = (_holdingsHist.nifty_1y || []).filter((p) => Array.isArray(p) && p.length === 2 && Number(p[1]) > 0);
+    const pts = (_holdingsHist.points || []).filter((p) => p && Number(p.value) > 0);
+    if (nifty.length < 2) {
+      return '<div style="padding:0.65rem;margin-bottom:0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);font-size:0.76rem;color:var(--text-muted);">No benchmark history available yet.</div>';
+    }
+    const W = 640;
+    const H = 150;
+    const PAD = 22;
+    const baseN = Number(nifty[0][1]);
+    const nVals = nifty.map((p) => (Number(p[1]) / baseN) * 100);
+    let minY = Math.min(...nVals);
+    let maxY = Math.max(...nVals);
+    let pIndexed = [];
+    if (pts.length >= 2) {
+      const baseP = Number(pts[0].value);
+      pIndexed = pts.map((p) => ({ d: p.date, v: (Number(p.value) / baseP) * 100, raw: Number(p.value) }));
+      minY = Math.min(minY, ...pIndexed.map((x) => x.v));
+      maxY = Math.max(maxY, ...pIndexed.map((x) => x.v));
+    }
+    const span = Math.max(2, maxY - minY);
+    minY -= span * 0.1;
+    maxY += span * 0.1;
+    const toX = (i, len) => PAD + (len > 1 ? (i / (len - 1)) * (W - PAD * 2) : (W - PAD * 2) / 2);
+    const toY = (v) => H - PAD - ((v - minY) / (maxY - minY)) * (H - PAD * 2);
+    const nPath = nVals.map((v, i) => `${i === 0 ? 'M' : 'L'}${toX(i, nVals.length).toFixed(1)},${toY(v).toFixed(1)}`).join(' ');
+    let pSvg = '';
+    if (pIndexed.length >= 2) {
+      const pPath = pIndexed.map((x, i) => `${i === 0 ? 'M' : 'L'}${toX(i, pIndexed.length).toFixed(1)},${toY(x.v).toFixed(1)}`).join(' ');
+      pSvg = `<path d="${pPath}" fill="none" stroke="#10b981" stroke-width="2.2"/>`;
+    }
+    const nPct = nVals[nVals.length - 1] - 100;
+    const nCol = nPct >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+    const snapNote = pts.length >= 2
+      ? `<span style="color:#10b981;">&#9679; Portfolio (${pts.length} daily snapshots)</span>`
+      : `<span style="color:var(--text-muted);">Portfolio line builds automatically as daily snapshots save (${pts.length}/2 days so far).</span>`;
+    return `<div style="padding:0.6rem 0.75rem;margin-bottom:0.65rem;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-soft);">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;font-size:0.72rem;margin-bottom:0.25rem;">
+        <div style="display:flex;gap:0.65rem;flex-wrap:wrap;align-items:center;">
+          <span><span style="color:#3b82f6;">&#9679;</span> Nifty 50 1Y (base 100): <strong style="color:${nCol};">${nPct >= 0 ? '+' : ''}${nPct.toFixed(1)}%</strong></span>
+          ${snapNote}
+        </div>
+        <span style="color:var(--text-muted);">${esc(nifty[0][0])} &rarr; ${esc(nifty[nifty.length - 1][0])}</span>
+      </div>
+      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:145px;display:block;">
+        <line x1="${PAD}" y1="${toY(100).toFixed(1)}" x2="${W - PAD}" y2="${toY(100).toFixed(1)}" stroke="var(--border-color)" stroke-dasharray="4,4"/>
+        <text x="${PAD - 2}" y="${(toY(100) + 3).toFixed(1)}" text-anchor="end" font-size="9" fill="var(--text-muted)">100</text>
+        <path d="${nPath}" fill="none" stroke="#3b82f6" stroke-width="2"/>
+        ${pSvg}
+      </svg>
+    </div>`;
+  }
+
+  window.openRebalanceModal = async function () {
+    let plan = null;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_allocation_targets'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (j.message && j.message.ok) plan = j.message;
+    } catch (_) {}
+    if (!plan) { toast('Could not load allocation targets', 'error'); return; }
+    let modal = document.getElementById('rebalance-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'rebalance-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    const rowsHtml = (plan.rows || []).map((r) => {
+      const col = r.delta >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
+      const action = Math.abs(r.delta) < 1000 ? 'On target' : (r.delta > 0 ? `Buy +${esc(inr(r.delta))}` : `Trim ${esc(inr(r.delta))}`);
+      return `<tr style="border-bottom:1px solid var(--border-subtle,var(--border-color));">
+        <td style="padding:0.32rem;"><strong>${esc(r.bucket)}</strong></td>
+        <td align="right" style="padding:0.32rem;">${esc(inr(r.current_value))} (${r.current_pct}%)</td>
+        <td align="right" style="padding:0.32rem;">${r.target_pct}%</td>
+        <td align="right" style="padding:0.32rem;font-weight:700;color:${Math.abs(r.delta) < 1000 ? 'var(--text-muted)' : col};">${action}</td>
+      </tr>`;
+    }).join('');
+    const t = plan.targets || {};
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:520px;width:95%;">
+      <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Target Allocation &amp; Rebalance</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('rebalance-modal').classList.remove('open')">&times;</button></div>
+      <div style="font-size:0.75rem;color:var(--text-muted);margin-bottom:0.5rem;">Tracked total: <strong>${esc(inr(plan.total_value))}</strong>${plan.other_value > 0 ? ` · Other: ${esc(inr(plan.other_value))}` : ''}</div>
+      <table style="width:100%;font-size:0.77rem;border-collapse:collapse;margin-bottom:0.75rem;">
+        <thead><tr style="border-bottom:1px solid var(--border-color);color:var(--text-muted);"><th align="left" style="padding:0.28rem;">Bucket</th><th align="right" style="padding:0.28rem;">Current</th><th align="right" style="padding:0.28rem;">Target</th><th align="right" style="padding:0.28rem;">Action</th></tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      ${plan.can_write ? `<form onsubmit="saveRebalanceTargetsUI(event)" style="display:grid;gap:0.5rem;">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>Equity %</label><input id="rb-eq" type="number" step="1" min="0" max="100" class="form-control" value="${esc(t.Equity ?? 60)}"></div>
+          <div class="form-field"><label>Debt/Arb %</label><input id="rb-dt" type="number" step="1" min="0" max="100" class="form-control" value="${esc(t['Debt & Arbitrage'] ?? 35)}"></div>
+          <div class="form-field"><label>Gold %</label><input id="rb-gd" type="number" step="1" min="0" max="100" class="form-control" value="${esc(t.Gold ?? 5)}"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('rebalance-modal').classList.remove('open')">Close</button>
+          <button type="submit" class="btn btn-primary">Save Targets</button>
+        </div>
+      </form>` : ''}
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.saveRebalanceTargetsUI = async function (ev) {
+    ev.preventDefault();
+    const payload = {
+      Equity: document.getElementById('rb-eq').value || 0,
+      'Debt & Arbitrage': document.getElementById('rb-dt').value || 0,
+      Gold: document.getElementById('rb-gd').value || 0,
+    };
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_allocation_targets'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ targets_json: JSON.stringify(payload) }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc) { toast('Allocation targets updated', 'success'); openRebalanceModal(); }
+      else toast('Failed to save targets', 'error');
+    } catch (_) { toast('Network error', 'error'); }
+  };
+
+  window.openCostCsvModal = function () {
+    let modal = document.getElementById('cost-csv-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'cost-csv-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    const invs = Array.from(new Set(_holdingsCache.map((h) => _holdingInvestor(h)).filter(Boolean))).sort();
+    const invOpts = ['<option value="">All Investors</option>'].concat(invs.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`)).join('');
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:520px;width:95%;">
+      <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Import Stock Cost Basis (CSV)</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('cost-csv-modal').classList.remove('open')">&times;</button></div>
+      <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:0.5rem;">Paste CSV rows with headers like <code>ISIN,Symbol,Buy Value</code> or <code>ISIN,Avg Price,Qty</code>. Only <strong>Cost Basis</strong> is updated — units, NAV &amp; linked accounts are preserved.</div>
+      <form onsubmit="submitCostCsvUI(event)" style="display:grid;gap:0.55rem;">
+        <div class="form-field"><label>Investor Filter (optional)</label><select id="ccsv-holder" class="form-control">${invOpts}</select></div>
+        <div class="form-field"><label>CSV Content</label><textarea id="ccsv-text" rows="7" class="form-control" style="font-family:monospace;font-size:0.72rem;" placeholder="ISIN,Symbol,Buy Value&#10;INE044A01036,SUNPHARMA,85000"></textarea></div>
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('cost-csv-modal').classList.remove('open')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Import Cost Basis</button>
+        </div>
+      </form>
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.submitCostCsvUI = async function (ev) {
+    ev.preventDefault();
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.import_stock_cost_basis'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          csv_text: document.getElementById('ccsv-text').value || '',
+          holder: document.getElementById('ccsv-holder').value || '',
+        }),
+      });
+      const j = await r.json();
+      const m = j.message || {};
+      if (r.ok && !j.exc && m.ok) {
+        document.getElementById('cost-csv-modal').classList.remove('open');
+        const unm = (m.unmatched && m.unmatched.length) ? ` (${m.unmatched.length} unmatched)` : '';
+        toast(`Updated cost basis for ${m.matched}/${m.total_rows} holding(s)${unm}`, 'success');
+        loadManualHoldings();
+      } else {
+        toast('Could not import CSV — check headers', 'error');
+      }
+    } catch (_) { toast('Network error importing CSV', 'error'); }
+  };
+
+  window.sortHoldingsBy = function (col) {
+    if (_holdingsSortCol === col) {
+      _holdingsSortDir = _holdingsSortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      _holdingsSortCol = col;
+      _holdingsSortDir = col === 'name' ? 'asc' : 'desc';
+    }
+    _renderHoldingsView();
+  };
+
+  window.toggleHoldingsChartUI = async function () {
+    _holdingsShowChart = !_holdingsShowChart;
+    _renderHoldingsView();
+    if (_holdingsShowChart && !_holdingsHist) {
+      try {
+        const qs = _holdingsInstFilter ? `?holder=${encodeURIComponent(_holdingsInstFilter)}` : '';
+        const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_holdings_history${qs}`), { credentials: 'same-origin' });
+        const j = await r.json();
+        if (j.message && j.message.ok) _holdingsHist = j.message;
+      } catch (_) {}
+      _renderHoldingsView();
+    }
+  };
 
   window.setHoldingsFilter = function (inst) {
     _holdingsInstFilter = String(inst || '');
+    _holdingsHist = null;
+    _saveHoldingsFilters();
     _renderHoldingsView();
+  };
+
+  window.setHoldingsClassFilter = function (cls) {
+    _holdingsClassFilter = String(cls || '');
+    _saveHoldingsFilters();
+    _renderHoldingsView();
+  };
+
+  async function _loadHoldingsPerformance(force) {
+    if (_holdingsPerfLoading) return;
+    _holdingsPerfLoading = true;
+    _renderHoldingsView();
+    try {
+      const url = force
+        ? _apiUrl('/api/method/family_erp.api.portal.refresh_holdings_performance')
+        : _apiUrl('/api/method/family_erp.api.portal.get_holdings_performance');
+      const opts = force
+        ? { method: 'POST', credentials: 'same-origin', headers: { 'X-Frappe-CSRF-Token': getCsrf() } }
+        : { credentials: 'same-origin' };
+      const r = await fetch(url, opts);
+      const j = await r.json();
+      const m = j.message || {};
+      if (m.ok) _holdingsPerf = m;
+    } catch (_) {
+      // Non-fatal: holdings table remains usable without trailing returns
+    } finally {
+      _holdingsPerfLoading = false;
+      _renderHoldingsView();
+    }
+  }
+
+  window.refreshHoldingsPerfUI = function () {
+    return _loadHoldingsPerformance(true);
   };
 
   window.loadManualHoldings = async function () {
@@ -201,7 +674,9 @@
       if (!m.ok) { listEl.innerHTML = 'Could not load holdings.'; return; }
       _holdingsCache = m.holdings || [];
       _holdingsMeta = m;
+      _loadHoldingsFilters();
       _renderHoldingsView();
+      if (_holdingsCache.length) _loadHoldingsPerformance(false);
     } catch (_) {
       listEl.innerHTML = 'Error loading holdings.';
     }
@@ -223,7 +698,10 @@
       <form onsubmit="submitHoldingForm(event, '${escJs(existing ? existing.id : '')}')">
         <div class="form-field"><label>Name</label><input id="hd-name" class="form-control" required value="${esc(existing ? existing.name : '')}" placeholder="e.g. Parag Parikh Flexi Cap"></div>
         <div class="form-field"><label>Asset Class</label><select id="hd-class" class="form-control">${clsOpts}</select></div>
-        <div class="form-field"><label>Institution / Folio (optional)</label><input id="hd-inst" class="form-control" value="${esc(existing ? existing.institution : '')}" placeholder="e.g. Zerodha Coin, SBI"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+          <div class="form-field"><label>Investor</label><input id="hd-holder" class="form-control" value="${esc(existing ? _holdingInvestor(existing) : '')}" placeholder="e.g. Faisal, Saba, Ibbu"></div>
+          <div class="form-field"><label>Institution / Folio (optional)</label><input id="hd-inst" class="form-control" value="${esc(existing ? existing.institution : '')}" placeholder="e.g. CAMS, Groww, SBI"></div>
+        </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
           <div class="form-field"><label>Cost Basis (&#8377;)</label><input id="hd-cost" type="number" step="0.01" min="0" class="form-control" value="${existing ? existing.cost_basis : 0}"></div>
           <div class="form-field"><label>Current Value (&#8377;)</label><input id="hd-val" type="number" step="0.01" min="0" class="form-control" required value="${existing ? existing.current_value : ''}"></div>
@@ -237,8 +715,9 @@
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
           <div class="form-field"><label>AMFI Scheme Code (MF)</label><input id="hd-scheme" class="form-control" value="${esc(existing && existing.scheme_code ? existing.scheme_code : '')}" placeholder="e.g. 122639"></div>
-          <div class="form-field"><label>Units (for live NAV)</label><input id="hd-units" type="number" step="0.0001" min="0" class="form-control" value="${existing && existing.units ? existing.units : ''}" placeholder="e.g. 120.5"></div>
+          <div class="form-field"><label>Units (for live NAV)</label><input id="hd-units" type="number" step="0.0001" min="0" class="form-control" value="${esc(existing && existing.units ? existing.units : '')}" placeholder="e.g. 120.5"></div>
         </div>
+        <div class="form-field"><label>Corporate Action / Advisory Override Note <span style="color:var(--text-muted);font-weight:400;">(optional — skips Watchlist alerts)</span></label><input id="hd-perf-excl" class="form-control" value="${esc(existing && existing.perf_exclude_reason ? existing.perf_exclude_reason : '')}" placeholder="e.g. Demerger split (TMCV.NS separated)"></div>
         <div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.85rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('holding-modal').classList.remove('open')">Cancel</button>
           <button type="submit" class="btn btn-primary">Save</button>
@@ -256,6 +735,7 @@
       id: id || '',
       name: document.getElementById('hd-name').value,
       asset_class: document.getElementById('hd-class').value,
+      holder: (document.getElementById('hd-holder') || {}).value || '',
       institution: document.getElementById('hd-inst').value,
       cost_basis: document.getElementById('hd-cost').value || 0,
       current_value: document.getElementById('hd-val').value || 0,
@@ -266,6 +746,7 @@
       ticker: existing.ticker || '',
       last_nav: existing.last_nav || 0,
       notes: existing.notes || '',
+      perf_exclude_reason: (document.getElementById('hd-perf-excl') || {}).value || '',
     };
     if (submitBtn) submitBtn.disabled = true;
     try {
@@ -480,7 +961,7 @@
       window.drilldownGoForward();
       return;
     }
-    if (typing || ev.ctrlKey || ev.metaKey) return;
+    if (typing || ev.ctrlKey || ev.metaKey || ev.altKey) return;
     if (document.querySelector('.modal-backdrop.open')) return;
 
     if (ev.key === '?') {

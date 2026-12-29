@@ -12,13 +12,17 @@ Failure notifications are detected and excluded so failed payments are never imp
 
 import datetime
 import email
+import email.utils
 import html
 import re
 from email.header import decode_header
 
 _UNIPAY_SENDER_HINT = "donotreply.bbps@alerts.sbi.bank.in"
 _UNIPAY_TEXT_HINT_RE = re.compile(r"\b(sbi\s+unipay|support\.unipay@sbi\.co\.in|donotreply\.bbps@alerts\.sbi\.bank\.in)\b", re.I)
-_UNIPAY_FAIL_RE = re.compile(r"\b(failure\s+notification|is\s+failed|transaction\s+failed|payment\s+failed)\b", re.I)
+_UNIPAY_FAIL_RE = re.compile(
+	r"(?<!case of\s)(?<!if\s)(?<!if any\s)(?<!for\s)\b(failure\s+notification|is\s+failed|has\s+failed|was\s+failed|transaction\s+failed|payment\s+failed)\b",
+	re.I,
+)
 _UNIPAY_SPLIT_RE = re.compile(r"(?=Dear\s+Customer\b)", re.I)
 
 _BILLER_RE = re.compile(

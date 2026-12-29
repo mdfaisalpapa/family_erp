@@ -20,14 +20,20 @@ def _digest_recipients(company):
 		if not u or "@" not in u or not frappe.db.get_value("User", u, "enabled"):
 			continue
 		roles = set(frappe.get_roles(u))
-		if "System Manager" in roles:
-			valid.append(u)
-			continue
-		if frappe.db.exists(
+		has_company_perm = frappe.db.exists(
 			"User Permission",
 			{"user": u, "allow": "Company", "for_value": company, "apply_to_all_doctypes": 1},
-		):
+		)
+		if has_company_perm:
 			valid.append(u)
+			continue
+		if "System Manager" in roles:
+			any_up = frappe.db.exists(
+				"User Permission",
+				{"user": u, "allow": "Company", "apply_to_all_doctypes": 1},
+			)
+			if not any_up:
+				valid.append(u)
 	return sorted(valid)
 
 
@@ -46,6 +52,35 @@ def _send_weekly_digest_for_company(company):
 			(company,),
 		)[0][0]
 		last = nw[-1] if nw else {}
+		inv_html = ""
+		try:
+			from family_erp.api.advisory import get_home_advisories
+			from family_erp.api.portfolio_perf import get_holdings_performance
+
+			perf = get_holdings_performance(force=0) or {}
+			d1_sum = sum(flt((p or {}).get("d1_val")) for p in (perf.get("by_holding") or {}).values())
+			xirrs = [
+				f"{escape_html(a.replace('Investment - ', '').replace(' - FH', ''))}: {flt(info.get('xirr_pct')):+.1f}%"
+				for a, info in (perf.get("account_xirr") or {}).items()
+				if info and info.get("xirr_pct") is not None and not info.get("xirr_note")
+			][:4]
+			inv_val = sum(flt((info or {}).get("current_value")) for info in (perf.get("account_xirr") or {}).values())
+			adv = get_home_advisories() or {}
+			top_adv = [
+				f"<li>[{escape_html(c.get('category') or '')}] {escape_html(c.get('title') or '')}</li>"
+				for c in (adv.get("items") or [])[:4]
+			]
+			if inv_val > 0:
+				inv_html += (
+					f"<li><strong>Tracked Investments:</strong> ₹{inv_val:,.0f}"
+					f" (1D: {'+' if d1_sum >= 0 else ''}₹{d1_sum:,.0f})</li>"
+				)
+			if xirrs:
+				inv_html += f"<li><strong>Account XIRR:</strong> {' · '.join(xirrs)}</li>"
+			if top_adv:
+				inv_html += f"</ul><h4>Top Smart Advisory</h4><ul>{''.join(top_adv)}"
+		except Exception:
+			pass
 		body = (
 			f"<h3>{escape_html(company)} — Weekly Digest</h3>"
 			f"<ul>"
@@ -53,6 +88,7 @@ def _send_weekly_digest_for_company(company):
 			f"<li><strong>This Month:</strong> Income ₹{flt(last.get('income', 0)):,.2f} · Expense ₹{flt(last.get('expense', 0)):,.2f} ({last.get('savings_rate', 0)}% savings rate)</li>"
 			f"<li><strong>Upcoming Due (14d):</strong> {due.get('total', 0)} item(s) ({due.get('overdue', 0)} overdue)</li>"
 			f"<li><strong>Pending Statement Rows:</strong> {pending}</li>"
+			f"{inv_html}"
 			f"</ul>"
 		)
 		valid = _digest_recipients(company)

@@ -156,7 +156,7 @@ def get_indian_tax_pack(fy=None):
 						"remark": r.remark[:80],
 						"amount": round(amt, 2),
 					})
-		else:
+		elif r.root_type == "Expense":
 			amt = flt(r.debit) - flt(r.credit)
 			if amt == 0:
 				continue
@@ -166,6 +166,24 @@ def get_indian_tax_pack(fy=None):
 			if tag == "MUNICIPAL_TAX":
 				municipal_tax += amt
 			elif tag in buckets:
+				buckets[tag]["amount"] += amt
+				buckets[tag]["count"] += 1
+				if len(buckets[tag]["items"]) < 30:
+					buckets[tag]["items"].append({
+						"date": str(r.posting_date),
+						"voucher": r.voucher,
+						"account": r.account_name,
+						"remark": r.remark[:80],
+						"amount": round(amt, 2),
+					})
+		elif r.root_type == "Asset":
+			# Only count tax-deductible Asset investments (e.g., PPF/ELSS/FD/NPS debits);
+			# never mix Asset legs (like Bank/Cash credits) into Expense totals.
+			amt = flt(r.debit) - flt(r.credit)
+			if amt <= 0:
+				continue
+			tag = _classify_tax_bucket(f"{r.account_name} {r.remark}", "Asset")
+			if tag in buckets:
 				buckets[tag]["amount"] += amt
 				buckets[tag]["count"] += 1
 				if len(buckets[tag]["items"]) < 30:
@@ -453,6 +471,7 @@ def save_manual_holding(holding_json):
 		"id": hid,
 		"name": name[:80],
 		"asset_class": str(data.get("asset_class") or "Mutual Fund")[:40],
+		"holder": str(data.get("holder") or "").strip()[:60],
 		"institution": str(data.get("institution") or "")[:60],
 		"cost_basis": cost,
 		"current_value": cur_val,
@@ -464,6 +483,7 @@ def save_manual_holding(holding_json):
 		"isin": str(data.get("isin") or "").strip().upper()[:20],
 		"last_nav": round(max(0.0, flt(data.get("last_nav"))), 4) if data.get("last_nav") not in (None, "") else 0.0,
 		"units": round(max(0.0, flt(data.get("units"))), 4),
+		"perf_exclude_reason": str(data.get("perf_exclude_reason") or "").strip()[:140],
 	}
 	def _updater(cur):
 		items = cur if isinstance(cur, list) else []

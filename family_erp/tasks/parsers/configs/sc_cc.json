@@ -25,11 +25,11 @@
   ],
   "line_patterns": [
     {
-      "regex": "^(?P<date>\\d{6})\\s+(?P<body>.+?)(?:\\s+(?P<ref>[0-9]{15,}))?(?:\\s+(?P<rewards>-?\\d+(?:\\.\\d+)?)\\s+(?P<code>\\d{3}))?\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>CR))?$"
-    },
-    {
       "regex": "^(?P<date>\\d{6})\\s+(?P<ref>[0-9A-Z]+)\\s*-\\s*(?P<body>.+?)(?:\\s+(?P<rewards>-?\\d+(?:\\.\\d+)?)\\s+(?P<code>\\d{3}))?\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>CR))?$",
       "prepend_ref_to_body": true
+    },
+    {
+      "regex": "^(?P<date>\\d{6})\\s+(?P<body>.+?)(?:\\s+(?P<ref>[0-9]{15,}))?(?:\\s+(?P<rewards>-?\\d+(?:\\.\\d+)?)\\s+(?P<code>\\d{3}))?\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>CR))?$"
     }
   ],
   "continuation_mode": "next_line",

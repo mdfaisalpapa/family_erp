@@ -34,8 +34,11 @@ class FamilyGroup(Document):
 				frappe.throw(_("Duplicate Family Company mapping: {0}").format(m.family_company))
 			seen_companies.add(m.family_company)
 
-		# Ensure head_user is listed in members table as Head
+		# Ensure head_user is listed in members table as Head and demote any former Head rows
 		if self.head_user and self.primary_company:
+			for mb in self.members or []:
+				if mb.role == "Head" and mb.user != self.head_user:
+					mb.role = "Member"
 			has_head = any(
 				(mb.user == self.head_user and mb.company == self.primary_company and mb.role == "Head" and mb.status == "Active")
 				for mb in (self.members or [])

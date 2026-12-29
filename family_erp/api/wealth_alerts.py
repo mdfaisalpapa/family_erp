@@ -303,11 +303,20 @@ def get_portfolio_analytics(holder=None, fy=None):
 		if isinstance(h, dict) and str(h.get("name") or "").strip()
 	}
 	matched_symbols = lot_symbols & holding_symbols
-	matched_cur_val = sum(
-		flt(h.get("current_value"))
-		for h in holdings
-		if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in matched_symbols
-	)
+	if h_filter:
+		matched_cur_val = sum(
+			flt(h.get("current_value"))
+			for h in holdings
+			if isinstance(h, dict)
+			and str(h.get("name") or "").strip().upper() in matched_symbols
+			and (not h.get("holder") or str(h.get("holder") or "").strip().lower() == h_filter.lower())
+		)
+	else:
+		matched_cur_val = sum(
+			flt(h.get("current_value"))
+			for h in holdings
+			if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in matched_symbols
+		)
 	total_holdings_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
 	# Run FIFO across full holder_lots so pre-FY Buy lots match FY Sell lots accurately
 	fifo = compute_fifo_gains(holder_lots, fy_filter=fy_filter or None)
@@ -349,21 +358,34 @@ def save_investment_lot(lot_json):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	d = json.loads(lot_json) if isinstance(lot_json, str) else (lot_json or {})
+	import math
+
+	try:
+		d = json.loads(lot_json) if isinstance(lot_json, str) else (lot_json or {})
+	except (ValueError, TypeError):
+		frappe.throw(_("Invalid lot_json payload."), frappe.ValidationError)
+	if not isinstance(d, dict):
+		frappe.throw(_("lot_json must be a JSON object."), frappe.ValidationError)
 	sym = str(d.get("symbol") or "").strip()
 	if not sym:
 		frappe.throw(_("Security / Scheme name is required."))
-	units = round(max(0.0, flt(d.get("units"))), 4)
-	price = round(max(0.0, flt(d.get("price"))), 4)
-	amt = round(max(0.0, flt(d.get("amount"))) or (units * price), 2)
+	raw_units = flt(d.get("units"))
+	raw_price = flt(d.get("price"))
+	raw_amt = flt(d.get("amount"))
+	if not all(math.isfinite(x) for x in (raw_units, raw_price, raw_amt)):
+		frappe.throw(_("Lot numeric fields must be finite numbers."), frappe.ValidationError)
+	units = round(max(0.0, raw_units), 4)
+	price = round(max(0.0, raw_price), 4)
+	amt = round(max(0.0, raw_amt) or (units * price), 2)
 	if price <= 0 and units > 0 and amt > 0:
 		price = round(amt / units, 4)
 	lot_type = str(d.get("lot_type") or "Buy").title()
 	if lot_type not in ("Buy", "Sell", "Dividend"):
 		frappe.throw(_("Invalid lot type."))
+	lot_date = str(getdate(d.get("date") or today()))
 	entry = {
 		"id": str(d.get("id") or "").strip() or uuid.uuid4().hex[:10],
-		"date": str(d.get("date") or today())[:10],
+		"date": lot_date,
 		"symbol": sym[:60],
 		"holder": str(d.get("holder") or "").strip()[:40],
 		"lot_type": lot_type,

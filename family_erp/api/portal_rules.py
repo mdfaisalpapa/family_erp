@@ -401,7 +401,9 @@ def save_rule_group(group_data):
 	is_active = 1 if cint(data.get("is_active", 1)) else 0
 	description = (data.get("description") or "").strip()
 
-	if name and frappe.db.exists("Family Rule Group", name):
+	if name:
+		if not frappe.db.exists("Family Rule Group", name):
+			frappe.throw(_("Rule Group '{0}' not found.").format(name), frappe.DoesNotExistError)
 		doc = frappe.get_doc("Family Rule Group", name)
 		_assert_doc_in_group(doc, fg_name, "rule group")
 		doc.title = title
@@ -634,7 +636,7 @@ def preview_automation_rule(rule_data, limit=5000):
 	je_rows = frappe.get_all(
 		"Journal Entry",
 		filters={"company": company, "docstatus": 1},
-		fields=["name", "posting_date", "user_remark", "total_debit"],
+		fields=["name", "posting_date", "user_remark", "total_debit", "inter_company_journal_entry_reference"],
 		order_by="posting_date desc, creation desc",
 		limit_page_length=lim,
 	)
@@ -736,9 +738,8 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 		frappe.throw(_("Automation Rule not found."), frappe.DoesNotExistError)
 
 	rule_doc = frappe.get_doc("Family Automation Rule", rule_name)
-	rule_company = getattr(rule_doc, "company", None)
-	if rule_company and rule_company != company:
-		frappe.throw(_("Rule does not belong to your company."), frappe.PermissionError)
+	fg_name = _caller_family_group(company)
+	_assert_doc_in_group(rule_doc, fg_name, "Automation Rule")
 
 	lim = max(1, min(cint(limit or 5000), 10000))
 	synthetic_rule = {
@@ -767,7 +768,7 @@ def apply_rule_to_existing_transactions(rule_name, limit=5000):
 	je_rows = frappe.get_all(
 		"Journal Entry",
 		filters={"company": company, "docstatus": 1},
-		fields=["name", "posting_date", "user_remark", "total_debit"],
+		fields=["name", "posting_date", "user_remark", "total_debit", "inter_company_journal_entry_reference"],
 		order_by="posting_date desc, creation desc",
 		limit_page_length=lim,
 	)

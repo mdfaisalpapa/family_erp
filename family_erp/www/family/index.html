@@ -334,7 +334,7 @@
         <div class="sub-pill-group">
           <button type="button" class="sub-pill active" data-subtab="accounts-all" onclick="showSubTab('accounts', 'accounts-all', this)">All Accounts</button>
           <button type="button" class="sub-pill" data-subtab="accounts-cards" onclick="showSubTab('accounts', 'accounts-cards', this)">Credit Cards</button>
-          <button type="button" class="sub-pill" data-subtab="accounts-brs" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
+          <button type="button" class="sub-pill" data-subtab="accounts-brs" hidden style="display:none;" onclick="showSubTab('accounts', 'accounts-brs', this)">Bank Recon (BRS)</button>
           <button type="button" class="sub-pill" data-subtab="accounts-holdings" onclick="showSubTab('accounts', 'accounts-holdings', this)">Holdings &amp; Net Worth</button>
           <button type="button" class="sub-pill" data-subtab="accounts-loans" onclick="showSubTab('accounts', 'accounts-loans', this)">Loans &amp; EMI</button>
           <button type="button" class="sub-pill" data-subtab="accounts-rewards" onclick="showSubTab('accounts', 'accounts-rewards', this)">Rewards</button>
@@ -3138,6 +3138,11 @@
       const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : (fm.style.display === 'none' || !fm.style.display);
       fm.style.display = shouldOpen ? 'grid' : 'none';
       if (btn) btn.textContent = shouldOpen ? 'Hide Form' : '+ New Email Rule';
+      if (!shouldOpen) {
+        editingStatementRuleName = null;
+        const ta = document.getElementById('stmt-target-account');
+        if (ta) { ta.value = ''; ta.removeAttribute('data-saved-value'); }
+      }
     }
 
     function switchAutomationTab(subtab) {
@@ -3349,7 +3354,9 @@
       _populatePendingAcctDatalist();
       if (typeof window.loadPendingPossibleMatches === 'function') window.loadPendingPossibleMatches();
       const statusFilter = document.getElementById('pending-status-filter')?.value || 'all';
-      const targetFilter = document.getElementById('pending-target-filter')?.value || '';
+      const savedTarget = (typeof window._getSavedPortalFilter === 'function') ? window._getSavedPortalFilter('pending-target-filter') : null;
+      const tSelPre = document.getElementById('pending-target-filter');
+      const targetFilter = (tSelPre && tSelPre.value) ? tSelPre.value : (typeof savedTarget === 'string' ? savedTarget : '');
       const search = (document.getElementById('pending-search-input')?.value || '').trim();
       try {
         const data = await _stmtGet('get_pending_staged_rows', {
@@ -3481,9 +3488,13 @@
         if (res.skipped) parts.push(`skipped ${res.skipped}`);
         if (res.unmatched) parts.push(`unmatched ${res.unmatched}`);
         if (res.errors) parts.push(`errors ${res.errors}`);
-        if (rememberRule && rowsToLearn.length && res.imported) {
+        const importedNames = Array.isArray(res.imported_row_names) ? new Set(res.imported_row_names) : null;
+        const eligibleLearn = importedNames
+          ? rowsToLearn.filter(rr => importedNames.has(rr.name))
+          : (res.imported === names.length ? rowsToLearn : []);
+        if (rememberRule && eligibleLearn.length && res.imported) {
           let learned = 0;
-          for (const rr of rowsToLearn.slice(0, 10)) {
+          for (const rr of eligibleLearn.slice(0, 10)) {
             try {
               const lr = await fetch(apiUrl('quick_learn_rule'), {
                 method: 'POST',
@@ -3715,7 +3726,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;padding:0.45rem 0;border-bottom:1px solid var(--border-color);gap:0.5rem;flex-wrap:wrap;">
           <div>
             <strong>${escHtml(r.rule_name)}</strong>
-            <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escHtml(r.from_pattern)} · ${_acctLinkHtml(r.target_account, r.target_account, true)} · ${escHtml(r.section_filter || 'Auto')} ${r.has_pdf_password ? '· PDF pw saved' : ''} ${r.auto_import ? '· Auto' : ''}</span>${(r.account_mappings || '').trim() ? `<div class="stmt-rule-mappings" style="margin-top:0.35rem;display:flex;flex-wrap:wrap;gap:0.35rem;">${r.account_mappings.split('\n').map(l => l.trim()).filter(Boolean).map(line => { const [suf, rhs=''] = line.split('='); const parts = rhs.split('|').map(p => p.trim()); const tgt = parts[0] || ''; const ctr = parts[1] || ''; const flt = parts[2] || 'Auto'; return `<span style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:0.15rem 0.45rem;font-size:0.73rem;color:#334155;"><strong>${escHtml((suf||'').trim())}</strong> → ${_acctLinkHtml(tgt, tgt, true)}${ctr ? ` · ${_acctLinkHtml(ctr, ctr, true)}` : ''} · <em>${escHtml(flt)}</em></span>`; }).join('')}</div>` : ''}
+            <span style="color:var(--text-muted);font-size:0.76rem;"> · ${escHtml(r.from_pattern)} · ${_acctLinkHtml(r.target_account, r.target_account, true)} · ${escHtml(r.section_filter || 'Auto')} ${r.has_pdf_password ? '· PDF pw saved' : ''} ${r.auto_import ? '· Auto' : ''}</span>${(r.account_mappings || '').trim() ? `<div class="stmt-rule-mappings" style="margin-top:0.35rem;display:flex;flex-wrap:wrap;gap:0.35rem;">${r.account_mappings.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && l.includes('=')).map(line => { const eq = line.indexOf('='); const suf = line.slice(0, eq); const rhs = line.slice(eq + 1); const parts = rhs.split('|').map(p => p.trim()); const tgt = parts[0] || ''; const ctr = parts[1] || ''; const flt = parts[2] || 'Auto'; return `<span style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:6px;padding:0.15rem 0.45rem;font-size:0.73rem;color:#334155;"><strong>${escHtml(suf.trim())}</strong> → ${_acctLinkHtml(tgt, tgt, true)}${ctr ? ` · ${_acctLinkHtml(ctr, ctr, true)}` : ''} · <em>${escHtml(flt)}</em></span>`; }).join('')}</div>` : ''}
           </div>
           {% if can_write %}<div style="display:flex;gap:0.35rem;align-items:center;"><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;" onclick="editStatementRule('${escJsAttr(r.rule_name).replace(/'/g, '&#39;')}')">Edit</button><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.75rem;color:#dc2626;border-color:#fca5a5;" onclick="deleteStatementRule('${escJsAttr(r.rule_name).replace(/'/g, '&#39;')}')">Delete</button></div>{% endif %}
         </div>
@@ -4199,12 +4210,17 @@
       const log = stmtLogsCache[logIdx];
       const row = log && (log.staged_rows || [])[rowIdx];
       if (!log || !row) return;
-      await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: '' });
-      row.splits_json = '';
-      document.getElementById('stmt-split-modal')?.classList.remove('open');
-      renderStatementLogs();
-      const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
-      if (rowsEl) rowsEl.style.display = 'block';
+      try {
+        await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: '' });
+        row.splits_json = '';
+        document.getElementById('stmt-split-modal')?.classList.remove('open');
+        showToast('Splits cleared', 'success');
+        renderStatementLogs();
+        const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
+        if (rowsEl) rowsEl.style.display = 'block';
+      } catch (e) {
+        showToast(e?.message || 'Failed to clear splits', 'error');
+      }
     }
 
     async function saveStagedRowSplits() {
@@ -4212,11 +4228,17 @@
       const log = stmtLogsCache[logIdx];
       const row = log && (log.staged_rows || [])[rowIdx];
       if (!log || !row) return;
-      const splits = Array.from(document.querySelectorAll('#stmt-split-rows .stmt-split-row')).map(r => ({
+      const rawSplits = Array.from(document.querySelectorAll('#stmt-split-rows .stmt-split-row')).map(r => ({
         account: (r.querySelector('.stmt-split-acct')?.value || '').trim(),
         amount: Number(r.querySelector('.stmt-split-amt')?.value || 0),
         dr_cr: (r.querySelector('.stmt-split-side')?.value || stmtSplitState.defaultSide || 'Dr')
-      })).filter(s => s.account && s.amount > 0);
+      }));
+      const incomplete = rawSplits.some(s => (s.account && s.amount <= 0) || (!s.account && s.amount > 0));
+      if (incomplete) {
+        showToast('Complete or remove partial split rows before saving', 'error');
+        return;
+      }
+      const splits = rawSplits.filter(s => s.account && s.amount > 0);
       if (!splits.length) {
         showToast('Add at least one split account and amount', 'error');
         return;
@@ -4232,13 +4254,17 @@
         return;
       }
       const splitsJson = JSON.stringify(splits);
-      await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: splitsJson });
-      row.splits_json = splitsJson;
-      document.getElementById('stmt-split-modal')?.classList.remove('open');
-      showToast('Splits saved', 'success');
-      renderStatementLogs();
-      const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
-      if (rowsEl) rowsEl.style.display = 'block';
+      try {
+        await _stmtPost('set_staged_row_splits', { log_name: log.name, row_name: row.name, splits_json: splitsJson });
+        row.splits_json = splitsJson;
+        document.getElementById('stmt-split-modal')?.classList.remove('open');
+        showToast('Splits saved', 'success');
+        renderStatementLogs();
+        const rowsEl = document.getElementById('stmt-log-rows-' + logIdx);
+        if (rowsEl) rowsEl.style.display = 'block';
+      } catch (e) {
+        showToast(e?.message || 'Failed to save splits', 'error');
+      }
     }
 
     async function toggleStagedRowSkip(logIdx, rowIdx) {
@@ -4710,7 +4736,7 @@ function _hasRuleForLog(log) {
   const attBase = rawAtt.split("/").pop().split("\\").pop().toLowerCase();
   for (const r of rules) {
     const fp = String(r.from_pattern || '').trim().toLowerCase();
-    if (fp && !(_globMatch(sender, fp) || sender.includes(fp.replace(/\*/g, '')) || (/sbi/i.test(normSubj) && fp.includes('sbi')))) continue;
+    if (fp && !(_globMatch(sender, fp) || sender.includes(fp.replace(/\*/g, '')))) continue;
     const sp = String(r.subject_pattern || '').trim();
     if (sp) {
       let subjOk = false;
@@ -4729,7 +4755,7 @@ function _hasRuleForLog(log) {
   return false;
 }
 
-    function prefillRuleFromLog(idx) { switchAutomationTab('email-rules'); toggleStatementRuleForm(true); editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
+    function prefillRuleFromLog(idx) { switchAutomationTab('email-rules'); toggleStatementRuleForm(true); editingStatementRuleName = null; const log = stmtLogsCache[idx]; if (!log) return; const tpl = (stmtRulesCache || []).find(x => x.rule_name === 'SBI Faisal Savings') || {}; const cleanSubj = String(log.subject || '').replace(/^(?:\s*(?:fwd|fw|re)\s*:\s*)+/i, '').trim(); const subjPat = cleanSubj.replace(/\s*-\s*(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4}$/i, '').trim(); const rawFrom = String(log.from_address || '').trim(); const m = rawFrom.match(/<([^>]+)>/); const addr = (m ? m[1] : rawFrom).trim().toLowerCase(); const dom = addr.includes('@') ? addr.split('@')[1] : addr; let fromPat = dom ? '*' + dom : addr; if (fromPat === '*gmail.com' && /sbi\s*card/i.test(cleanSubj)) { fromPat = '*sbicard*'; } else if (fromPat === '*gmail.com' && /sbi/i.test(cleanSubj)) { fromPat = tpl.from_pattern || '*sbi.bank.in'; } const rawAtt = String(log.attachment_file || '').split(',')[0].trim(); const attName = rawAtt.split("/").pop().split("\\").pop(); let filePat = '*.pdf'; if (attName) { const di = attName.lastIndexOf('.'); const ext = di > -1 ? attName.slice(di) : '.pdf'; const base = di > -1 ? attName.slice(0, di) : attName; filePat = (base.length > 10 ? base.slice(0, 10) : base) + '*' + ext; } const setV = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; }; setV('stmt-rule-name', (cleanSubj || filePat || log.name).slice(0, 60)); setV('stmt-from-pattern', fromPat); setV('stmt-subject-pattern', subjPat || cleanSubj); setV('stmt-filename-pattern', filePat); setV('stmt-target-account', ''); const _ta = document.getElementById('stmt-target-account'); if (_ta) _ta.removeAttribute('data-saved-value'); setV('stmt-counter-account', tpl.default_counter_account || ''); setV('stmt-debit-type', tpl.debit_tx_type || 'Expense'); setV('stmt-credit-type', tpl.credit_tx_type || 'Income'); setV('stmt-section-filter', tpl.section_filter || 'Auto'); setV('stmt-account-mappings', ''); const pw = document.getElementById('stmt-pdf-password'); if (pw) { pw.value = ''; pw.placeholder = tpl.has_pdf_password ? 'PDF Password (set on SBI Faisal Savings if needed)' : 'PDF Password (optional)'; } const ai = document.getElementById('stmt-auto-import'); if (ai) ai.checked = false; const fm = document.getElementById('stmt-rule-form'); if (fm) fm.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); const ac = document.getElementById('stmt-target-account'); if (ac) ac.focus(); showToast('Rule prefilled from ' + log.name + ' - select Target Account', 'info'); }
 
     async function deleteStatementLogPortal(logName) {
       if (!(await portalConfirm('Delete unmatched email statement log ' + logName + '?'))) return;
@@ -5776,9 +5802,11 @@ function _hasRuleForLog(log) {
     }
 
     function setDateRange(from, to) {
-      document.getElementById('from_date').value = from;
-      document.getElementById('to_date').value = to;
-      document.querySelector('.date-filter-form').submit();
+      const fEl = document.getElementById('tx-from-date') || document.getElementById('from_date');
+      const tEl = document.getElementById('tx-to-date') || document.getElementById('to_date');
+      if (fEl) fEl.value = from;
+      if (tEl) tEl.value = to;
+      if (typeof loadTransactions === 'function') loadTransactions(0);
     }
 
     function copyText(txt) {
@@ -5913,7 +5941,7 @@ function _hasRuleForLog(log) {
       const _monthStart = month + '-01';
       const _lastDay = new Date(_parts[0], _parts[1], 0).getDate();
       const _monthEndRaw = month + '-' + _pad(_lastDay);
-      const _monthEnd = _monthEndRaw > _todayLocal ? _todayLocal : _monthEndRaw;
+      const _monthEnd = (_monthEndRaw > _todayLocal && _monthStart <= _todayLocal) ? _todayLocal : _monthEndRaw;
 
       try {
         const res = await fetch(apiUrl('get_dashboard_data', {
@@ -6687,6 +6715,7 @@ function _hasRuleForLog(log) {
 
     function saveTxFilterState() {
       try {
+        const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
         const payload = {
           txTypeFilter: txTypeFilter || '',
           txTypeFilters: Array.isArray(txTypeFilters) ? txTypeFilters : [],
@@ -6694,17 +6723,20 @@ function _hasRuleForLog(log) {
           txAccountsFilter: Array.isArray(txAccountsFilter) ? txAccountsFilter : [],
           txAccountLabel: txAccountLabel || '',
           txSelectedTags: Array.isArray(txSelectedTags) ? txSelectedTags : [],
+          txTagMode: (typeof txTagMode !== 'undefined' && txTagMode === 'and') ? 'and' : 'or',
+          needsReviewOnly: Boolean(window._txNeedsReviewOnly),
           from_date: document.getElementById('tx-from-date')?.value || '',
           to_date: document.getElementById('tx-to-date')?.value || '',
           search: document.getElementById('tx-search')?.value || '',
           txSearchMode: txSearchMode || 'or'
         };
-        sessionStorage.setItem(TX_FILTER_STORAGE_KEY, JSON.stringify(payload));
+        localStorage.setItem(`${TX_FILTER_STORAGE_KEY}::${co}`, JSON.stringify(payload));
       } catch (e) {}
     }
     function restoreTxFilterState() {
       try {
-        const raw = sessionStorage.getItem(TX_FILTER_STORAGE_KEY);
+        const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
+        const raw = localStorage.getItem(`${TX_FILTER_STORAGE_KEY}::${co}`) || sessionStorage.getItem(TX_FILTER_STORAGE_KEY);
         if (!raw) return;
         const st = JSON.parse(raw);
         txTypeFilter = st.txTypeFilter || '';
@@ -6713,12 +6745,14 @@ function _hasRuleForLog(log) {
         txAccountsFilter = Array.isArray(st.txAccountsFilter) ? st.txAccountsFilter : [];
         txAccountLabel = st.txAccountLabel || '';
         txSelectedTags = Array.isArray(st.txSelectedTags) ? st.txSelectedTags : [];
+        if (typeof txTagMode !== 'undefined') txTagMode = (st.txTagMode === 'and') ? 'and' : 'or';
+        window._txNeedsReviewOnly = Boolean(st.needsReviewOnly);
         const fEl = document.getElementById('tx-from-date');
         const tEl = document.getElementById('tx-to-date');
         const sEl = document.getElementById('tx-search');
-        if (fEl && st.from_date) fEl.value = st.from_date;
-        if (tEl && st.to_date) tEl.value = st.to_date;
-        if (sEl && st.search) sEl.value = st.search;
+        if (fEl && typeof st.from_date === 'string') fEl.value = st.from_date;
+        if (tEl && typeof st.to_date === 'string') tEl.value = st.to_date;
+        if (sEl && typeof st.search === 'string') sEl.value = st.search;
         txSearchMode = (st.txSearchMode === 'and') ? 'and' : 'or';
         _syncTxSearchModeBtn();
         _syncTxTypePillsUI();
@@ -7041,7 +7075,7 @@ function _hasRuleForLog(log) {
       const toEl = document.getElementById('tx-to-date');
       const params = { tx_type: txType || 'Expense' };
       if (account) params.account = account;
-      if (Array.isArray(accountsList) && accountsList.length) params.accounts = accountsList.join(',');
+      if (Array.isArray(accountsList) && accountsList.length) params.accounts = JSON.stringify(accountsList);
       if (fromEl && fromEl.value) params.from_date = fromEl.value;
       if (toEl && toEl.value) params.to_date = toEl.value;
 
@@ -7444,7 +7478,6 @@ function _hasRuleForLog(log) {
       if (st) {
         st.filteredItems = null;
         st.filteredTotal = 0;
-        if (typeof loadMoreAccountStatement === 'function') loadMoreAccountStatement(50, true);
       }
       triggerAcctStmtServerFilter(false);
     }
@@ -8947,16 +8980,29 @@ function _hasRuleForLog(log) {
       const editCrLines = editJeLines.filter(ln => Number(ln.credit || 0) > 0);
       const isCompoundEdit = Boolean(editDrLines.length > 1 && editCrLines.length > 1 && txDetailEditType !== 'Family');
       if (isCompoundEdit) {
-        const sortedCr = editCrLines.slice().sort((a, b) => Number(b.credit || 0) - Number(a.credit || 0));
-        const mainCr = sortedCr[0];
-        document.getElementById('txd-edit-amount').value = Number(mainCr.credit || 0);
-        setModalAccountValue('txd-edit-from', mainCr.account, false);
-        if (editSplitChk) editSplitChk.checked = true;
-        _syncSplitVisibility('edit');
-        if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
-        if (editSplitRows) editSplitRows.innerHTML = '';
-        editDrLines.forEach(ln => addEditTxSplitRow(ln.account, Number(ln.debit || 0), 'Dr'));
-        sortedCr.slice(1).forEach(ln => addEditTxSplitRow(ln.account, Number(ln.credit || 0), 'Cr'));
+        if (txDetailEditType === 'Income') {
+          const sortedDr = editDrLines.slice().sort((a, b) => Number(b.debit || 0) - Number(a.debit || 0));
+          const mainDr = sortedDr[0];
+          document.getElementById('txd-edit-amount').value = Number(mainDr.debit || 0);
+          setModalAccountValue('txd-edit-to', mainDr.account, false);
+          if (editSplitChk) editSplitChk.checked = true;
+          _syncSplitVisibility('edit');
+          if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+          if (editSplitRows) editSplitRows.innerHTML = '';
+          editCrLines.forEach(ln => addEditTxSplitRow(ln.account, Number(ln.credit || 0), 'Cr'));
+          sortedDr.slice(1).forEach(ln => addEditTxSplitRow(ln.account, Number(ln.debit || 0), 'Dr'));
+        } else {
+          const sortedCr = editCrLines.slice().sort((a, b) => Number(b.credit || 0) - Number(a.credit || 0));
+          const mainCr = sortedCr[0];
+          document.getElementById('txd-edit-amount').value = Number(mainCr.credit || 0);
+          setModalAccountValue('txd-edit-from', mainCr.account, false);
+          if (editSplitChk) editSplitChk.checked = true;
+          _syncSplitVisibility('edit');
+          if (typeof _populateRuleAccountsDatalist === 'function') _populateRuleAccountsDatalist();
+          if (editSplitRows) editSplitRows.innerHTML = '';
+          editDrLines.forEach(ln => addEditTxSplitRow(ln.account, Number(ln.debit || 0), 'Dr'));
+          sortedCr.slice(1).forEach(ln => addEditTxSplitRow(ln.account, Number(ln.credit || 0), 'Cr'));
+        }
       } else if (Array.isArray(tx.splits) && tx.splits.length > 1 && txDetailEditType !== 'Family') {
         if (editSplitChk) editSplitChk.checked = true;
         _syncSplitVisibility('edit');
@@ -10564,6 +10610,7 @@ function _hasRuleForLog(log) {
         accountsOverviewCache = allItems.filter(a => !a.is_archived || Math.abs(Number(a.balance || 0)) >= 0.01);
         archivedAccountsCache = allItems.filter(a => !!a.is_archived);
         window._accountsOverviewAsOn = targetDate;
+        _restoreAcctOverviewFilters();
         _populateAccountTypeFilter();
         renderAccountsOverview();
       } catch (e) { console.error('Accounts overview load error', e); }
@@ -10572,6 +10619,43 @@ function _hasRuleForLog(log) {
     let acctOverviewSelectedTypes = [];
     let acctOverviewStatusFilters = [];
     let acctOverviewSearchMode = 'or';
+    let _acctOverviewFiltersRestored = false;
+
+    function _acctOverviewFilterKey() {
+      const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
+      return `family_acct_filters::${co}`;
+    }
+
+    function _saveAcctOverviewFilters() {
+      if (!_acctOverviewFiltersRestored) return;
+      try {
+        localStorage.setItem(_acctOverviewFilterKey(), JSON.stringify({
+          types: acctOverviewSelectedTypes,
+          statuses: acctOverviewStatusFilters,
+          searchMode: acctOverviewSearchMode,
+          search: document.getElementById('acct-overview-search')?.value || '',
+        }));
+      } catch (_) {}
+    }
+
+    function _restoreAcctOverviewFilters() {
+      try {
+        const raw = localStorage.getItem(_acctOverviewFilterKey());
+        if (raw) {
+          const st = JSON.parse(raw);
+          if (st && typeof st === 'object') {
+            acctOverviewSelectedTypes = Array.isArray(st.types) ? st.types.filter(Boolean) : [];
+            acctOverviewStatusFilters = Array.isArray(st.statuses) ? st.statuses.filter(Boolean) : [];
+            acctOverviewSearchMode = st.searchMode === 'and' ? 'and' : 'or';
+            const sEl = document.getElementById('acct-overview-search');
+            if (sEl && typeof st.search === 'string') sEl.value = st.search;
+          }
+        }
+      } catch (_) {}
+      _acctOverviewFiltersRestored = true;
+      _syncAcctOverviewSearchModeBtn();
+      _syncAcctOverviewFilterSummaries();
+    }
     const ACCT_STATUS_LABELS = {
       pinned: 'Pinned Only',
       nonzero: 'Non-Zero Balance',
@@ -10714,6 +10798,7 @@ function _hasRuleForLog(log) {
     function renderAccountsOverview() {
       const el = document.getElementById('acct-overview-list');
       if (!el) return;
+      _saveAcctOverviewFilters();
       _renderAccountsOverviewActiveFilters();
       const searchTerms = _parseMultiSearchTerms(document.getElementById('acct-overview-search') ? document.getElementById('acct-overview-search').value : '').map(t => t.toLowerCase());
       const pinnedSet = new Set(preferencesCache.pinned_accounts || []);
@@ -10919,18 +11004,26 @@ function _hasRuleForLog(log) {
         return;
       }
       const nowDt = new Date();
-      const daysInMo = new Date(nowDt.getFullYear(), nowDt.getMonth() + 1, 0).getDate();
-      const moPacePct = Math.max(1, Math.min(100, Math.round((nowDt.getDate() / daysInMo) * 100)));
-      const fyStart = nowDt.getMonth() >= 3 ? new Date(nowDt.getFullYear(), 3, 1) : new Date(nowDt.getFullYear() - 1, 3, 1);
+      const pickerVal = (document.getElementById('budget-month-picker') || {}).value || '';
+      const pm = pickerVal.match(/^(\d{4})-(\d{2})$/);
+      const refYr = pm ? Number(pm[1]) : nowDt.getFullYear();
+      const refMo = pm ? (Number(pm[2]) - 1) : nowDt.getMonth();
+      const daysInMo = new Date(refYr, refMo + 1, 0).getDate();
+      const isCurMo = refYr === nowDt.getFullYear() && refMo === nowDt.getMonth();
+      const isPastMo = refYr < nowDt.getFullYear() || (refYr === nowDt.getFullYear() && refMo < nowDt.getMonth());
+      const refDay = isCurMo ? nowDt.getDate() : (isPastMo ? daysInMo : 0);
+      const moPacePct = isPastMo ? 100 : (isCurMo ? Math.max(1, Math.min(100, Math.round((refDay / daysInMo) * 100))) : 0);
+      const fyStart = refMo >= 3 ? new Date(refYr, 3, 1) : new Date(refYr - 1, 3, 1);
       const fyEnd = new Date(fyStart.getFullYear() + 1, 3, 1);
-      const fyPacePct = Math.max(1, Math.min(100, Math.round(((nowDt - fyStart) / (fyEnd - fyStart)) * 100)));
+      const fyRefDt = isCurMo ? nowDt : (isPastMo ? new Date(refYr, refMo + 1, 0) : new Date(refYr, refMo, 1));
+      const fyPacePct = Math.max(0, Math.min(100, Math.round(((fyRefDt - fyStart) / (fyEnd - fyStart)) * 100)));
 
       el.innerHTML = budgetsCache.map(b => {
         const pct = Math.min(100, Math.round(b.percent_used || 0));
         const pacePct = b.period_type === 'Yearly' ? fyPacePct : moPacePct;
         const paceLabel = b.period_type === 'Yearly'
           ? 'FY pace: ' + pacePct + '% elapsed'
-          : 'MTD pace: ' + pacePct + '% (Day ' + nowDt.getDate() + '/' + daysInMo + ')';
+          : (isCurMo ? 'MTD pace: ' + pacePct + '% (Day ' + refDay + '/' + daysInMo + ')' : (isPastMo ? 'Month complete (100%)' : 'Future month (0%)'));
         const ahead = (b.percent_used || 0) > pacePct + 5 && b.status !== 'over';
         const coverBtn = (CAN_WRITE && Number(b.remaining || 0) < 0)
           ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;color:var(--warning-text);border-color:rgba(245,158,11,0.45);" data-bud="' + escHtml(b.name) + '" onclick="openCoverOverspendingModal(this.dataset.bud)">Cover &rarr;</button>'
@@ -10965,6 +11058,10 @@ function _hasRuleForLog(log) {
       document.getElementById('bud-name').value = '';
       document.getElementById('bud-period').value = 'Monthly';
       document.getElementById('bud-limit').value = '';
+      const alertPctEl = document.getElementById('bud-alert-pct');
+      if (alertPctEl) alertPctEl.value = '80';
+      const rolloverEl = document.getElementById('bud-rollover');
+      if (rolloverEl) rolloverEl.checked = false;
       document.getElementById('bud-active').checked = true;
       document.getElementById('budget-modal').classList.add('open');
     }
@@ -11842,7 +11939,7 @@ function _hasRuleForLog(log) {
       renderAutomationRules();
 
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.toggle_automation_rule', {
+        const res = await fetch(apiUrl('toggle_automation_rule'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -11868,7 +11965,7 @@ function _hasRuleForLog(log) {
       renderAutomationRules();
 
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.toggle_rule_group', {
+        const res = await fetch(apiUrl('toggle_rule_group'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -11940,7 +12037,7 @@ function _hasRuleForLog(log) {
       btn.disabled = true;
       btn.textContent = 'Saving...';
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.save_rule_group', {
+        const res = await fetch(apiUrl('save_rule_group'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -11979,7 +12076,7 @@ function _hasRuleForLog(log) {
       if (!(await portalConfirm('Delete rule group "' + (groupTitle || groupName) + '"?'))) return;
 
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.delete_rule_group', {
+        const res = await fetch(apiUrl('delete_rule_group'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -12109,7 +12206,7 @@ function _hasRuleForLog(log) {
       if (!ruleName) return;
       if (!(await portalConfirm('Delete automation rule "' + (ruleTitle || ruleName) + '"? This cannot be undone.'))) return;
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.delete_automation_rule', {
+        const res = await fetch(apiUrl('delete_automation_rule'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -12794,7 +12891,7 @@ function _hasRuleForLog(log) {
           return;
         }
         try {
-          const res = await fetch('/api/method/family_erp.api.portal.check_automation_rule_conflicts', {
+          const res = await fetch(apiUrl('check_automation_rule_conflicts'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
             credentials: 'same-origin',
@@ -12866,7 +12963,7 @@ function _hasRuleForLog(log) {
       const btn = document.getElementById('rule-editor-save-btn');
       if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
       try {
-        const res = await fetch('/api/method/family_erp.api.portal.save_automation_rule', {
+        const res = await fetch(apiUrl('save_automation_rule'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': PORTAL_CSRF_TOKEN },
           credentials: 'same-origin',
@@ -12956,7 +13053,62 @@ function _hasRuleForLog(log) {
         actions
       });
     }
+    const _PERSISTENT_FILTER_IDS = [
+      'brs-account-select', 'brs-from-date', 'brs-to-date', 'brs-status-filter',
+      'budget-month-picker',
+      'pending-status-filter', 'pending-target-filter', 'pending-search-input', 'pending-remember-rule-chk',
+      'stmt-subject-filter', 'stmt-show-imported', 'stmt-show-unmatched',
+      'tneb-property-select', 'tneb-from-date', 'tneb-to-date', 'tneb-compact', 'tneb-show-empty',
+    ];
+    function _portalFiltersKey() {
+      const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
+      return `family_portal_filters::${co}`;
+    }
+    function _readAllPortalFilters() {
+      try {
+        const raw = localStorage.getItem(_portalFiltersKey());
+        const obj = raw ? JSON.parse(raw) : {};
+        return (obj && typeof obj === 'object') ? obj : {};
+      } catch (_) { return {}; }
+    }
+    window._getSavedPortalFilter = function (id) {
+      const all = _readAllPortalFilters();
+      return Object.prototype.hasOwnProperty.call(all, id) ? all[id] : null;
+    };
+    window._savePortalFilter = function (el) {
+      if (!el || !el.id) return;
+      try {
+        const all = _readAllPortalFilters();
+        all[el.id] = el.type === 'checkbox' ? Boolean(el.checked) : el.value;
+        localStorage.setItem(_portalFiltersKey(), JSON.stringify(all));
+      } catch (_) {}
+    };
+    function _bindPersistentPortalFilters() {
+      const saved = _readAllPortalFilters();
+      _PERSISTENT_FILTER_IDS.forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (Object.prototype.hasOwnProperty.call(saved, id)) {
+          if (el.type === 'checkbox') {
+            el.checked = Boolean(saved[id]);
+          } else if (el.tagName === 'SELECT') {
+            const val = String(saved[id] ?? '');
+            if (Array.from(el.options).some(o => o.value === val)) el.value = val;
+          } else if (saved[id] != null) {
+            el.value = String(saved[id]);
+          }
+        }
+        if (!el.dataset.filterPersistBound) {
+          const evt = (el.tagName === 'SELECT' || el.type === 'checkbox' || el.type === 'date' || el.type === 'month') ? 'change' : 'input';
+          el.addEventListener(evt, () => window._savePortalFilter(el));
+          el.dataset.filterPersistBound = '1';
+        }
+      });
+    }
+
     document.addEventListener('DOMContentLoaded', async () => {
+      _bindPersistentPortalFilters();
+      _restoreAcctOverviewFilters();
       const qs = new URLSearchParams(window.location.search);
       if (qs.has('account')) {
         openBankAccount(qs.get('account'));
@@ -12999,7 +13151,8 @@ function _hasRuleForLog(log) {
     function populateTnebSelect(id, values, allLabel) {
       const sel = document.getElementById(id);
       if (!sel) return;
-      const prev = sel.value;
+      const saved = (typeof window._getSavedPortalFilter === 'function') ? window._getSavedPortalFilter(id) : null;
+      const prev = sel.value || (typeof saved === 'string' ? saved : '');
       sel.innerHTML = `<option value="">${escHtml(allLabel)}</option>` +
         values.map(v => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('');
       if (values.includes(prev)) sel.value = prev;
@@ -13079,8 +13232,8 @@ function _hasRuleForLog(log) {
       };
       const BI_LABELS = { 1: 'Jan-Feb', 2: 'Mar-Apr', 3: 'May-Jun', 4: 'Jul-Aug', 5: 'Sep-Oct', 6: 'Nov-Dec' };
       const fmtPeriod = (pk) => {
-        const m = pk.match(/^(\d{4})-B(\d)$/);
-        if (!m) return pk;
+        const m = String(pk || '').match(/^(\d{4})-B(\d)$/);
+        if (!m) return escHtml(pk);
         return `${BI_LABELS[m[2]] || ''} ${m[1].slice(2)}`;
       };
       let allPeriods = [...new Set(rows.map(periodKey))].sort();
@@ -13306,15 +13459,15 @@ function _hasRuleForLog(log) {
   </script>
   <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>
-  <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=11"></script>
-  <script src="/assets/family_erp/js/portal_tier1.js?v=15"></script>
+  <script src="/assets/family_erp/js/portal_planning.js?v=14"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=19"></script>
+  <script src="/assets/family_erp/js/portal_tier1.js?v=16"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=8"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=6"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
 </body>

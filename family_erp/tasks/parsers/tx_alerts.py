@@ -218,7 +218,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		)
 	)
 	strong_cr = re.search(
-		r"\b(credited\s+(?:to|into|back|in)|has\s+been\s+credited|was\s+credited|is\s+credited|refund\s+of|refunded\s+(?:to|into|back)|cashback\s+(?:credited|of)|received\s+(?:from(?!\s+(?:your\s+)?(?:a/c|account)\b.{0,60}\btowards\s+(?:your\s+)?(?:credit\s+)?card\b)|in|into)|deposited\s+(?:in|to|into))\b",
+		r"\b(credited\s+(?:to|into|back|in)|has\s+been\s+credited|was\s+credited|is\s+credited|refund\s+of\s+(?:₹|rs\.?|inr|\d)|refunded\s+(?:to|into|back)|cashback\s+(?:credited|of)|received\s+(?:from(?!\s+(?:your\s+)?(?:a/c|account)\b.{0,60}\btowards\s+(?:your\s+)?(?:credit\s+)?card\b)|in|into)|deposited\s+(?:in|to|into))\b",
 		combined,
 		re.I,
 	)

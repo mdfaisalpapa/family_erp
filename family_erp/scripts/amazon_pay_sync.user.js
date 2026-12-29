@@ -177,19 +177,24 @@
 
   function captureFromPayload(data) {
     if (!data || typeof data !== "object") return;
-    const str = JSON.stringify(data);
+    const str = (() => {
+      try { return JSON.stringify(data); } catch (e) { return ""; }
+    })();
     if (!str || !str.includes("amount")) return;
-    const traverse = (obj) => {
-      if (!obj || typeof obj !== "object") return;
+    const seen = new WeakSet();
+    const MAX_DEPTH = 14;
+    const traverse = (obj, depth) => {
+      if (!obj || typeof obj !== "object" || depth > MAX_DEPTH || seen.has(obj)) return;
+      seen.add(obj);
       const d = obj.transactionDetails || obj;
-      if (d.amount && d.date) {
+      if (d && d.amount && d.date) {
         const key = `${d.date}_${d.amount}_${d.authenticator || ""}_${obj.transactionDetailPageURL || ""}`;
         _capturedTxMap.set(key, obj.transactionDetails ? obj : { transactionDetails: d });
         return;
       }
-      Object.values(obj).forEach(traverse);
+      Object.values(obj).forEach((v) => traverse(v, depth + 1));
     };
-    traverse(data);
+    traverse(data, 0);
   }
 
   // Hook fetch & XHR in page context
@@ -794,6 +799,11 @@
         url: `${baseUrl}/api/method/family_erp.api.portal.get_amazon_last_tx_date?account_holder=${encodeURIComponent(currentHolder || "")}`,
         headers: { Authorization: `token ${apiToken}` },
         onload: function (res) {
+          if (res.status < 200 || res.status >= 300) {
+            btn.disabled = false;
+            btn.textContent = `Error checking last date (HTTP ${res.status})`;
+            return;
+          }
           let lastDate = "";
           let matched = true;
           let availableAccounts = [];
@@ -887,9 +897,12 @@
         btn.disabled = true;
         const res = scrapeAndCacheOrders();
         const lastDate = autoState.lastDate || "";
+        const pageCount = Number(autoState.pages_visited || 0) + 1;
+        const MAX_ORDER_PAGES = 20;
         const nextLink = document.querySelector(".a-pagination .a-last:not(.a-disabled) a");
-        if (nextLink && (!lastDate || !res.oldestOrderDate || res.oldestOrderDate >= lastDate)) {
-          btn.textContent = `Cached ${res.total} orders (oldest ${res.oldestOrderDate || "..."}). Next page...`;
+        if (nextLink && pageCount < MAX_ORDER_PAGES && (!lastDate || !res.oldestOrderDate || res.oldestOrderDate >= lastDate)) {
+          GM_setValue("amazon_auto_order_sync", { ...autoState, pages_visited: pageCount });
+          btn.textContent = `Cached ${res.total} orders (oldest ${res.oldestOrderDate || "..."}). Page ${pageCount}/${MAX_ORDER_PAGES}...`;
           setTimeout(() => nextLink.click(), 1200);
         } else {
           const pendingTxs = GM_getValue("amazon_pending_pay_txs", []);

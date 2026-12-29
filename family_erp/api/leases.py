@@ -174,7 +174,7 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 			   INNER JOIN (
 			     SELECT lease_agreement, MAX(CONCAT(billing_month, '|', posting_date, '|', creation)) AS max_k
 			     FROM `tabTenant Monthly Bill`
-			     WHERE docstatus != 2 AND lease_agreement IN %s AND eb_curr_reading IS NOT NULL
+			     WHERE docstatus != 2 AND lease_agreement IN %s AND COALESCE(eb_curr_reading, 0) > 0
 			     GROUP BY lease_agreement
 			   ) m ON m.lease_agreement = b.lease_agreement
 			      AND CONCAT(b.billing_month, '|', b.posting_date, '|', b.creation) = m.max_k""",
@@ -223,10 +223,19 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		fields=["total_amount"],
 		limit_page_length=0,
 	)
-	if can_manage:
-		tenants = frappe.get_all("Customer", filters={"disabled": 0}, pluck="name", order_by="name asc", limit_page_length=200)
-	else:
-		tenants = sorted({l.get("tenant") for l in leases if l.get("tenant")})
+	tenants = sorted({l.get("tenant") for l in leases if l.get("tenant")})
+	if can_manage and not properties:
+		tenants = []
+	elif can_manage:
+		allowed_owners = sorted({p["owner_company"] for p in properties if p.get("owner_company")})
+		if allowed_owners:
+			lease_tenants = frappe.get_all(
+				"Lease Agreement",
+				filters={"owner_company": ["in", allowed_owners]},
+				pluck="tenant",
+				ignore_permissions=True,
+			)
+			tenants = sorted({t for t in lease_tenants if t} | set(tenants))
 	companies = sorted({p["owner_company"] for p in properties if p.get("owner_company")})
 
 	return {
@@ -333,6 +342,12 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 	if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", billing_month):
 		frappe.throw(_("Billing Month must be in YYYY-MM format (e.g. 2026-04)."), frappe.ValidationError)
 
+	lease_owner_co = frappe.db.get_value("Lease Agreement", lease_name, "owner_company")
+	if not lease_owner_co:
+		frappe.throw(_("Lease Agreement '{0}' not found.").format(lease_name), frappe.DoesNotExistError)
+	if not has_cross_company_property_access(company=lease_owner_co):
+		frappe.throw(_("Not permitted to manage bills for '{0}'.").format(lease_owner_co), frappe.PermissionError)
+
 	# Lock parent Lease Agreement row to prevent concurrent duplicate bill creation
 	frappe.db.sql("SELECT name FROM `tabLease Agreement` WHERE name = %s FOR UPDATE", (lease_name,))
 
@@ -344,10 +359,11 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 			frappe.throw(_("Not permitted to edit bills for another Family Group."), frappe.PermissionError)
 		if doc.docstatus != 0:
 			frappe.throw(_("Only draft bills can be edited."))
+		dup_filters = {"lease_agreement": lease_name, "billing_month": billing_month, "docstatus": ["!=", 2], "name": ["!=", doc.name]}
+		existing = frappe.db.get_value("Tenant Monthly Bill", dup_filters, "name")
+		if existing:
+			frappe.throw(_("A bill ({0}) already exists for {1} in {2}.").format(existing, lease_name, billing_month))
 	else:
-		lease_owner_co = frappe.db.get_value("Lease Agreement", lease_name, "owner_company")
-		if not has_cross_company_property_access(company=lease_owner_co):
-			frappe.throw(_("Not permitted to create bills for '{0}'.").format(lease_owner_co), frappe.PermissionError)
 		existing = frappe.db.get_value(
 			"Tenant Monthly Bill",
 			{"lease_agreement": lease_name, "billing_month": billing_month, "docstatus": ["!=", 2]},
@@ -677,7 +693,7 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 					or mb_info.account_type not in ("Bank", "Cash")
 					or is_clearing_account_name(mb_info.account_name or mgr_bank)
 				):
-					mgr_bank = ""
+					frappe.throw(_("Invalid received-in account '{0}' for managing company '{1}'.").format(mgr_bank, manager_co), frappe.ValidationError)
 			if not mgr_bank:
 				mgr_bank = (
 					frappe.db.get_value("Company", manager_co, "default_bank_account")
@@ -802,13 +818,19 @@ def save_property_details(property_data):
 
 	if "managed_by_company" in data:
 		mgr_co = (data.get("managed_by_company") or "").strip()
-		if mgr_co and not frappe.db.exists("Company", mgr_co):
-			frappe.throw(_("Invalid Managed By Company: {0}").format(mgr_co))
+		if mgr_co:
+			if not frappe.db.exists("Company", mgr_co):
+				frappe.throw(_("Invalid Managed By Company: {0}").format(mgr_co))
+			if not has_cross_company_property_access(company=mgr_co):
+				frappe.throw(_("Not permitted to assign Managed By Company '{0}' from another Family Group.").format(mgr_co), frappe.PermissionError)
 		doc.managed_by_company = mgr_co
 	if "tneb_payer_company" in data:
 		eb_co = (data.get("tneb_payer_company") or "").strip()
-		if eb_co and not frappe.db.exists("Company", eb_co):
-			frappe.throw(_("Invalid TNEB Payer Company: {0}").format(eb_co))
+		if eb_co:
+			if not frappe.db.exists("Company", eb_co):
+				frappe.throw(_("Invalid TNEB Payer Company: {0}").format(eb_co))
+			if not has_cross_company_property_access(company=eb_co):
+				frappe.throw(_("Not permitted to assign TNEB Payer Company '{0}' from another Family Group.").format(eb_co), frappe.PermissionError)
 		doc.tneb_payer_company = eb_co
 
 	if "property_type" in data:

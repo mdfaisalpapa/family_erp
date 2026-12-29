@@ -172,11 +172,12 @@ def create_automation_rule_from_tx(
 	rule_group=None,
 	allow_conflicts=0,
 ):
-	from family_erp.api.portal_rules import save_automation_rule
+	from family_erp.api.portal_rules import _caller_family_group, save_automation_rule
 	from family_erp.api.portal_common import require_rules_manager
 	from family_erp.utils.rules_engine import serialize_rule_doc
 
 	company = require_rules_manager("You do not have write permission to manage automation rules.")
+	fg_name = _caller_family_group(company)
 
 	match_text = (match_text or "").strip()
 	match_account = (match_account or "").strip()
@@ -185,12 +186,18 @@ def create_automation_rule_from_tx(
 
 	tag_list = parse_tags(tags)
 	grp = (rule_group or "").strip()
+	grp_scope = {"family_group": fg_name} if fg_name else {}
 	if not grp:
-		grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value("Family Rule Group", {}, "name")
+		grp = (
+			frappe.db.get_value("Family Rule Group", {**grp_scope, "is_active": 1}, "name")
+			or frappe.db.get_value("Family Rule Group", grp_scope, "name")
+		)
 	if not grp:
 		grp_doc = frappe.new_doc("Family Rule Group")
 		grp_doc.title = "Portal Rules"
 		grp_doc.is_active = 1
+		if fg_name:
+			grp_doc.family_group = fg_name
 		grp_doc.flags.ignore_permissions = True
 		grp_doc.insert()
 		grp = grp_doc.name

@@ -150,9 +150,10 @@
   },
   {
    "color": "Grey",
+   "doc_view": "Tree",
    "label": "Chart of Accounts",
-   "link_to": "Accounts Browser",
-   "type": "Page"
+   "link_to": "Account",
+   "type": "DocType"
   },
   {
    "color": "Grey",

@@ -89,7 +89,7 @@ def _authorize_preview_file(file_url, is_sm, target_group):
 			att_dt = fdoc.attached_to_doctype
 			if att_dt in ("Email Statement Log", "Statement Email Rule") and frappe.db.exists(att_dt, fdoc.attached_to_name):
 				att_fg = frappe.db.get_value(att_dt, fdoc.attached_to_name, "family_group")
-				if att_fg and target_group and att_fg != target_group:
+				if not target_group or att_fg != target_group:
 					frappe.throw(_("You do not have permission to read this file."), frappe.PermissionError)
 			elif fdoc.owner != user:
 				# Reject files attached to unrelated doctypes owned by other users
@@ -211,13 +211,11 @@ def delete_parser_template(name):
 	clean = str(name or "").strip()
 	if not clean:
 		frappe.throw(_("Template name is required."))
-	company, _cw = resolve_portal_company()
-	fg = get_family_group_for_company(company)
-	doc = _find_existing_template_doc(name=clean, key=clean.lower(), family_group=fg.name if fg else None)
+	is_sm, caller_group = _require_template_editor()
+	doc = _find_existing_template_doc(name=clean, key=clean.lower(), family_group=caller_group)
 	if not doc:
 		frappe.throw(_("Custom parser template '{0}' not found.").format(clean), frappe.DoesNotExistError)
-	is_sm, target_group = _require_template_editor((doc.family_group or "").strip() or None)
-	if not is_sm and (doc.family_group or "").strip() != (target_group or ""):
+	if not is_sm and (doc.family_group or "").strip() != (caller_group or ""):
 		frappe.throw(_("Cannot delete a global or another group's parser template."), frappe.PermissionError)
 	frappe.delete_doc("Statement Parser Template", doc.name, ignore_permissions=True)
 	return {"ok": True, "deleted": doc.name}
@@ -237,7 +235,11 @@ def test_parser_config(config_json, sample_text="", file_url="", password=""):
 		import pdfplumber
 
 		raw_bytes, _fname = _authorize_preview_file(file_url, is_sm=is_sm, target_group=target_group)
+		if len(raw_bytes or b"") > 20 * 1024 * 1024:
+			frappe.throw(_("PDF exceeds maximum preview size (20 MB)."))
 		with pdfplumber.open(io.BytesIO(raw_bytes), password=(password or None)) as pdf:
+			if len(pdf.pages) > 100:
+				frappe.throw(_("PDF exceeds maximum preview page count (100 pages)."))
 			pages_text = [(p.extract_text() or "") for p in pdf.pages]
 	elif sample_text:
 		pages_text = str(sample_text).split("\f")

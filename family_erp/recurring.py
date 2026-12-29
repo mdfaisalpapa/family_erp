@@ -202,6 +202,14 @@ def run_daily_recurring_transactions(target_date=None):
 				title=f"Family Recurring Rule {name} skipped (forecast-only read error)",
 				message=frappe.get_traceback(),
 			)
+			frappe.db.rollback()
+			continue
+
+			rule.next_run_date = next_date
+			if _should_deactivate(rule, next_date):
+				rule.is_active = 0
+			rule.save(ignore_permissions=True)
+			frappe.db.commit()
 			continue
 
 		if rule.name in fo_set:
@@ -213,7 +221,6 @@ def run_daily_recurring_transactions(target_date=None):
 				anchor_day=anchor_day,
 			)
 			rule.next_run_date = next_date
-			rule.repetitions_done = cint(rule.repetitions_done) + 1
 			if _should_deactivate(rule, next_date):
 				rule.is_active = 0
 			rule.save(ignore_permissions=True)

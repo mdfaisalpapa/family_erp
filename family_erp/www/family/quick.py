@@ -20,10 +20,15 @@ def get_context(context):
 	)
 	all_accounts = frappe.get_all(
 		"Account",
-		filters={"company": company, "is_group": 0, "disabled": 0},
+		filters={
+			"company": company,
+			"is_group": 0,
+			"disabled": 0,
+			"root_type": ["in", ["Asset", "Liability"]],
+		},
 		fields=["name", "account_name", "account_type", "parent_account"],
 		order_by="account_name asc",
-		limit_page_length=300,
+		limit_page_length=0,
 	)
 	context.bank_accounts = [
 		{"name": a.name, "account_name": a.account_name}

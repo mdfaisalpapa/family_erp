@@ -13,14 +13,14 @@ As on 26-12-2026 Welcome:
 Account Summary
 STATEMENT OF ACCOUNT
 State Bank of India
-Branch Code : 13065
-Branch Email : sbi.13065@sbi.co.in
+Branch Code : 99999
+Branch Email : sbi.99999@example.com
 Date of Statement : 26-12-2026
-IFSC Code : SBIN0013065
+IFSC Code : SBIN0099999
 Sanctioned Amount : 76,74,000.00
-CIF NO : 85001421528
+CIF NO : 00000000001
 Outstanding Amount : 72,73,760.00
-Account No : 43555172300
+Account No : 12345678901
 Rate of Interest : 8.00% Product : Home Loan
 Loan Term : 300 Months Currency : INR
 Account : Open
@@ -45,8 +45,8 @@ class TestSbiLoanSummary(unittest.TestCase):
 
     def test_parses_header_and_rate_changes(self):
         res = parse_sbi_loan_summary(SAMPLE_SBI_LOAN_TEXT)
-        self.assertEqual(res["account_no"], "43555172300")
-        self.assertEqual(res["account_suffix"], "2300")
+        self.assertEqual(res["account_no"], "12345678901")
+        self.assertEqual(res["account_suffix"], "8901")
         self.assertEqual(res["as_on_date"], "2026-12-26")
         self.assertAlmostEqual(res["sanctioned_amount"], 7674000.0)
         self.assertAlmostEqual(res["outstanding_amount"], 7273760.0)
@@ -55,9 +55,9 @@ class TestSbiLoanSummary(unittest.TestCase):
         self.assertEqual(res["remaining_tenure_months"], 275)
         self.assertAlmostEqual(res["bank_emi"], 58967.0)
         self.assertEqual(res["open_date"], "2024-11-24")
-        self.assertEqual(res["ifsc"], "SBIN0013065")
-        self.assertEqual(res["branch_code"], "13065")
-        self.assertEqual(res["branch_email"], "sbi.13065@sbi.co.in")
+        self.assertEqual(res["ifsc"], "SBIN0099999")
+        self.assertEqual(res["branch_code"], "99999")
+        self.assertEqual(res["branch_email"], "sbi.99999@example.com")
         self.assertEqual(res["statement_from"], "2024-11-24")
         self.assertEqual(res["statement_to"], "2026-12-26")
         self.assertEqual(len(res["rate_changes"]), 2)

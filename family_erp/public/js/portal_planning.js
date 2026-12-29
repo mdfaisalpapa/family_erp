@@ -34,6 +34,8 @@
       const seen = new Set();
       const uniq = bankList.filter((a) => { if (!a || !a.name || seen.has(a.name)) return false; seen.add(a.name); return true; });
       sel.innerHTML = uniq.map((a) => `<option value="${esc(a.name)}">${esc(a.account_name || a.name)}</option>`).join('');
+      const savedBrsAcct = (typeof window._getSavedPortalFilter === 'function') ? window._getSavedPortalFilter('brs-account-select') : null;
+      if (savedBrsAcct && uniq.some((a) => a.name === savedBrsAcct)) sel.value = savedBrsAcct;
       if (typeof enhanceSelectToSearchable === 'function') enhanceSelectToSearchable(sel);
       const todayIso = localIsoDate();
       const fromDtObj = new Date();
@@ -41,8 +43,10 @@
       const fromDt = localIsoDate(fromDtObj);
       const fEl = document.getElementById('brs-from-date');
       const tEl = document.getElementById('brs-to-date');
-      if (fEl && !fEl.value) fEl.value = fromDt;
-      if (tEl && !tEl.value) tEl.value = todayIso;
+      const savedBrsFrom = (typeof window._getSavedPortalFilter === 'function') ? window._getSavedPortalFilter('brs-from-date') : null;
+      const savedBrsTo = (typeof window._getSavedPortalFilter === 'function') ? window._getSavedPortalFilter('brs-to-date') : null;
+      if (fEl && !fEl.value) fEl.value = (typeof savedBrsFrom === 'string' && savedBrsFrom) ? savedBrsFrom : fromDt;
+      if (tEl && !tEl.value) tEl.value = (typeof savedBrsTo === 'string' && savedBrsTo) ? savedBrsTo : todayIso;
       _brsInitialized = true;
     }
     if (sel.value) loadBrsEntries();

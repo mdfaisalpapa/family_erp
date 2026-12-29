@@ -106,7 +106,12 @@
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_fx_rates?refresh=0'), { credentials: 'same-origin' });
       const j = await r.json();
-      const rate = Number(((j.message && j.message.rates) || {})[cur] || 1);
+      const rateRaw = ((j.message && j.message.rates) || {})[cur];
+      const rate = Number(rateRaw);
+      if (!r.ok || j.exc || !Number.isFinite(rate) || rate <= 0) {
+        toast(`FX rate for ${cur} is unavailable right now`, 'warning');
+        return;
+      }
       const inrVal = Math.round(amt * rate * 100) / 100;
       const amtEl = document.getElementById('tx-amount-expr');
       if (amtEl) {
@@ -384,7 +389,7 @@
             <td class="num">${esc(inr(p.tax_and_maint))}</td>
             <td class="num">${esc(inr(p.tneb_amount))}<div style="font-size:0.68rem;color:var(--text-muted);">${p.tneb_units}u</div></td>
             <td class="num" style="font-weight:700;">${esc(inr(p.net_income))}</td>
-            <td class="num">${p.yield_pct !== null ? `<strong>${p.yield_pct}%</strong>` : '<span style="color:var(--text-muted);font-size:0.72rem;">Add in Holdings</span>'}</td>
+            <td class="num">${p.yield_pct != null ? `<strong>${esc(p.yield_pct)}%</strong>` : '<span style="color:var(--text-muted);font-size:0.72rem;">Add in Holdings</span>'}</td>
             <td class="num"><button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.68rem;white-space:nowrap;" data-owner="${esc(p.owner_company || '')}" data-desc="${esc('Maintenance - ' + (p.property || ''))}" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal(this.dataset.owner, 0, this.dataset.desc)">On Behalf</button></td>
           </tr>`).join('')}</tbody>
         </table></div>

@@ -38,11 +38,30 @@ def bump_ledger_version(company, doctype="", docname=""):
 	except Exception:
 		pass
 	try:
-		frappe.publish_realtime(
-			event="family_ledger_updated",
-			message=payload,
-			after_commit=True,
+		target_users = set(
+			frappe.get_all(
+				"User Permission",
+				filters={"allow": "Company", "for_value": company, "apply_to_all_doctypes": 1},
+				pluck="user",
+				ignore_permissions=True,
+			)
 		)
+		try:
+			from family_erp.utils.family_group import get_family_group_for_company
+
+			fg = get_family_group_for_company(company)
+			if fg and fg.head_user:
+				target_users.add(fg.head_user)
+		except Exception:
+			pass
+		for u in target_users:
+			if u and u != "Guest":
+				frappe.publish_realtime(
+					event="family_ledger_updated",
+					message=payload,
+					user=u,
+					after_commit=True,
+				)
 	except Exception:
 		pass
 

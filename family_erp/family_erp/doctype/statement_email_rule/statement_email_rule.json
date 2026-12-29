@@ -100,7 +100,7 @@
    "fieldname": "parser_key",
    "fieldtype": "Select",
    "label": "Parser Key",
-   "options": "auto\nexcel_generic\ncsv_generic\npdf_generic\nhdfc_cc_pdf\nsbi_cc\nau_cc\naxis_cc\nsc_cc\ndbs_cc\nkotak_cc\nhdfc_bank\ncanara_bank\nyono_sbi\ncustom_json"
+   "options": "auto\nexcel_generic\ncsv_generic\npdf_generic\nhdfc_cc_pdf\nsbi_cc\nau_cc\naxis_cc\nsc_cc\ndbs_cc\nkotak_cc\nhdfc_bank\ncanara_bank\nyono_sbi\ncams_cas\ngroww_tchs\ndp_holding\ncustom_json"
   },
   {
    "description": "Optional inline JSON parser config override (see Statement Parser Template).",
