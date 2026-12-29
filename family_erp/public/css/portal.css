@@ -37,6 +37,9 @@ body {
 
 /* Top Bar */
 .top-bar {
+  position: sticky;
+  top: 0;
+  z-index: 800;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -48,6 +51,26 @@ body {
   border: 1px solid var(--border-color);
   box-shadow: 0 1px 3px rgba(0,0,0,0.05);
   margin-bottom: 1.5rem;
+}
+
+.top-nav-history {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.top-nav-hist-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+}
+
+.top-nav-hist-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
 }
 
 .brand-section {
@@ -3365,6 +3388,10 @@ button, a, .tab-btn, .mobile-nav-btn, .pill-btn, .sub-pill, .clickable-tx-row {
   .top-bar .icon-btn {
     width: 38px;
     height: 38px;
+  }
+  .top-bar .top-nav-hist-btn {
+    width: 32px;
+    height: 34px;
   }
   .top-bar .company-select {
     max-width: 112px;

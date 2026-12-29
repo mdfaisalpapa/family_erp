@@ -235,21 +235,44 @@
     }
   };
 
-  // ---------- 3. Drill-Down Breadcrumb Stack + Keyboard Navigation (Tally-style) ----------
+  // ---------- 3. Drill-Down History Stack (Back + Forward in Top Bar) + Breadcrumb ----------
   const _navStack = [];
+  let _navIndex = -1;
   let _suppressPush = false;
   const TAB_LABELS = {
     dashboard: 'Home', transactions: 'Transactions', accounts: 'Accounts',
     budget: 'Budget', reports: 'Reports', 'fund-flow': 'Cash Flow Runway',
     properties: 'Properties', tneb: 'TNEB', automation: 'Automation',
+    settings: 'Settings',
     'balance-sheet': 'Balance Sheet', 'income-expense': 'I & E',
     'cashflow-forecast': 'Cash Flow', 'merchants-bills': 'Merchants',
     'tax-pack': 'Tax Pack', 'accounts-all': 'All Accounts',
     'accounts-cards': 'Credit Cards', 'accounts-brs': 'BRS',
     'accounts-holdings': 'Holdings', 'bank-account': 'Account Statement',
+    'account-statement': 'Account Statement',
   };
 
+  function _updateTopNavButtons() {
+    const backBtn = document.getElementById('top-nav-back-btn');
+    const fwdBtn = document.getElementById('top-nav-fwd-btn');
+    const canBack = _navIndex > 0;
+    const canFwd = _navIndex >= 0 && _navIndex < _navStack.length - 1;
+    if (backBtn) {
+      backBtn.disabled = !canBack;
+      const prevLabel = canBack ? _navStack[_navIndex - 1].label : '';
+      backBtn.title = prevLabel ? `Back to ${prevLabel} (Alt+←)` : 'Back';
+      backBtn.setAttribute('aria-label', backBtn.title);
+    }
+    if (fwdBtn) {
+      fwdBtn.disabled = !canFwd;
+      const nextLabel = canFwd ? _navStack[_navIndex + 1].label : '';
+      fwdBtn.title = nextLabel ? `Forward to ${nextLabel} (Alt+→)` : 'Forward';
+      fwdBtn.setAttribute('aria-label', fwdBtn.title);
+    }
+  }
+
   function _renderBreadcrumb() {
+    _updateTopNavButtons();
     let bar = document.getElementById('drilldown-breadcrumb-bar');
     if (!bar) {
       const nav = document.querySelector('.tabs-nav');
@@ -259,67 +282,86 @@
       bar.className = 'drilldown-breadcrumb-bar';
       nav.parentNode.insertBefore(bar, nav.nextSibling);
     }
-    if (_navStack.length < 2) {
+    const visibleStack = _navStack.slice(0, _navIndex + 1);
+    if (visibleStack.length < 2) {
       bar.style.display = 'none';
       return;
     }
-    const tail = _navStack.slice(-5);
-    const offset = _navStack.length - tail.length;
-    bar.innerHTML = `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.5rem;font-size:0.72rem;" onclick="drilldownGoBack()">&larr; Back</button>` +
-      tail.map((it, i) => {
-        const realIdx = offset + i;
-        const isLast = i === tail.length - 1;
-        return isLast
-          ? `<strong>${esc(it.label)}</strong>`
-          : `<button type="button" class="acct-link-btn" style="font-size:0.74rem;" onclick="drilldownJumpTo(${realIdx})">${esc(it.label)}</button> <span style="opacity:0.45;">&rsaquo;</span>`;
-      }).join(' ');
+    const tail = visibleStack.slice(-5);
+    const offset = visibleStack.length - tail.length;
+    bar.innerHTML = tail.map((it, i) => {
+      const realIdx = offset + i;
+      const isLast = i === tail.length - 1;
+      return isLast
+        ? `<strong>${esc(it.label)}</strong>`
+        : `<button type="button" class="acct-link-btn" style="font-size:0.74rem;" onclick="drilldownJumpTo(${realIdx})">${esc(it.label)}</button> <span style="opacity:0.45;">&rsaquo;</span>`;
+    }).join(' ');
     bar.style.display = 'flex';
   }
 
-  function _pushCrumb(tabId, label) {
+  function _pushCrumb(tabId, label, accountName) {
     if (_suppressPush || window._suppressBreadcrumbPush) return;
-    const top = _navStack[_navStack.length - 1];
-    if (top && top.tabId === tabId && top.label === label) return;
-    _navStack.push({ tabId, label });
-    if (_navStack.length > 12) _navStack.shift();
+    const cur = _navIndex >= 0 ? _navStack[_navIndex] : null;
+    if (cur && cur.tabId === tabId && cur.label === label && (cur.accountName || '') === (accountName || '')) return;
+    // Visiting a new view truncates any forward history (standard browser Back/Forward behavior)
+    if (_navIndex < _navStack.length - 1) {
+      _navStack.length = _navIndex + 1;
+    }
+    _navStack.push({ tabId, label, accountName: accountName || '' });
+    if (_navStack.length > 20) {
+      _navStack.shift();
+    }
+    _navIndex = _navStack.length - 1;
     _renderBreadcrumb();
   }
 
   window.drilldownJumpTo = function (idx) {
     const target = _navStack[idx];
     if (!target) return;
-    _navStack.length = idx + 1;
+    _navIndex = idx;
     _suppressPush = true;
     try {
-      if (typeof window.showTab === 'function') window.showTab(target.tabId);
+      if ((target.tabId === 'account-statement' || target.tabId === 'bank-account') && target.accountName && typeof window.openBankAccount === 'function') {
+        window.openBankAccount(target.accountName);
+      } else if (typeof window.showTab === 'function') {
+        window.showTab(target.tabId);
+      }
     } finally {
       _suppressPush = false;
       _renderBreadcrumb();
     }
   };
   window.drilldownGoBack = function () {
-    if (_navStack.length < 2) return;
-    drilldownJumpTo(_navStack.length - 2);
+    if (_navIndex <= 0) return;
+    drilldownJumpTo(_navIndex - 1);
+  };
+  window.drilldownGoForward = function () {
+    if (_navIndex < 0 || _navIndex >= _navStack.length - 1) return;
+    drilldownJumpTo(_navIndex + 1);
   };
 
   // Keyboard navigation index (reset on showTab)
   let _kbRowIdx = -1;
 
-  // Wrap showTab & openBankAccount lightly to populate the breadcrumb stack
+  // Wrap showTab & openBankAccount lightly to populate the Back/Forward stack
   const _origShowTab = window.showTab;
   if (typeof _origShowTab === 'function') {
     window.showTab = function (tabId, btn) {
       _kbRowIdx = -1;
       document.querySelectorAll('.kb-row-focus').forEach((r) => r.classList.remove('kb-row-focus'));
       _origShowTab.call(this, tabId, btn);
-      _pushCrumb(tabId, TAB_LABELS[tabId] || tabId);
+      // openBankAccount pushes the rich account-name crumb itself; skip raw 'account-statement'
+      if (tabId !== 'account-statement') {
+        _pushCrumb(tabId, TAB_LABELS[tabId] || tabId);
+      }
     };
   }
   const _origOpenBankAccount = window.openBankAccount;
   if (typeof _origOpenBankAccount === 'function') {
     window.openBankAccount = function (acct) {
       _origOpenBankAccount.call(this, acct);
-      _pushCrumb('bank-account', String(acct || 'Statement').slice(0, 28));
+      const shortLbl = (typeof window.shortAccountName === 'function' ? window.shortAccountName(acct) : '') || String(acct || 'Statement');
+      _pushCrumb('account-statement', String(shortLbl).slice(0, 28), String(acct || ''));
     };
   }
   _pushCrumb('dashboard', 'Home');
@@ -346,7 +388,7 @@
           <div style="display:flex;justify-content:space-between;"><span>Next / Prev Row</span><span><kbd>j</kbd> / <kbd>k</kbd></span></div>
           <div style="display:flex;justify-content:space-between;"><span>Open Highlighted Row</span><kbd>Enter</kbd></div>
           <div style="display:flex;justify-content:space-between;"><span>New Transaction</span><kbd>n</kbd></div>
-          <div style="display:flex;justify-content:space-between;"><span>Go Back (Breadcrumb)</span><kbd>Alt+&larr;</kbd></div>
+          <div style="display:flex;justify-content:space-between;"><span>Go Back / Forward</span><span><kbd>Alt+&larr;</kbd> / <kbd>Alt+&rarr;</kbd></span></div>
           <div style="display:flex;justify-content:space-between;"><span>Close Modal / Menu</span><kbd>Esc</kbd></div>
           <div style="display:flex;justify-content:space-between;"><span>Toggle This Help</span><kbd>?</kbd></div>
         </div>
@@ -362,6 +404,11 @@
     if (ev.altKey && ev.key === 'ArrowLeft') {
       ev.preventDefault();
       window.drilldownGoBack();
+      return;
+    }
+    if (ev.altKey && ev.key === 'ArrowRight') {
+      ev.preventDefault();
+      window.drilldownGoForward();
       return;
     }
     if (typing || ev.ctrlKey || ev.metaKey) return;

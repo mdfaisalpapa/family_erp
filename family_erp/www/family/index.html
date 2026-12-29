@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=25">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=26">
 </head>
 <body>
   <div id="portal-offline-banner" class="offline-banner" role="status" aria-live="polite" style="display:none;">You're offline &mdash; showing cached view. Changes require a connection.</div>
@@ -43,6 +43,14 @@
     <!-- Top Bar (Sleek 56px Bookkeeping Header) -->
     <header class="top-bar">
       <div class="brand-section">
+        <div class="top-nav-history" role="group" aria-label="Navigation history">
+          <button type="button" id="top-nav-back-btn" class="icon-btn top-nav-hist-btn" onclick="drilldownGoBack()" title="Back" aria-label="Back" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
+          <button type="button" id="top-nav-fwd-btn" class="icon-btn top-nav-hist-btn" onclick="drilldownGoForward()" title="Forward" aria-label="Forward" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+        </div>
         <div class="brand-icon">{{ (selected_company or 'F')[:1] }}</div>
         <div class="brand-text">
           <h1>{{ selected_company }}</h1>
@@ -1351,7 +1359,6 @@
       <div class="panel-card">
         <div class="panel-header" style="flex-wrap: wrap; gap: 0.65rem;">
           <div style="display: flex; align-items: center; gap: 0.75rem; min-width: 0; flex-wrap: wrap;">
-            <button type="button" class="btn btn-outline" onclick="closeBankAccountPanel()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
             <div style="min-width: 0;">
               <div style="font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 700;">Account Statement</div>
               <h3 id="aqd-title" class="panel-title" style="margin-top: 0.1rem; word-break: break-word;">-</h3>
@@ -1717,7 +1724,6 @@
       <div class="panel-card settings-modal-card">
       <div class="settings-modal-head">
         <div style="display: flex; align-items: center; gap: 0.75rem;">
-          <button type="button" class="btn btn-outline" onclick="closeSettingsModal()" style="padding: 0.35rem 0.75rem; font-size: 0.82rem;">&larr; Back</button>
           <h3 id="settings-modal-title" style="margin: 0; font-size: 1.1rem; font-weight: 700;">Portal Settings</h3>
         </div>
       </div>
@@ -13256,7 +13262,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
