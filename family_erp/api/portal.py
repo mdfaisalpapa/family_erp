@@ -4749,6 +4749,13 @@ from family_erp.api.tneb import (  # noqa: F401
 	get_tneb_readings,
 )
 
+from family_erp.api.advisory import (  # noqa: F401
+	get_home_advisories,
+	dismiss_home_advisory,
+	restore_home_advisories,
+	set_advisory_tax_regime,
+)
+
 
 @frappe.whitelist()
 def get_ledger_version():

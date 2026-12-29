@@ -591,3 +591,21 @@ class TestNewFeatures(unittest.TestCase):
 			self.assertEqual(mh["linked_value"], 50000.0)
 			self.assertEqual(mh["unlinked_value"], 20000.0)
 			self.assertEqual(mh["combined_net_worth"], 120000.0)
+
+	def test_advisory_tax_regime_comparison(self):
+		from family_erp.api.advisory import _compute_regime_advice, _tax_new_regime, _tax_old_regime
+
+		# Under 12L taxable in New Regime -> zero tax via Sec 87A rebate
+		self.assertEqual(_tax_new_regime(1200000), 0.0)
+		# Above 12L marginal relief kicks in
+		self.assertAlmostEqual(_tax_new_regime(1210000), 10400.0, places=2)
+		# Old Regime <= 5L -> zero tax via 87A rebate
+		self.assertEqual(_tax_old_regime(500000), 0.0)
+
+		rec_new = _compute_regime_advice({"total_income": 1200000, "total_deductions_eligible": 150000})
+		self.assertEqual(rec_new["recommended"], "New")
+		self.assertEqual(rec_new["tax_new"], 0.0)
+		self.assertGreater(rec_new["tax_old"], 0.0)
+
+		rec_old = _compute_regime_advice({"total_income": 2500000, "total_deductions_eligible": 750000})
+		self.assertEqual(rec_old["recommended"], "Old")
