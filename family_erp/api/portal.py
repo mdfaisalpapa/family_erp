@@ -67,11 +67,17 @@ _PROPERTY_EXP_PATTERNS = (
 )
 
 
-def _get_property_match_index(company=None):
+def _get_property_match_index(company=None, companies=None):
 	cc_map = {}
 	name_map = {}
 	id_map = {}
-	prop_filters = {"owner_company": company} if company else {}
+	if companies:
+		clean_cos = [c for c in companies if c]
+		prop_filters = {"owner_company": ["in", clean_cos]} if clean_cos else {}
+	elif company:
+		prop_filters = {"owner_company": company}
+	else:
+		prop_filters = {}
 	try:
 		props = frappe.get_all(
 			"Property",
@@ -403,7 +409,25 @@ def _hydrate_je_list(je_rows):
 		if ft.counterparty_journal_entry:
 			ft_map[ft.counterparty_journal_entry] = ft
 
-	prop_idx = _get_property_match_index(company=company)
+	je_companies = {
+		(je.get("company") if isinstance(je, dict) else getattr(je, "company", None))
+		for je in je_rows
+	}
+	je_companies.discard(None)
+	je_companies.discard("")
+	if not je_companies and je_names:
+		try:
+			je_companies = set(
+				frappe.get_all(
+					"Journal Entry",
+					filters={"name": ["in", je_names]},
+					pluck="company",
+					distinct=True,
+				)
+			)
+		except Exception:
+			je_companies = set()
+	prop_idx = _get_property_match_index(companies=list(je_companies) if je_companies else None)
 
 	return [
 		_infer_je_details(je, jea_by_parent.get(je.name, []), att_map.get(je.name, 0), ft_map.get(je.name), prop_idx=prop_idx)
