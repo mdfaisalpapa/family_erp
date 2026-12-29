@@ -1,6 +1,6 @@
 {
  "actions": [],
- "autoname": "field:template_key",
+ "autoname": "hash",
  "creation": "2026-12-29 08:26:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
@@ -21,7 +21,7 @@
    "in_list_view": 1,
    "label": "Template Key",
    "reqd": 1,
-   "unique": 1
+   "search_index": 1
   },
   {
    "fieldname": "label",
@@ -74,7 +74,7 @@
  "modified_by": "Administrator",
  "module": "Family ERP",
  "name": "Statement Parser Template",
- "naming_rule": "By fieldname",
+ "naming_rule": "By script",
  "owner": "Administrator",
  "permissions": [
   {

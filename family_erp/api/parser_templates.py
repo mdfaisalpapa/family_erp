@@ -21,12 +21,19 @@ from family_erp.tasks.parsers.engine import (
 from family_erp.utils.family_group import get_family_group_for_company, is_group_head
 
 
+def _is_sm(user=None):
+	u = user or frappe.session.user
+	if not u or u == "Guest":
+		return False
+	return u == "Administrator" or "System Manager" in set(frappe.get_roles(u))
+
+
 def _require_template_editor(family_group=None):
 	"""Allow System Manager (global or any group) or Group Head (strictly their own group)."""
 	user = frappe.session.user
 	if not user or user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
-	if user == "Administrator" or "System Manager" in set(frappe.get_roles(user)):
+	if _is_sm(user):
 		return True, family_group
 	company, _cw = resolve_portal_company()
 	fg = get_family_group_for_company(company)
@@ -37,12 +44,70 @@ def _require_template_editor(family_group=None):
 	return False, fg.name
 
 
+def _find_existing_template_doc(name=None, key=None, family_group=None):
+	"""Lookup a `Statement Parser Template` by exact doc name, or by `(template_key, family_group)`."""
+	if name and frappe.db.exists("Statement Parser Template", name):
+		return frappe.get_doc("Statement Parser Template", name)
+	if not key:
+		return None
+	target_fg = (family_group or "").strip()
+	# Exact composite name match
+	comp_name = f"{target_fg or 'global'}::{key}"
+	if frappe.db.exists("Statement Parser Template", comp_name):
+		return frappe.get_doc("Statement Parser Template", comp_name)
+	# Legacy single-field autoname or matching row by (template_key, family_group)
+	rows = frappe.get_all(
+		"Statement Parser Template",
+		filters={"template_key": key},
+		fields=["name", "family_group"],
+		ignore_permissions=True,
+	)
+	for r in rows:
+		if (r.get("family_group") or "").strip() == target_fg:
+			return frappe.get_doc("Statement Parser Template", r["name"])
+	return None
+
+
+def _authorize_preview_file(file_url, is_sm, target_group):
+	"""Verify caller has read access to `file_url` and it is a PDF inside their scope."""
+	clean_url = str(file_url or "").strip()
+	if not clean_url:
+		frappe.throw(_("Invalid file_url."))
+	if not frappe.db.exists("File", {"file_url": clean_url}):
+		frappe.throw(_("File not found."), frappe.DoesNotExistError)
+	fdoc = frappe.get_doc("File", {"file_url": clean_url})
+	fname = (fdoc.file_name or clean_url).lower()
+	if not fname.endswith(".pdf"):
+		frappe.throw(_("Only PDF files are supported for parser previews."))
+	user = frappe.session.user
+	if not is_sm:
+		# Must be readable by the current user via Frappe permissions (or owned by them)
+		if fdoc.owner != user and not frappe.has_permission("File", ptype="read", doc=fdoc, user=user):
+			frappe.throw(_("You do not have permission to read this file."), frappe.PermissionError)
+		# If attached to a tenant-scoped document, verify its group matches the caller's group
+		if fdoc.attached_to_doctype and fdoc.attached_to_name:
+			att_dt = fdoc.attached_to_doctype
+			if att_dt in ("Email Statement Log", "Statement Email Rule") and frappe.db.exists(att_dt, fdoc.attached_to_name):
+				att_fg = frappe.db.get_value(att_dt, fdoc.attached_to_name, "family_group")
+				if att_fg and target_group and att_fg != target_group:
+					frappe.throw(_("You do not have permission to read this file."), frappe.PermissionError)
+			elif fdoc.owner != user:
+				# Reject files attached to unrelated doctypes owned by other users
+				frappe.throw(_("You do not have permission to preview this file."), frappe.PermissionError)
+	content = fdoc.get_content()
+	if isinstance(content, str):
+		return content.encode("utf-8"), fdoc.file_name or clean_url
+	return bytes(content), fdoc.file_name or clean_url
+
+
 @frappe.whitelist()
 def list_parser_templates():
 	"""List built-in JSON parser configs plus visible custom `Statement Parser Template` docs."""
 	company, _cw = resolve_portal_company()
 	fg = get_family_group_for_company(company)
 	fg_name = fg.name if fg else None
+	is_sm = _is_sm()
+	can_head_edit = bool(fg and is_group_head(frappe.session.user, fg))
 
 	templates = []
 	seen_keys = set()
@@ -52,22 +117,25 @@ def list_parser_templates():
 		rows = frappe.get_all(
 			"Statement Parser Template",
 			fields=["name", "template_key", "label", "family_group", "mode", "is_active", "config_json", "description"],
-			order_by="template_key asc",
+			order_by="template_key asc, family_group desc",
+			ignore_permissions=True,
 		)
-		is_sm = "System Manager" in set(frappe.get_roles(frappe.session.user))
 		for r in rows:
-			if r.family_group and not is_sm and r.family_group != fg_name:
+			r_fg = (r.family_group or "").strip()
+			if r_fg and not is_sm and r_fg != fg_name:
 				continue
 			seen_keys.add(r.template_key)
+			can_edit = is_sm or (can_head_edit and bool(r_fg) and r_fg == fg_name)
 			templates.append(
 				{
 					"name": r.name,
 					"key": r.template_key,
 					"label": r.label,
 					"mode": r.mode,
-					"family_group": r.family_group or "",
+					"family_group": r_fg,
 					"is_active": int(r.is_active or 0),
 					"source": "custom",
+					"can_edit": can_edit,
 					"description": r.description or "",
 					"config_json": r.config_json or "",
 				}
@@ -87,12 +155,13 @@ def list_parser_templates():
 				"family_group": "",
 				"is_active": 1,
 				"source": "builtin",
+				"can_edit": False,
 				"description": "Built-in JSON parser config",
 				"config_json": json.dumps(cfg, indent=2),
 			}
 		)
 
-	templates.sort(key=lambda x: (0 if x["source"] == "custom" else 1, x["key"]))
+	templates.sort(key=lambda x: (0 if x["source"] == "custom" else 1, x["key"], x["family_group"]))
 	return {"ok": True, "templates": templates}
 
 
@@ -104,21 +173,22 @@ def save_parser_template(template_data):
 		frappe.throw(_("Invalid template payload."))
 
 	is_sm, target_group = _require_template_editor((data.get("family_group") or "").strip() or None)
+	doc_name = str(data.get("name") or "").strip()
 	key = str(data.get("template_key") or data.get("key") or "").strip().lower()
 	label = str(data.get("label") or "").strip()
 	raw_cfg = data.get("config_json")
 	if isinstance(raw_cfg, dict):
 		raw_cfg = json.dumps(raw_cfg, indent=2)
-	ok, errors = validate_parser_config(raw_cfg)
+	ok, errors = validate_parser_config(raw_cfg, allow_post_hook=False)
 	if not ok:
 		frappe.throw(_("Invalid parser config: {0}").format("; ".join(errors)))
 
 	cfg_obj = json.loads(raw_cfg)
 	mode = cfg_obj.get("mode") or data.get("mode") or "line_regex"
 
-	if frappe.db.exists("Statement Parser Template", key):
-		doc = frappe.get_doc("Statement Parser Template", key)
-		if not is_sm and doc.family_group != target_group:
+	doc = _find_existing_template_doc(name=doc_name or None, key=key, family_group=target_group)
+	if doc:
+		if not is_sm and (doc.family_group or "").strip() != (target_group or ""):
 			frappe.throw(_("Cannot overwrite a global or another group's parser template."), frappe.PermissionError)
 	else:
 		doc = frappe.new_doc("Statement Parser Template")
@@ -138,12 +208,16 @@ def save_parser_template(template_data):
 @frappe.whitelist(methods=["POST"])
 def delete_parser_template(name):
 	"""Delete a custom `Statement Parser Template` (never touches built-in JSON files)."""
-	clean = str(name or "").strip().lower()
-	if not clean or not frappe.db.exists("Statement Parser Template", clean):
+	clean = str(name or "").strip()
+	if not clean:
+		frappe.throw(_("Template name is required."))
+	company, _cw = resolve_portal_company()
+	fg = get_family_group_for_company(company)
+	doc = _find_existing_template_doc(name=clean, key=clean.lower(), family_group=fg.name if fg else None)
+	if not doc:
 		frappe.throw(_("Custom parser template '{0}' not found.").format(clean), frappe.DoesNotExistError)
-	doc = frappe.get_doc("Statement Parser Template", clean)
-	is_sm, target_group = _require_template_editor(doc.family_group or None)
-	if not is_sm and doc.family_group != target_group:
+	is_sm, target_group = _require_template_editor((doc.family_group or "").strip() or None)
+	if not is_sm and (doc.family_group or "").strip() != (target_group or ""):
 		frappe.throw(_("Cannot delete a global or another group's parser template."), frappe.PermissionError)
 	frappe.delete_doc("Statement Parser Template", doc.name, ignore_permissions=True)
 	return {"ok": True, "deleted": doc.name}
@@ -151,9 +225,9 @@ def delete_parser_template(name):
 
 @frappe.whitelist(methods=["POST"])
 def test_parser_config(config_json, sample_text="", file_url="", password=""):
-	"""Dry-run a JSON parser config against pasted text or an uploaded sample PDF."""
-	_require_template_editor()
-	ok, errors = validate_parser_config(config_json)
+	"""Dry-run a JSON parser config against pasted text or an authorized sample PDF."""
+	is_sm, target_group = _require_template_editor()
+	ok, errors = validate_parser_config(config_json, allow_post_hook=False)
 	if not ok:
 		return {"ok": False, "errors": errors, "rows": [], "count": 0}
 	cfg = frappe.parse_json(config_json) if isinstance(config_json, str) else config_json
@@ -161,9 +235,8 @@ def test_parser_config(config_json, sample_text="", file_url="", password=""):
 	pages_text = []
 	if file_url:
 		import pdfplumber
-		from family_erp.tasks.email_statements import _resolve_file_bytes
 
-		raw_bytes, _fname = _resolve_file_bytes(file_url)
+		raw_bytes, _fname = _authorize_preview_file(file_url, is_sm=is_sm, target_group=target_group)
 		with pdfplumber.open(io.BytesIO(raw_bytes), password=(password or None)) as pdf:
 			pages_text = [(p.extract_text() or "") for p in pdf.pages]
 	elif sample_text:
@@ -181,7 +254,7 @@ def test_parser_config(config_json, sample_text="", file_url="", password=""):
 		name="preview",
 	)
 	meta = {}
-	rows = extract_rows_with_config(pages_text, dummy_rule, {}, cfg, meta=meta)
+	rows = extract_rows_with_config(pages_text, dummy_rule, {}, cfg, meta=meta, allow_post_hook=False)
 	cc_meta = extract_cc_meta_from_config(pages_text)
 	return {
 		"ok": True,

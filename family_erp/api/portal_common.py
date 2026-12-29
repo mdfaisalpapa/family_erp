@@ -135,16 +135,21 @@ def require_system_manager(msg=None):
 
 
 def require_rules_manager(msg=None):
-	"""Allows System Manager OR a write-enabled Family Portal User on their Family Group's primary company.
-	Blocks Guest, read-only Family Viewer, and non-primary family company users from global rules."""
+	"""Allows System Manager OR a write-enabled Family Portal User on their Family Group's primary
+	company (or a Group Head managing a consenting member company of their own group).
+	Blocks Guest, read-only Family Viewer, and non-Head member company users from group rules."""
 	company, can_write = resolve_portal_company()
-	roles = set(frappe.get_roles(frappe.session.user))
+	user = frappe.session.user
+	roles = set(frappe.get_roles(user))
 	if "System Manager" in roles:
 		return company
-	from family_erp.utils.family_group import get_group_primary_company
+	from family_erp.utils.family_group import get_family_group_for_company, get_group_primary_company, is_group_head
 
 	primary_company = get_group_primary_company(company=company)
 	if can_write and primary_company and company == primary_company:
+		return company
+	fg = get_family_group_for_company(company)
+	if can_write and fg and is_group_head(user, fg):
 		return company
 	frappe.throw(
 		_(msg or "Only System Managers or the primary household administrator can access automation rules."),

@@ -186,21 +186,37 @@ def get_head_manageable_companies(user):
 			continue
 		if fg.primary_company and fg.primary_company not in out:
 			out.append(fg.primary_company)
-		# Companies with explicit member rows respect `can_head_manage`
-		member_consent = {}
+		# Track ALL companies that have ever had a member row (including Revoked).
+		# A mapped company with a Revoked member (or any Active member who revoked consent)
+		# must NOT become Head-manageable through the unconsented fallback.
+		member_rows_by_company = {}
 		for mb in fg.members or []:
-			if mb.company and mb.status == "Active":
-				member_consent[mb.company] = bool(mb.can_head_manage)
+			if mb.company:
+				member_rows_by_company.setdefault(mb.company, []).append(mb)
+
+		def _company_has_consent(comp):
+			rows = member_rows_by_company.get(comp)
+			if not rows:
+				# Mapped company with no member rows defaults to allowed
+				return True
+			active_rows = [r for r in rows if r.status == "Active"]
+			if not active_rows:
+				# All member rows are Revoked/inactive -> deny Head management
+				return False
+			# Require consent across active member rows for that company
+			return all(bool(r.can_head_manage) for r in active_rows)
+
 		for m in fg.company_mappings or []:
 			fc = m.family_company
 			if not fc or fc in out:
 				continue
-			# If a member row exists for fc, require explicit consent; mapped company without user defaults allowed
-			if fc in member_consent and not member_consent[fc]:
+			if not _company_has_consent(fc):
 				continue
 			out.append(fc)
-		for comp, allowed in member_consent.items():
-			if allowed and comp not in out:
+		for comp in member_rows_by_company:
+			if comp in out:
+				continue
+			if _company_has_consent(comp):
 				out.append(comp)
 	return out
 

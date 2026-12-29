@@ -17,9 +17,73 @@ from frappe.utils import cint, today
 from family_erp.utils.family_group import (
 	get_family_group_for_company,
 	get_family_group_for_user,
+	get_family_groups_for_user,
 	get_head_manageable_companies,
 	is_group_head,
 )
+
+
+def _resolve_user_group(user, family_group=None):
+	"""Resolve an active Family Group for `user`, validating explicit `family_group` membership."""
+	if not user or user == "Guest":
+		frappe.throw(_("Authentication required."), frappe.PermissionError)
+	req = str(family_group or "").strip()
+	if req:
+		allowed = get_family_groups_for_user(user=user)
+		if req not in allowed:
+			frappe.throw(_("You do not belong to Family Group '{0}'.").format(req), frappe.PermissionError)
+		return frappe.get_doc("Family Group", req)
+	return get_family_group_for_user(user=user)
+
+
+def _install_starter_rules_for_group(fg):
+	"""Idempotently install starter Indian bank/CC/UPI/Groww tagging rules for `fg`."""
+	rg_title = f"Starter India Pack - {fg.name}"
+	if frappe.db.exists("Family Rule Group", {"title": rg_title, "family_group": fg.name}):
+		rg_name = frappe.db.get_value("Family Rule Group", {"title": rg_title, "family_group": fg.name}, "name")
+	elif frappe.db.exists("Family Rule Group", rg_title):
+		existing_fg = frappe.db.get_value("Family Rule Group", rg_title, "family_group")
+		if existing_fg and existing_fg != fg.name:
+			frappe.throw(_("Rule group name collision detected."), frappe.PermissionError)
+		rg_name = rg_title
+	else:
+		rg = frappe.new_doc("Family Rule Group")
+		rg.title = rg_title
+		rg.family_group = fg.name
+		rg.sort_order = 50
+		rg.is_active = 1
+		rg.description = "Starter Indian bank, UPI, CC, utility, and Groww tagging rules."
+		rg.flags.ignore_permissions = True
+		rg.insert()
+		rg_name = rg.name
+
+	created = 0
+	for idx, spec in enumerate(STARTER_INDIA_RULES, start=1):
+		if frappe.db.exists(
+			"Family Automation Rule",
+			{"title": spec["title"], "rule_group": rg_name, "family_group": fg.name},
+		):
+			continue
+		rule = frappe.new_doc("Family Automation Rule")
+		rule.title = spec["title"]
+		rule.rule_group = rg_name
+		rule.family_group = fg.name
+		rule.sort_order = idx * 10
+		rule.is_active = 1
+		rule.match_all = spec["match_all"]
+		rule.stop_processing = 0
+		for t in spec["triggers"]:
+			rule.append("triggers", t)
+		for a in spec["actions"]:
+			rule.append("actions", a)
+		rule.flags.ignore_permissions = True
+		rule.insert()
+		created += 1
+
+	from family_erp.utils.rules_engine import clear_rules_cache
+
+	clear_rules_cache(family_group=fg.name)
+	return {"ok": True, "rule_group": rg_name, "created": created, "total_templates": len(STARTER_INDIA_RULES)}
 
 
 def _ensure_clearing_account(company, account_name, root_type, account_type=""):
@@ -218,12 +282,12 @@ STARTER_INDIA_RULES = (
 
 
 @frappe.whitelist()
-def get_my_family_group():
+def get_my_family_group(family_group=None):
 	"""Return the authenticated user's active Family Group (invite_code visible to Head only)."""
 	user = frappe.session.user
 	if not user or user == "Guest":
 		frappe.throw(_("Authentication required."), frappe.PermissionError)
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg:
 		return {"ok": True, "group": None}
 	return {"ok": True, "group": _serialize_group(fg, user)}
@@ -239,7 +303,7 @@ def get_group_manageable_companies():
 
 
 @frappe.whitelist(methods=["POST"])
-def create_family_group(group_name, head_company_name=None, default_currency="INR"):
+def create_family_group(group_name, head_company_name=None, default_currency="INR", install_starter_rules=0):
 	"""Create a new Family Group with the caller as Head (SaaS self-service onboarding)."""
 	user = frappe.session.user
 	if not user or user == "Guest":
@@ -280,7 +344,14 @@ def create_family_group(group_name, head_company_name=None, default_currency="IN
 	fg.invite_code = secrets.token_urlsafe(12)
 	fg.flags.ignore_permissions = True
 	fg.insert()
-	return {"ok": True, "group": _serialize_group(fg, user)}
+
+	starter_result = None
+	if cint(install_starter_rules):
+		starter_result = _install_starter_rules_for_group(fg)
+	res = {"ok": True, "group": _serialize_group(fg, user)}
+	if starter_result is not None:
+		res["starter_rules"] = starter_result
+	return res
 
 
 @frappe.whitelist(methods=["POST"])
@@ -301,8 +372,8 @@ def join_family_group(invite_code, member_company_name=None, can_head_manage=1):
 		frappe.throw(_("Invalid or disabled invite code."), frappe.PermissionError)
 
 	fg = frappe.get_doc("Family Group", gname)
-	existing_member = next((mb for mb in (fg.members or []) if mb.user == user and mb.status == "Active"), None)
-	if existing_member:
+	existing_active = next((mb for mb in (fg.members or []) if mb.user == user and mb.status == "Active"), None)
+	if existing_active:
 		return {"ok": True, "already_member": True, "group": _serialize_group(fg, user)}
 
 	user_cos = frappe.get_all(
@@ -325,6 +396,10 @@ def join_family_group(invite_code, member_company_name=None, can_head_manage=1):
 	if member_co == fg.primary_company:
 		frappe.throw(_("Cannot join as member using the Head company."))
 
+	existing_fg = get_family_group_for_company(member_co)
+	if existing_fg and existing_fg.name != fg.name:
+		frappe.throw(_("Company '{0}' already belongs to another active Family Group.").format(member_co), frappe.PermissionError)
+
 	_grant_company_user_perm(user, member_co, role_name="Family Portal User")
 
 	# Auto-create paired inter-company clearing accounts & mapping if not already mapped
@@ -340,27 +415,36 @@ def join_family_group(invite_code, member_company_name=None, can_head_manage=1):
 			},
 		)
 
-	fg.append(
-		"members",
-		{
-			"user": user,
-			"company": member_co,
-			"display_name": frappe.db.get_value("User", user, "full_name") or user,
-			"role": "Member Editor",
-			"status": "Active",
-			"can_head_manage": 1 if cint(can_head_manage) else 0,
-			"joined_on": today(),
-		},
-	)
+	# Reactivate a previously revoked row for this user instead of creating duplicates
+	existing_revoked = next((mb for mb in (fg.members or []) if mb.user == user and mb.status != "Active"), None)
+	if existing_revoked:
+		existing_revoked.company = member_co
+		existing_revoked.display_name = frappe.db.get_value("User", user, "full_name") or user
+		existing_revoked.status = "Active"
+		existing_revoked.can_head_manage = 1 if cint(can_head_manage) else 0
+		existing_revoked.joined_on = today()
+	else:
+		fg.append(
+			"members",
+			{
+				"user": user,
+				"company": member_co,
+				"display_name": frappe.db.get_value("User", user, "full_name") or user,
+				"role": "Member Editor",
+				"status": "Active",
+				"can_head_manage": 1 if cint(can_head_manage) else 0,
+				"joined_on": today(),
+			},
+		)
 	fg.flags.ignore_permissions = True
 	fg.save()
 	return {"ok": True, "group": _serialize_group(fg, user)}
 
 
 @frappe.whitelist(methods=["POST"])
-def regenerate_group_invite_code(invite_enabled=1):
+def regenerate_group_invite_code(invite_enabled=1, family_group=None):
 	user = frappe.session.user
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg or not is_group_head(user, fg):
 		frappe.throw(_("Only the Group Head can manage invite codes."), frappe.PermissionError)
 	fg.invite_code = secrets.token_urlsafe(12)
@@ -371,10 +455,10 @@ def regenerate_group_invite_code(invite_enabled=1):
 
 
 @frappe.whitelist(methods=["POST"])
-def set_member_consent(can_head_manage, member_user=None):
+def set_member_consent(can_head_manage, member_user=None, family_group=None):
 	"""Allow a member (or Head for revoking self-unmanaged) to toggle `can_head_manage` delegation."""
 	user = frappe.session.user
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg:
 		frappe.throw(_("You do not belong to an active Family Group."), frappe.PermissionError)
 	target_user = str(member_user or user).strip()
@@ -392,10 +476,10 @@ def set_member_consent(can_head_manage, member_user=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def remove_group_member(member_user):
+def remove_group_member(member_user, family_group=None):
 	"""Revoke a member's access from the Family Group without deleting any accounting records."""
 	user = frappe.session.user
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg or not is_group_head(user, fg):
 		frappe.throw(_("Only the Group Head can remove members."), frappe.PermissionError)
 	target = str(member_user or "").strip()
@@ -412,10 +496,10 @@ def remove_group_member(member_user):
 
 
 @frappe.whitelist(methods=["POST"])
-def update_family_group_settings(group_name=None, invite_enabled=None, statement_email_account=None):
+def update_family_group_settings(group_name=None, invite_enabled=None, statement_email_account=None, family_group=None):
 	"""Allow Group Head to update group display name, invite toggle, or inbound email account."""
 	user = frappe.session.user
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg or not is_group_head(user, fg):
 		frappe.throw(_("Only the Group Head can update group settings."), frappe.PermissionError)
 	if group_name is not None:
@@ -436,51 +520,10 @@ def update_family_group_settings(group_name=None, invite_enabled=None, statement
 
 
 @frappe.whitelist(methods=["POST"])
-def install_starter_rule_pack():
+def install_starter_rule_pack(family_group=None):
 	"""Idempotently install starter Indian bank/CC/UPI/Groww tagging rules for the caller's Family Group."""
 	user = frappe.session.user
-	fg = get_family_group_for_user(user=user)
+	fg = _resolve_user_group(user, family_group=family_group)
 	if not fg or not is_group_head(user, fg):
 		frappe.throw(_("Only the Group Head can install starter rules."), frappe.PermissionError)
-
-	rg_title = f"Starter India Pack - {fg.name}"
-	if frappe.db.exists("Family Rule Group", rg_title):
-		rg_name = rg_title
-	else:
-		rg = frappe.new_doc("Family Rule Group")
-		rg.title = rg_title
-		rg.family_group = fg.name
-		rg.sort_order = 50
-		rg.is_active = 1
-		rg.description = "Starter Indian bank, UPI, CC, utility, and Groww tagging rules."
-		rg.flags.ignore_permissions = True
-		rg.insert()
-		rg_name = rg.name
-
-	created = 0
-	for idx, spec in enumerate(STARTER_INDIA_RULES, start=1):
-		if frappe.db.exists(
-			"Family Automation Rule",
-			{"title": spec["title"], "rule_group": rg_name, "family_group": fg.name},
-		):
-			continue
-		rule = frappe.new_doc("Family Automation Rule")
-		rule.title = spec["title"]
-		rule.rule_group = rg_name
-		rule.family_group = fg.name
-		rule.sort_order = idx * 10
-		rule.is_active = 1
-		rule.match_all = spec["match_all"]
-		rule.stop_processing = 0
-		for t in spec["triggers"]:
-			rule.append("triggers", t)
-		for a in spec["actions"]:
-			rule.append("actions", a)
-		rule.flags.ignore_permissions = True
-		rule.insert()
-		created += 1
-
-	from family_erp.utils.rules_engine import clear_rules_cache
-
-	clear_rules_cache(family_group=fg.name)
-	return {"ok": True, "rule_group": rg_name, "created": created, "total_templates": len(STARTER_INDIA_RULES)}
+	return _install_starter_rules_for_group(fg)

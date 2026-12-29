@@ -133,6 +133,119 @@ class TestTenantIsolation(unittest.TestCase):
 				"Group A",
 				label="automation rule",
 			)
+			# Blank family_group must fail closed for tenant-scoped caller
+			with self.assertRaises(frappe.PermissionError):
+				portal_rules._assert_doc_in_group(
+					SimpleNamespace(family_group=""),
+					"Group A",
+					label="automation rule",
+				)
+			with self.assertRaises(frappe.PermissionError):
+				portal_rules._assert_doc_in_group(
+					SimpleNamespace(family_group=None),
+					"Group A",
+					label="automation rule",
+				)
+
+	def test_revoked_member_not_head_manageable_and_multi_member_consent(self):
+		from family_erp.utils import family_group as fg_mod
+
+		fake_fg = SimpleNamespace(
+			name="Group A",
+			is_active=1,
+			head_user="head@a.com",
+			primary_company="Co Head",
+			company_mappings=[
+				SimpleNamespace(family_company="Co Revoked"),
+				SimpleNamespace(family_company="Co Shared"),
+				SimpleNamespace(family_company="Co Unmanaged"),
+			],
+			members=[
+				SimpleNamespace(user="head@a.com", company="Co Head", role="Head", status="Active", can_head_manage=1),
+				SimpleNamespace(user="rev@a.com", company="Co Revoked", role="Member Editor", status="Revoked", can_head_manage=0),
+				SimpleNamespace(user="m1@a.com", company="Co Shared", role="Member Editor", status="Active", can_head_manage=0),
+				SimpleNamespace(user="m2@a.com", company="Co Shared", role="Member Editor", status="Active", can_head_manage=1),
+			],
+		)
+		mock_frappe = MagicMock()
+		mock_frappe.get_doc.return_value = fake_fg
+		with (
+			patch.object(fg_mod, "frappe", mock_frappe),
+			patch.object(fg_mod, "_group_doctype_ready", return_value=True),
+			patch.object(fg_mod, "get_family_groups_for_user", return_value=["Group A"]),
+		):
+			allowed = fg_mod.get_head_manageable_companies("head@a.com")
+		self.assertIn("Co Head", allowed)
+		self.assertIn("Co Unmanaged", allowed)
+		self.assertNotIn("Co Revoked", allowed)
+		self.assertNotIn("Co Shared", allowed)
+
+	def test_auto_set_family_group_blocks_spoofing(self):
+		import frappe
+		from family_erp.setup import tenant_permissions as tp
+
+		mock_frappe = MagicMock()
+		mock_frappe.PermissionError = frappe.PermissionError
+		mock_frappe._ = lambda s: s
+		mock_frappe.throw.side_effect = lambda msg, exc=None: (_ for _ in ()).throw((exc or frappe.ValidationError)(msg))
+		doc = SimpleNamespace(doctype="Property", owner_company="Co A1", family_group="Group B")
+		with (
+			patch.object(tp, "frappe", mock_frappe),
+			patch.object(tp, "get_family_group_for_company", return_value=SimpleNamespace(name="Group A")),
+		):
+			with self.assertRaises(frappe.PermissionError):
+				tp.auto_set_family_group_on_doc(doc)
+
+	def test_parser_preview_file_authorization(self):
+		import frappe
+		from family_erp.api import parser_templates as pt
+
+		mock_frappe = MagicMock()
+		mock_frappe.PermissionError = frappe.PermissionError
+		mock_frappe.DoesNotExistError = frappe.DoesNotExistError
+		mock_frappe.ValidationError = frappe.ValidationError
+		mock_frappe.session.user = "head_a@test.com"
+		mock_frappe.throw.side_effect = lambda msg, exc=None: (_ for _ in ()).throw((exc or frappe.ValidationError)(msg))
+		mock_frappe.db.exists.return_value = True
+		mock_frappe.has_permission.return_value = False
+		mock_frappe.get_doc.return_value = SimpleNamespace(
+			file_name="stmt.pdf",
+			owner="head_b@test.com",
+			attached_to_doctype="Email Statement Log",
+			attached_to_name="LOG-B1",
+			get_content=lambda: b"%PDF-secret",
+		)
+		mock_frappe.db.get_value.return_value = "Group B"
+
+		with patch.object(pt, "frappe", mock_frappe), patch.object(pt, "_", side_effect=lambda s: s):
+			with self.assertRaises(frappe.PermissionError):
+				pt._authorize_preview_file("/private/files/stmt.pdf", is_sm=False, target_group="Group A")
+
+			# Non-PDF rejected even for System Manager
+			mock_frappe.get_doc.return_value = SimpleNamespace(
+				file_name="secrets.csv",
+				owner="head_b@test.com",
+				attached_to_doctype=None,
+				attached_to_name=None,
+				get_content=lambda: b"a,b",
+			)
+			with self.assertRaises(frappe.ValidationError):
+				pt._authorize_preview_file("/private/files/secrets.csv", is_sm=True, target_group=None)
+
+	def test_require_rules_manager_allows_head_on_member_company(self):
+		from family_erp.api import portal_common as pc
+
+		mock_frappe = MagicMock()
+		mock_frappe.session.user = "head@a.com"
+		mock_frappe.get_roles.return_value = ["Family Portal User"]
+		with (
+			patch.object(pc, "frappe", mock_frappe),
+			patch.object(pc, "resolve_portal_company", return_value=("Co Member", True)),
+			patch("family_erp.utils.family_group.get_group_primary_company", return_value="Co Head"),
+			patch("family_erp.utils.family_group.get_family_group_for_company", return_value=SimpleNamespace(name="Group A")),
+			patch("family_erp.utils.family_group.is_group_head", return_value=True),
+		):
+			self.assertEqual(pc.require_rules_manager(), "Co Member")
 
 	def test_sbi_unipay_no_hardcoded_personal_hints(self):
 		from family_erp.tasks.parsers import sbi_unipay

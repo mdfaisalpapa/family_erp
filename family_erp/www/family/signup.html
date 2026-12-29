@@ -117,7 +117,11 @@
         credentials: 'same-origin',
         body: JSON.stringify(payload || {})
       });
-      const j = await r.json();
+      const text = await r.text();
+      let j = {};
+      try { j = text ? JSON.parse(text) : {}; } catch (_) {
+        throw new Error('Request failed (' + r.status + ')');
+      }
       if (!r.ok || j.exc) {
         let msg = 'Something went wrong.';
         try {
@@ -133,11 +137,9 @@
       try {
         await postApi('create_family_group', {
           group_name: document.getElementById('c-gname').value.trim(),
-          head_company_name: document.getElementById('c-co').value.trim() || null
+          head_company_name: document.getElementById('c-co').value.trim() || null,
+          install_starter_rules: document.getElementById('c-starter').checked ? 1 : 0
         });
-        if (document.getElementById('c-starter').checked) {
-          await postApi('install_starter_rule_pack', {});
-        }
         setMsg('Group created! Redirecting to your portal...', true);
         setTimeout(() => { window.location.href = '/family'; }, 700);
       } catch (e) { setMsg(e.message, false); }

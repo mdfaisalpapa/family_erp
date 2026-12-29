@@ -11,13 +11,17 @@
   let _fgCache = null;
 
   async function _post(method, body) {
-    const res = await fetch('/api/method/family_erp.api.portal.' + method, {
+    const res = await fetch(_apiUrl('/api/method/family_erp.api.portal.' + method), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin',
       body: JSON.stringify(body || {}),
     });
-    const j = await res.json();
+    const text = await res.text();
+    let j = {};
+    try { j = text ? JSON.parse(text) : {}; } catch (_) {
+      throw new Error('Request failed (' + res.status + ')');
+    }
     if (!res.ok || j.exc) {
       let msg = 'Request failed';
       try {
@@ -249,7 +253,7 @@
   window.fgRegenInvite = async function () {
     if (!confirm('Regenerate invite code? The previous invite link will stop working immediately.')) return;
     try {
-      await _post('regenerate_group_invite_code', { invite_enabled: (_fgCache && _fgCache.invite_enabled) ? 1 : 1 });
+      await _post('regenerate_group_invite_code', { invite_enabled: (_fgCache && _fgCache.invite_enabled) ? 1 : 0 });
       toast('Invite code regenerated', 'success');
       loadFamilyGroupTab();
     } catch (e) {

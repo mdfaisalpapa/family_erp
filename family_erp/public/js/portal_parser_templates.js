@@ -7,15 +7,20 @@
   const _apiUrl = _core.apiUrl || ((u) => (typeof window.apiUrl === 'function' ? window.apiUrl(u) : u));
 
   let _tplList = [];
+  let _selectedName = '';
 
   async function _post(method, body) {
-    const r = await fetch('/api/method/family_erp.api.portal.' + method, {
+    const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.' + method), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
       credentials: 'same-origin',
       body: JSON.stringify(body || {}),
     });
-    const j = await r.json();
+    const text = await r.text();
+    let j = {};
+    try { j = text ? JSON.parse(text) : {}; } catch (_) {
+      throw new Error('Request failed (' + r.status + ')');
+    }
     if (!r.ok || j.exc) {
       let msg = 'Request failed';
       try {
@@ -98,15 +103,17 @@
   window.ptSelectTemplate = function (idx) {
     const t = _tplList[idx];
     if (!t) return;
+    _selectedName = t.source === 'custom' && t.can_edit ? (t.name || '') : '';
     document.getElementById('pt-key').value = t.key || '';
     document.getElementById('pt-label').value = t.label || '';
     document.getElementById('pt-mode').value = t.mode || 'line_regex';
     document.getElementById('pt-json').value = t.config_json || '';
-    document.getElementById('pt-del-btn').style.display = t.source === 'custom' ? '' : 'none';
+    document.getElementById('pt-del-btn').style.display = (t.source === 'custom' && t.can_edit) ? '' : 'none';
     document.getElementById('pt-preview').innerHTML = '';
   };
 
   window.ptNewTemplate = function () {
+    _selectedName = '';
     document.getElementById('pt-key').value = '';
     document.getElementById('pt-label').value = '';
     document.getElementById('pt-mode').value = 'line_regex';
@@ -127,6 +134,7 @@
     try {
       await _post('save_parser_template', {
         template_data: {
+          name: _selectedName || undefined,
           template_key: document.getElementById('pt-key').value.trim(),
           label: document.getElementById('pt-label').value.trim(),
           mode: document.getElementById('pt-mode').value,
@@ -142,9 +150,10 @@
 
   window.ptDeleteTemplate = async function () {
     const key = document.getElementById('pt-key').value.trim();
-    if (!key || !confirm('Delete custom parser template "' + key + '"?')) return;
+    const target = _selectedName || key;
+    if (!target || !confirm('Delete custom parser template "' + key + '"?')) return;
     try {
-      await _post('delete_parser_template', { name: key });
+      await _post('delete_parser_template', { name: target });
       toast('Deleted ' + key, 'info');
       openParserTemplatesModal();
     } catch (e) {

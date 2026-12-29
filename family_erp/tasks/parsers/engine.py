@@ -18,6 +18,7 @@ from datetime import datetime
 import json
 import os
 import re
+import string
 
 _CONFIG_DIR = os.path.join(os.path.dirname(__file__), "configs")
 _CONFIG_CACHE = {}
@@ -25,8 +26,16 @@ _CONFIG_CACHE = {}
 ALLOWED_PARSER_MODES = ("line_regex", "multiline_block", "running_balance", "prev_fragment_line")
 MAX_CONFIG_JSON_BYTES = 32 * 1024
 MAX_REGEX_LENGTH = 400
-# Heuristic ReDoS detector: rejects nested quantifiers with unbounded outer repetition like (a+)+, (.*)*, ([a-z]+){2,}
-_REDOS_NESTED_QUANT_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,\s*\})")
+MAX_PATTERNS_COUNT = 25
+# Heuristic ReDoS detectors:
+# 1. Nested quantifiers inside a group repeated by +, *, {m,}, or large {m,n} (n >= 10), outside character classes
+_REDOS_NESTED_QUANT_RE = re.compile(
+	r"\((?:[^()\\\[\]]|\\.|\[[^\]]*\])*[+*](?:[^()\\\[\]]|\\.|\[[^\]]*\])*\)\s*(?:[+*]|\{\d+,\s*\}|\{\d*,\s*[1-9]\d+\})"
+)
+# 2. Repeated group with alternation containing identical or wildcard branches like (a|a)+ or (.*|x)+
+_REDOS_ALT_REPEAT_RE = re.compile(
+	r"\(([^()|]+)\|([^()|]+)(?:\|[^()]+)*\)\s*(?:[+*]|\{\d+(?:,\d*)?\})"
+)
 _REGEX_FIELD_KEYS = (
 	"line_regex",
 	"ref_regex",
@@ -64,23 +73,72 @@ def clear_parser_config_cache(parser_key=None):
 		_CONFIG_CACHE.clear()
 
 
+def _has_unsafe_quantifier(pattern):
+	if _REDOS_NESTED_QUANT_RE.search(pattern):
+		return True
+	for m in _REDOS_ALT_REPEAT_RE.finditer(pattern):
+		a, b = m.group(1).strip(), m.group(2).strip()
+		# Exact duplicate or prefix-overlapping literal/wildcard alternation under repetition
+		if a == b or (a and b and (a.startswith(b) or b.startswith(a))):
+			return True
+		if any(tok in (".*", ".+") for tok in (a, b)):
+			return True
+	return False
+
+
 def _check_safe_regex(pattern, field_label, errors, flag_names=None):
 	if not isinstance(pattern, str) or not pattern.strip():
 		errors.append(f"{field_label} must be a non-empty regex string")
-		return
+		return None
 	if len(pattern) > MAX_REGEX_LENGTH:
 		errors.append(f"{field_label} exceeds max length ({MAX_REGEX_LENGTH})")
-		return
-	if _REDOS_NESTED_QUANT_RE.search(pattern):
-		errors.append(f"{field_label} contains unsafe nested quantifiers (potential ReDoS)")
-		return
+		return None
+	if flag_names is not None:
+		if not isinstance(flag_names, list):
+			errors.append(f"{field_label} flags must be a list")
+			return None
+		bad_flags = [f for f in flag_names if str(f).upper() not in _FLAG_MAP]
+		if bad_flags:
+			errors.append(f"{field_label} has unsupported regex flag(s): {', '.join(map(str, bad_flags))}")
+			return None
+	if _has_unsafe_quantifier(pattern):
+		errors.append(f"{field_label} contains unsafe nested quantifiers or overlapping repeated alternation (potential ReDoS)")
+		return None
 	try:
-		_compile_regex(pattern, flag_names)
+		return _compile_regex(pattern, flag_names)
 	except re.error as exc:
 		errors.append(f"{field_label} failed to compile: {exc}")
+		return None
 
 
-def validate_parser_config(config):
+def _validate_date_template(date_template, known_groups, errors):
+	if not isinstance(date_template, str) or not date_template.strip():
+		errors.append("date_template must be a non-empty string")
+		return
+	if len(date_template) > 80:
+		errors.append("date_template exceeds max length (80)")
+		return
+	fmt = string.Formatter()
+	try:
+		parsed = list(fmt.parse(date_template))
+	except ValueError as exc:
+		errors.append(f"date_template is malformed: {exc}")
+		return
+	for _lit, field_name, format_spec, conversion in parsed:
+		if field_name is None:
+			continue
+		if format_spec or conversion:
+			errors.append("date_template placeholders must not include format specs or conversions")
+			return
+		if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", field_name):
+			errors.append(f"date_template contains invalid placeholder '{field_name}'")
+			return
+		if known_groups and field_name not in known_groups:
+			errors.append(f"date_template placeholder '{{{field_name}}}' is not captured by block_regexes")
+			return
+
+
+def validate_parser_config(config, allow_post_hook=True):
 	"""Validate a JSON parser config dict for schema correctness and safe regex compilation.
 
 	Returns `(ok: bool, errors: list[str])`.
@@ -102,36 +160,87 @@ def validate_parser_config(config):
 	if mode not in ALLOWED_PARSER_MODES:
 		errors.append(f"Unsupported mode '{mode}'. Allowed: {', '.join(ALLOWED_PARSER_MODES)}")
 
-	base_flags = config.get("regex_flags") or []
+	if not allow_post_hook and config.get("post_hook"):
+		errors.append("Custom parser templates may not specify 'post_hook'")
+
+	base_flags = config.get("regex_flags")
+	if base_flags is not None:
+		if not isinstance(base_flags, list):
+			errors.append("regex_flags must be a list")
+			base_flags = []
+		else:
+			bad = [f for f in base_flags if str(f).upper() not in _FLAG_MAP]
+			if bad:
+				errors.append(f"Unsupported regex_flags: {', '.join(map(str, bad))}")
+	else:
+		base_flags = []
+
+	compiled_fields = {}
 	for key in _REGEX_FIELD_KEYS:
 		if config.get(key):
-			_check_safe_regex(config[key], key, errors, base_flags)
+			extra_flags = config.get("ref_flags") if key == "ref_regex" else (config.get("card_no_flags") if key == "card_no_regex" else None)
+			compiled_fields[key] = _check_safe_regex(config[key], key, errors, extra_flags if extra_flags is not None else base_flags)
 
-	for i, pat in enumerate(config.get("line_patterns") or []):
+	# Validate card_no_group bounds
+	card_rx = compiled_fields.get("card_no_regex")
+	if card_rx is not None and config.get("card_no_group") is not None:
+		grp = config.get("card_no_group")
+		if not isinstance(grp, int) or isinstance(grp, bool) or grp < 0 or grp > card_rx.groups:
+			errors.append(f"card_no_group must be an integer between 0 and {card_rx.groups}")
+
+	line_patterns = config.get("line_patterns")
+	if line_patterns is not None and not isinstance(line_patterns, list):
+		errors.append("line_patterns must be a list")
+		line_patterns = []
+	elif line_patterns and len(line_patterns) > MAX_PATTERNS_COUNT:
+		errors.append(f"line_patterns exceeds max count ({MAX_PATTERNS_COUNT})")
+		line_patterns = line_patterns[:MAX_PATTERNS_COUNT]
+	for i, pat in enumerate(line_patterns or []):
 		if not isinstance(pat, dict):
 			errors.append(f"line_patterns[{i}] must be an object")
 			continue
-		_check_safe_regex(pat.get("regex"), f"line_patterns[{i}].regex", errors, pat.get("flags") or base_flags)
+		_check_safe_regex(pat.get("regex"), f"line_patterns[{i}].regex", errors, pat.get("flags") if pat.get("flags") is not None else base_flags)
 
-	for i, spec in enumerate(config.get("ref_regexes") or []):
+	ref_regexes = config.get("ref_regexes")
+	if ref_regexes is not None and not isinstance(ref_regexes, list):
+		errors.append("ref_regexes must be a list")
+		ref_regexes = []
+	elif ref_regexes and len(ref_regexes) > MAX_PATTERNS_COUNT:
+		errors.append(f"ref_regexes exceeds max count ({MAX_PATTERNS_COUNT})")
+		ref_regexes = ref_regexes[:MAX_PATTERNS_COUNT]
+	for i, spec in enumerate(ref_regexes or []):
 		if isinstance(spec, dict):
 			_check_safe_regex(spec.get("regex"), f"ref_regexes[{i}].regex", errors, spec.get("flags"))
 		elif spec is not None:
 			_check_safe_regex(spec, f"ref_regexes[{i}]", errors)
 
-	for i, spec in enumerate(config.get("block_regexes") or []):
+	block_regexes = config.get("block_regexes")
+	block_groups = set()
+	if block_regexes is not None and not isinstance(block_regexes, list):
+		errors.append("block_regexes must be a list")
+		block_regexes = []
+	elif block_regexes and len(block_regexes) > MAX_PATTERNS_COUNT:
+		errors.append(f"block_regexes exceeds max count ({MAX_PATTERNS_COUNT})")
+		block_regexes = block_regexes[:MAX_PATTERNS_COUNT]
+	for i, spec in enumerate(block_regexes or []):
 		if spec is None:
 			continue
+		rx = None
 		if isinstance(spec, dict):
-			_check_safe_regex(spec.get("regex"), f"block_regexes[{i}].regex", errors, spec.get("flags") or base_flags)
+			rx = _check_safe_regex(spec.get("regex"), f"block_regexes[{i}].regex", errors, spec.get("flags") if spec.get("flags") is not None else base_flags)
 		else:
-			_check_safe_regex(spec, f"block_regexes[{i}]", errors, base_flags)
+			rx = _check_safe_regex(spec, f"block_regexes[{i}]", errors, base_flags)
+		if rx is not None:
+			block_groups.update(rx.groupindex.keys())
 
-	if mode == "line_regex" and not config.get("line_regex") and not config.get("line_patterns"):
+	if config.get("date_template") is not None:
+		_validate_date_template(config.get("date_template"), block_groups if mode == "multiline_block" else None, errors)
+
+	if mode == "line_regex" and not config.get("line_regex") and not line_patterns:
 		errors.append("line_regex mode requires 'line_regex' or 'line_patterns'")
-	if mode == "running_balance" and not config.get("line_patterns"):
+	if mode == "running_balance" and not line_patterns:
 		errors.append("running_balance mode requires 'line_patterns'")
-	if mode == "multiline_block" and not config.get("block_regexes"):
+	if mode == "multiline_block" and not block_regexes:
 		errors.append("multiline_block mode requires 'block_regexes'")
 	if mode == "prev_fragment_line" and not config.get("line_regex"):
 		errors.append("prev_fragment_line mode requires 'line_regex'")
@@ -157,6 +266,8 @@ def list_parser_configs():
 
 def _load_db_template_config(parser_key, family_group=None):
 	"""Return active `Statement Parser Template` JSON config (group-private > global), or None."""
+	if not parser_key or str(parser_key).startswith("_"):
+		return None
 	try:
 		import frappe
 
@@ -169,17 +280,24 @@ def _load_db_template_config(parser_key, family_group=None):
 				"config_json",
 			)
 			if raw:
-				return json.loads(raw)
-		rows = frappe.get_all(
+				try:
+					return json.loads(raw)
+				except Exception as exc:
+					frappe.logger("family_erp").warning(
+						f"Corrupt Statement Parser Template '{parser_key}' for group '{family_group}': {exc}"
+					)
+		raw_global = frappe.db.get_value(
 			"Statement Parser Template",
-			filters={"template_key": parser_key, "is_active": 1},
-			fields=["config_json", "family_group"],
-			ignore_permissions=True,
-			limit=5,
+			{"template_key": parser_key, "is_active": 1, "family_group": ["in", ["", None]]},
+			"config_json",
 		)
-		for r in rows:
-			if not r.get("family_group") and r.get("config_json"):
-				return json.loads(r["config_json"])
+		if raw_global:
+			try:
+				return json.loads(raw_global)
+			except Exception as exc:
+				frappe.logger("family_erp").warning(
+					f"Corrupt global Statement Parser Template '{parser_key}': {exc}"
+				)
 	except Exception:
 		return None
 	return None
@@ -188,9 +306,10 @@ def _load_db_template_config(parser_key, family_group=None):
 def load_parser_config(parser_key, family_group=None):
 	"""Load JSON parser config: DB tenant template > DB global template > built-in JSON file."""
 	key = str(parser_key or "").strip().lower()
-	db_cfg = _load_db_template_config(key, family_group=family_group)
-	if isinstance(db_cfg, dict):
-		return db_cfg
+	if not key.startswith("_"):
+		db_cfg = _load_db_template_config(key, family_group=family_group)
+		if isinstance(db_cfg, dict):
+			return db_cfg
 	if key in _CONFIG_CACHE:
 		return _CONFIG_CACHE[key]
 	path = os.path.join(_CONFIG_DIR, f"{key}.json")
@@ -298,11 +417,11 @@ def _build_item(tx_dt, tx_type, amt, narration, ref_no, override=None, value_dat
 	return item
 
 
-def _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row):
+def _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=True):
 	is_interest_only = bool(config.get("apply_section_filter", True)) and effective_section_filter(rule) == "Interest & Charges Only"
 	if is_interest_only:
 		extracted = [item for item in extracted if is_interest_or_charge_row(item)]
-	else:
+	elif allow_post_hook:
 		hook_name = (config.get("post_hook") or "").strip().lower()
 		if hook_name and hook_name in _POST_HOOKS:
 			extra = _POST_HOOKS[hook_name](pages_text, rule)
@@ -315,7 +434,7 @@ def _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effe
 	return extracted
 
 
-def _run_line_regex(pages_text, rule, mappings, config, meta, helpers):
+def _run_line_regex(pages_text, rule, mappings, config, meta, helpers, allow_post_hook=True):
 	_clean_hdfc_body, detect_page_suffix, effective_section_filter, is_interest_or_charge_row, parse_amount_val, parse_date_val, _ = helpers
 	debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
 	credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
@@ -333,7 +452,12 @@ def _run_line_regex(pages_text, rule, mappings, config, meta, helpers):
 	ref_regexes = _compile_ref_regexes(config)
 	card_no_re = _compile_regex(config["card_no_regex"], config.get("card_no_flags") or flags) if config.get("card_no_regex") else None
 	card_no_keywords = tuple(str(k).upper() for k in (config.get("card_no_keywords") or []))
-	card_no_group = config.get("card_no_group", 2)
+	if config.get("card_no_group") is not None:
+		card_no_group = config["card_no_group"]
+	elif card_no_re is not None:
+		card_no_group = 2 if card_no_re.groups >= 2 else (1 if card_no_re.groups == 1 else 0)
+	else:
+		card_no_group = 2
 	card_no_in_table = bool(config.get("card_no_in_table_loop", False))
 	card_no_flush = bool(config.get("card_no_flush", False))
 	page_suffix_only_if_unset = bool(config.get("page_suffix_only_if_unset", False))
@@ -514,10 +638,10 @@ def _run_line_regex(pages_text, rule, mappings, config, meta, helpers):
 	if cont_mode == "append_until_next":
 		_flush()
 
-	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row)
+	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=allow_post_hook)
 
 
-def _run_multiline_block(pages_text, rule, mappings, config, meta, helpers):
+def _run_multiline_block(pages_text, rule, mappings, config, meta, helpers, allow_post_hook=True):
 	_clean_hdfc_body, detect_page_suffix, effective_section_filter, is_interest_or_charge_row, parse_amount_val, parse_date_val, _ = helpers
 	debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
 	credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
@@ -587,10 +711,10 @@ def _run_multiline_block(pages_text, rule, mappings, config, meta, helpers):
 				continue
 			idx += 1
 
-	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row)
+	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=allow_post_hook)
 
 
-def _run_running_balance(pages_text, rule, mappings, config, meta, helpers):
+def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allow_post_hook=True):
 	_clean_hdfc_body, detect_page_suffix, effective_section_filter, is_interest_or_charge_row, parse_amount_val, parse_date_val, _ = helpers
 	debit_type = getattr(rule, "debit_tx_type", "Expense") or "Expense"
 	credit_type = getattr(rule, "credit_tx_type", "Income") or "Income"
@@ -797,10 +921,10 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers):
 		else:
 			extracted.extend(rows)
 
-	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row)
+	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=allow_post_hook)
 
 
-def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers):
+def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers, allow_post_hook=True):
 	clean_body, detect_page_suffix, effective_section_filter, is_interest_or_charge_row, parse_amount_val, parse_date_val, _ = helpers
 	debit_type = (getattr(rule, "debit_tx_type", None) or "Expense").strip()
 	credit_type = (getattr(rule, "credit_tx_type", None) or "Income").strip()
@@ -882,28 +1006,32 @@ def _run_prev_fragment_line(pages_text, rule, mappings, config, meta, helpers):
 				extracted.append(_build_item(tx_dt, credit_type if is_credit else debit_type, amt, body[:240], ref_no, override))
 			idx += 1
 
-	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row)
+	return _finalize(extracted, pages_text, rule, meta, detected_suffixes, config, effective_section_filter, is_interest_or_charge_row, allow_post_hook=allow_post_hook)
 
 
-def extract_rows_with_config(pages_text, rule, mappings, config, meta=None, helpers=None):
+def extract_rows_with_config(pages_text, rule, mappings, config, meta=None, helpers=None, allow_post_hook=True):
 	"""Run the declarative JSON parser engine for `config` against `pages_text`."""
 	h = helpers if helpers is not None else _get_helpers()
 	mode = (config.get("mode") or "line_regex").lower()
 	if mode == "multiline_block":
-		return _run_multiline_block(pages_text, rule, mappings, config, meta, h)
+		return _run_multiline_block(pages_text, rule, mappings, config, meta, h, allow_post_hook=allow_post_hook)
 	if mode == "running_balance":
-		return _run_running_balance(pages_text, rule, mappings, config, meta, h)
+		return _run_running_balance(pages_text, rule, mappings, config, meta, h, allow_post_hook=allow_post_hook)
 	if mode == "prev_fragment_line":
-		return _run_prev_fragment_line(pages_text, rule, mappings, config, meta, h)
+		return _run_prev_fragment_line(pages_text, rule, mappings, config, meta, h, allow_post_hook=allow_post_hook)
 	if mode == "line_regex":
-		return _run_line_regex(pages_text, rule, mappings, config, meta, h)
+		return _run_line_regex(pages_text, rule, mappings, config, meta, h, allow_post_hook=allow_post_hook)
 	raise ValueError(f"Unsupported parser mode: {mode}")
 
 
 def extract_rows_by_key(parser_key, pages_text, rule, mappings, meta=None, helpers=None, family_group=None):
 	"""Load JSON config `parser_key` (DB tenant > DB global > built-in) and execute it."""
-	cfg = load_parser_config(parser_key, family_group=family_group)
-	return extract_rows_with_config(pages_text, rule, mappings, cfg, meta=meta, helpers=helpers)
+	key = str(parser_key or "").strip().lower()
+	db_cfg = None if key.startswith("_") else _load_db_template_config(key, family_group=family_group)
+	if isinstance(db_cfg, dict):
+		return extract_rows_with_config(pages_text, rule, mappings, db_cfg, meta=meta, helpers=helpers, allow_post_hook=False)
+	cfg = load_parser_config(key, family_group=family_group)
+	return extract_rows_with_config(pages_text, rule, mappings, cfg, meta=meta, helpers=helpers, allow_post_hook=True)
 
 
 def extract_cc_meta_from_config(pages_text, config=None):

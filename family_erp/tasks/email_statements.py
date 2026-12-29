@@ -670,18 +670,30 @@ def poll_and_import_statements(company=None):
                 outer_email = _extract_bare_email(msg.get("from_address"))
                 if outer_email in _NOISE_SENDERS:
                     continue
-                sender_trusted = (not forwarders) or (outer_email in forwarders)
+                # Route catch-all inbound aliases (`<slug>@in.domain`) to the owning Family Group
+                eff_company = inbox_company
+                eff_rules = rules
+                eff_forwarders = forwarders
+                alias_fg = _resolve_inbound_group_for_message(msg)
+                if alias_fg and alias_fg.primary_company:
+                    if company and alias_fg.primary_company != company:
+                        continue
+                    eff_company = alias_fg.primary_company
+                    if eff_company != inbox_company:
+                        eff_rules = [r for r in all_rules if r.get("company") == eff_company]
+                        eff_forwarders = _get_company_forwarders(eff_company)
+                sender_trusted = (not eff_forwarders) or (outer_email in eff_forwarders)
                 subj_txt = (msg.get("subject") or "").strip()
                 if not sender_trusted:
                     matched = None
                 else:
-                    matched = _match_rule(rules, msg)
+                    matched = _match_rule(eff_rules, msg)
 
                 if sender_trusted and (not matched):
-                    if _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    if _handle_sbi_unipay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
                         continue
-                    if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    if _handle_alert_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
                         continue
                 log_doc = frappe.get_doc({
@@ -691,7 +703,7 @@ def poll_and_import_statements(company=None):
                     "from_address": (msg.get("from_address") or "").strip(),
                     "subject": (msg.get("subject") or "").strip(),
                     "statement_rule": matched["name"] if matched else None,
-                    "company": matched["company"] if matched else inbox_company,
+                    "company": matched["company"] if matched else eff_company,
                     "target_account": matched["target_account"] if matched else None,
                     "status": "Fetched" if matched else "Unmatched",
                     "error_log": "" if sender_trusted else "Sender not trusted",
@@ -3302,11 +3314,11 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             import json as _json
             from family_erp.tasks.parsers.engine import extract_rows_with_config, validate_parser_config
 
-            ok_cfg, cfg_errs = validate_parser_config(inline_cfg_raw)
+            ok_cfg, cfg_errs = validate_parser_config(inline_cfg_raw, allow_post_hook=False)
             if not ok_cfg:
                 raise ValueError(f"Invalid custom parser_config_json on rule: {'; '.join(cfg_errs)}")
             _capture_cc_meta()
-            return extract_rows_with_config(pages_text, rule, mappings, _json.loads(inline_cfg_raw), meta=meta)
+            return extract_rows_with_config(pages_text, rule, mappings, _json.loads(inline_cfg_raw), meta=meta, allow_post_hook=False)
 
         # 2. Custom Statement Parser Template (tenant-private or global DB override)
         if pkey and pkey != "auto":
@@ -3319,7 +3331,9 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
             db_tpl_cfg = _load_db_template_config(pkey, family_group=rule_fg)
             if isinstance(db_tpl_cfg, dict):
                 _capture_cc_meta()
-                return extract_rows_with_config(pages_text, rule, mappings, db_tpl_cfg, meta=meta)
+                return extract_rows_with_config(pages_text, rule, mappings, db_tpl_cfg, meta=meta, allow_post_hook=False)
+            if pkey == "custom_json":
+                raise ValueError("Rule uses parser_key='custom_json' but neither parser_config_json nor a matching Statement Parser Template is configured.")
 
         if _is_hdfc_bank_statement(pages_text, pkey=pkey):
             return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)

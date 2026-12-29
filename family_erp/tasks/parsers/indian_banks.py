@@ -212,34 +212,6 @@ def _extract_dbs_cc_rows(pages_text, rule, mappings, meta=None):
 	return extract_rows_by_key("dbs_cc", pages_text, rule, mappings, meta=meta, helpers=_helpers())
 
 
-_CC_DATE_TOKEN_RE = re.compile(
-    r"\b(\d{1,2}\s+[A-Za-z]{3,9},?\s+\d{4}|\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\b"
-)
-_CC_AMT_TOKEN_RE = re.compile(r"(?:₹|INR|Rs\.?|`|C)?\s*([\d,]+\.\d{2}|[\d,]{3,})")
-
-
-def _parse_cc_meta_date(raw):
-    from datetime import datetime
-
-    s = re.sub(r"\s+", " ", (raw or "").strip().replace(",", ""))
-    if not s:
-        return ""
-    for fmt in ("%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%d/%b/%Y", "%d/%m/%Y", "%d-%m-%Y"):
-        try:
-            return datetime.strptime(s, fmt).date().isoformat()
-        except ValueError:
-            continue
-    return ""
-
-
-def _parse_cc_meta_amount(raw):
-    s = (raw or "").replace(",", "").strip()
-    try:
-        return round(float(s), 2)
-    except ValueError:
-        return None
-
-
 def extract_cc_statement_meta(pages_text):
 	"""Extract Payment Due Date, Statement Date, and Total Amount Due via `_cc_meta.json`."""
 	from family_erp.tasks.parsers.engine import extract_cc_meta_from_config

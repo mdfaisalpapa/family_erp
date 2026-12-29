@@ -274,11 +274,13 @@ def parser_template_has_permission(doc, ptype="read", user=None):
 
 # ---- Automatic family_group tagging on insert/validate ----
 def auto_set_family_group_on_doc(doc, method=None):
-	"""Automatically stamp `doc.family_group` when blank using company, rule_group, or session user."""
-	if not doc or not hasattr(doc, "family_group") or doc.family_group:
+	"""Automatically stamp `doc.family_group` when blank, and validate against the owning
+	company/rule_group when already set (prevents cross-tenant spoofing via Desk/API)."""
+	if not doc or not hasattr(doc, "family_group"):
 		return
 	dt = getattr(doc, "doctype", None)
 	comp = None
+	expected_group = None
 	if dt in PROPERTY_DOCTYPES:
 		comp = getattr(doc, "owner_company", None)
 		if not comp and getattr(doc, "property", None):
@@ -286,16 +288,25 @@ def auto_set_family_group_on_doc(doc, method=None):
 	elif dt in STATEMENT_DOCTYPES:
 		comp = getattr(doc, "company", None)
 	elif dt == "Family Automation Rule" and getattr(doc, "rule_group", None):
-		rg_group = frappe.db.get_value("Family Rule Group", doc.rule_group, "family_group")
-		if rg_group:
-			doc.family_group = rg_group
-			return
+		expected_group = frappe.db.get_value("Family Rule Group", doc.rule_group, "family_group")
 
-	if comp:
+	if not expected_group and comp:
 		fg = get_family_group_for_company(comp)
-		if fg:
-			doc.family_group = fg.name
-			return
+		expected_group = fg.name if fg else None
+
+	if doc.family_group:
+		if expected_group and doc.family_group != expected_group:
+			frappe.throw(
+				frappe._("Family Group '{0}' does not match the owning record's Family Group ('{1}').").format(
+					doc.family_group, expected_group
+				),
+				frappe.PermissionError,
+			)
+		return
+
+	if expected_group:
+		doc.family_group = expected_group
+		return
 
 	groups = get_family_groups_for_user(frappe.session.user)
 	if len(groups) == 1:

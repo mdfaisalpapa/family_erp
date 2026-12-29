@@ -222,10 +222,45 @@ class TestParserEngine(unittest.TestCase):
 		self.assertFalse(ok)
 		self.assertTrue(any("compile" in e.lower() for e in errs))
 
-		# Reject ReDoS nested quantifier
-		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": "^(a+)+$"})
+		# Reject ReDoS nested quantifier, bounded repeat, and overlapping repeated alternation
+		for bad_rx in (r"^(a+)+$", r"^(\w+){1,20}$", r"^(a|a)+$"):
+			ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": bad_rx})
+			self.assertFalse(ok, f"Expected ReDoS reject for {bad_rx}")
+			self.assertTrue(any("redos" in e.lower() for e in errs))
+
+		# Do not false-positive on literal + inside character class
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": r"^([a+b])+\s+(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<amt>\d+\.\d{2})$"})
+		self.assertTrue(ok, f"Unexpected reject: {errs}")
+
+		# Reject post_hook on untrusted custom templates
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": r"^.*$", "post_hook": "hdfc_infinia_rewards"}, allow_post_hook=False)
 		self.assertFalse(ok)
-		self.assertTrue(any("redos" in e.lower() for e in errs))
+		self.assertTrue(any("post_hook" in e.lower() for e in errs))
+
+		# Reject malformed date_template or unknown placeholder
+		ok, errs = engine.validate_parser_config({
+			"mode": "multiline_block",
+			"block_regexes": [r"^(?P<day>\d{2})\s+(?P<amt>\d+\.\d{2})$"],
+			"date_template": "{day:999999}",
+		})
+		self.assertFalse(ok)
+		ok, errs = engine.validate_parser_config({
+			"mode": "multiline_block",
+			"block_regexes": [r"^(?P<day>\d{2})\s+(?P<amt>\d+\.\d{2})$"],
+			"date_template": "{missing_grp}",
+		})
+		self.assertFalse(ok)
+
+		# Reject out-of-bounds card_no_group and non-list line_patterns
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": r"^.*$", "card_no_regex": r"CARD (\d{4})", "card_no_group": 2})
+		self.assertFalse(ok)
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_patterns": "not-a-list"})
+		self.assertFalse(ok)
+
+		# Internal _-prefixed configs skip DB lookup
+		with patch.object(engine, "_load_db_template_config") as mock_db:
+			engine.load_parser_config("_cc_meta")
+			mock_db.assert_not_called()
 
 		# Accept clean custom bank config and run it end-to-end
 		custom_cfg = {

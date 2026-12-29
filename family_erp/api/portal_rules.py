@@ -40,7 +40,7 @@ def _caller_family_group(company=None):
 
 def _assert_doc_in_group(doc, family_group, label="Record"):
 	doc_group = getattr(doc, "family_group", None)
-	if family_group and doc_group and doc_group != family_group:
+	if family_group and doc_group != family_group:
 		frappe.throw(_("You do not have permission to access this {0}.").format(label), frappe.PermissionError)
 
 
@@ -254,7 +254,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 	if not rule_group or not frappe.db.exists("Family Rule Group", rule_group):
 		frappe.throw(_("A valid Rule Group is required."))
 	rg_group = frappe.db.get_value("Family Rule Group", rule_group, "family_group")
-	if fg_name and rg_group and rg_group != fg_name:
+	if fg_name and rg_group != fg_name:
 		frappe.throw(_("You do not have permission to add rules to that Rule Group."), frappe.PermissionError)
 	if not triggers:
 		frappe.throw(_("At least one trigger is required."))
@@ -404,6 +404,7 @@ def save_rule_group(group_data):
 	if name and frappe.db.exists("Family Rule Group", name):
 		doc = frappe.get_doc("Family Rule Group", name)
 		_assert_doc_in_group(doc, fg_name, "rule group")
+		doc.title = title
 		doc.sort_order = sort_order
 		doc.is_active = is_active
 		doc.description = description
@@ -411,13 +412,11 @@ def save_rule_group(group_data):
 			doc.family_group = fg_name
 		doc.flags.ignore_permissions = True
 		doc.save()
-		if title != doc.name:
-			if frappe.db.exists("Family Rule Group", title):
-				frappe.throw(_("A Rule Group with this title already exists."))
-			frappe.rename_doc("Family Rule Group", doc.name, title, force=True, ignore_permissions=True)
-			doc = frappe.get_doc("Family Rule Group", title)
 	else:
-		if frappe.db.exists("Family Rule Group", title):
+		dup_flt = {"title": title}
+		if fg_name:
+			dup_flt["family_group"] = fg_name
+		if frappe.db.exists("Family Rule Group", dup_flt):
 			frappe.throw(_("A Rule Group with this title already exists."))
 		doc = frappe.new_doc("Family Rule Group")
 		doc.title = title
