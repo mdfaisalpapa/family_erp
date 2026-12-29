@@ -3990,6 +3990,23 @@ def get_statement_logs(limit=100, offset=0):
 
 
 @frappe.whitelist()
+def refetch_statement_pdf(log_name):
+	"""Re-fetch a pruned PDF statement attachment from Gmail IMAP for an Email Statement Log."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("Write access required."), frappe.PermissionError)
+	if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+		frappe.throw(_("Email Statement Log not found."), frappe.DoesNotExistError)
+	log_doc = frappe.get_doc("Email Statement Log", log_name)
+	if log_doc.company != company:
+		frappe.throw(_("Log does not belong to your company."), frappe.PermissionError)
+
+	from family_erp.tasks.email_statements import refetch_statement_pdf_from_email
+
+	return refetch_statement_pdf_from_email(log_name)
+
+
+@frappe.whitelist()
 def get_statement_log_email(log_name):
 	"""Return the full original email (HTML/text + attachments) for an Email Statement Log."""
 	company, _can_write = _resolve_portal_company()

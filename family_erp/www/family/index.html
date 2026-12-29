@@ -4543,19 +4543,56 @@
         if (_stmtEmailModalData.communication_date) metaParts.push(_formatGmailDateTime(_stmtEmailModalData.communication_date) || _stmtEmailModalData.communication_date);
         document.getElementById('sem-meta').textContent = metaParts.join(' · ');
         const atts = _stmtEmailModalData.attachments || [];
-        if (atts.length) {
-          attWrap.style.display = 'flex';
-          attWrap.innerHTML = '<span style="font-weight:600;color:var(--text-muted);margin-right:0.2rem;">Attachments:</span>' +
+        attWrap.style.display = 'flex';
+        const attItemsHtml = atts.length
+          ? '<span style="font-weight:600;color:var(--text-muted);margin-right:0.2rem;">Attachments:</span>' +
             atts.map(a => {
               const href = safeUrl(a.file_url);
               return href
                 ? `<a href="${escHtml(href)}" target="_blank" rel="noopener" style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;text-decoration:none;color:var(--primary);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</a>`
                 : `<span style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;color:var(--text-muted);background:var(--bg-card,#fff);">${escHtml(a.file_name)}</span>`;
-            }).join('');
-        }
+            }).join('')
+          : '<span style="color:var(--text-muted);">No attachment stored on server.</span>';
+        const refetchBtnHtml = log.name
+          ? `<button type="button" id="sem-refetch-pdf-btn" class="btn btn-outline" style="margin-left:auto;padding:0.12rem 0.5rem;font-size:0.72rem;" onclick="refetchStmtEmailPdf('${escHtml(log.name)}')">Re-fetch PDF</button>`
+          : '';
+        attWrap.innerHTML = attItemsHtml + refetchBtnHtml;
         _renderStmtEmailView(_stmtEmailModalData.content ? 'html' : 'text');
       } catch (err) {
         pre.textContent = 'Failed to load email: ' + (err && err.message ? err.message : String(err));
+      }
+    }
+
+    async function refetchStmtEmailPdf(logName) {
+      const btn = document.getElementById('sem-refetch-pdf-btn');
+      if (!logName || !btn) return;
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Fetching...';
+      try {
+        const res = await _stmtPost('refetch_statement_pdf', { log_name: logName });
+        if (res && res.file_url) {
+          const attWrap = document.getElementById('sem-attachments');
+          const fname = res.file_name || res.file_url.split('/').pop();
+          const href = safeUrl(res.file_url);
+          const linkHtml = href
+            ? `<a href="${escHtml(href)}" target="_blank" rel="noopener" style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;text-decoration:none;color:var(--primary);background:var(--bg-card,#fff);">${escHtml(fname)}</a>`
+            : `<span style="padding:0.12rem 0.45rem;border:1px solid var(--border-color);border-radius:999px;color:var(--text-muted);background:var(--bg-card,#fff);">${escHtml(fname)}</span>`;
+          attWrap.style.display = 'flex';
+          const statusNote = res.already_present ? ' (already on server)' : ' (restored from Gmail)';
+          attWrap.innerHTML = `<span style="font-weight:600;color:var(--text-muted);margin-right:0.2rem;">Attachments:</span>${linkHtml}<span style="color:var(--success,#16a34a);font-size:0.71rem;margin-left:0.25rem;">${statusNote}</span><button type="button" id="sem-refetch-pdf-btn" class="btn btn-outline" style="margin-left:auto;padding:0.12rem 0.5rem;font-size:0.72rem;" onclick="refetchStmtEmailPdf('${escHtml(logName)}')">Re-fetch PDF</button>`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = origText;
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origText;
+        if (typeof showToast === 'function') {
+          showToast('Re-fetch failed: ' + (err && err.message ? err.message : String(err)), 'error');
+        } else {
+          alert('Re-fetch failed: ' + (err && err.message ? err.message : String(err)));
+        }
       }
     }
 

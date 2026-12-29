@@ -523,3 +523,114 @@ class TestEmailStatements(unittest.TestCase):
     def test_tx_alert_date_skips_invalid_match(self):
         from family_erp.tasks.parsers.tx_alerts import _parse_alert_date
         self.assertEqual(_parse_alert_date("Order 99/99/2026 debited on 19/12/2026", fallback="2026-01-01"), "2026-12-19")
+
+    def test_cleanup_old_statement_pdfs_dry_run_and_execute(self):
+        from family_erp.tasks.email_statements import cleanup_old_statement_pdfs
+
+        fake_log = frappe._dict({
+            "name": "STMT-LOG-OLD-1",
+            "message_id": "abc@bank.com",
+            "company": "Test Co",
+            "status": "Imported",
+            "attachment_file": "/private/files/old_stmt.pdf",
+        })
+        fake_file = frappe._dict({
+            "name": "FILE-1",
+            "file_name": "old_stmt.pdf",
+            "file_url": "/private/files/old_stmt.pdf",
+            "file_size": 12345,
+            "attached_to_doctype": "Email Statement Log",
+        })
+
+        import datetime
+        fixed_now = datetime.datetime(2026, 12, 30, 5, 0, 0)
+        fake_db = MagicMock()
+        fake_db.sql.return_value = [fake_log]
+        fake_db.get_value.return_value = "COMM-1"
+
+        with patch("frappe.utils.now_datetime", return_value=fixed_now), \
+             patch("family_erp.tasks.email_statements.frappe.db", fake_db), \
+             patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[[fake_file], [], []]), \
+             patch("family_erp.tasks.email_statements.frappe.delete_doc") as mock_del:
+            res = cleanup_old_statement_pdfs(days=60, dry_run=1)
+            self.assertTrue(res["dry_run"])
+            self.assertEqual(res["logs_matched"], 1)
+            self.assertEqual(res["files_deleted"], 1)
+            self.assertEqual(res["bytes_freed"], 12345)
+            mock_del.assert_not_called()
+            fake_db.set_value.assert_not_called()
+            fake_db.commit.assert_not_called()
+
+        with patch("frappe.utils.now_datetime", return_value=fixed_now), \
+             patch("family_erp.tasks.email_statements.frappe.db", fake_db), \
+             patch("family_erp.tasks.email_statements.frappe.get_all", side_effect=[[fake_file], [], []]), \
+             patch("family_erp.tasks.email_statements.frappe.delete_doc") as mock_del:
+            res = cleanup_old_statement_pdfs(days=60, dry_run=0)
+            self.assertFalse(res["dry_run"])
+            self.assertEqual(res["files_deleted"], 1)
+            mock_del.assert_called_once_with("File", "FILE-1", ignore_permissions=True)
+            fake_db.set_value.assert_called_once_with("Email Statement Log", "STMT-LOG-OLD-1", "attachment_file", "", update_modified=False)
+            fake_db.commit.assert_called_once()
+
+    def test_refetch_statement_pdf_from_email_by_hash(self):
+        import hashlib
+        from email.message import EmailMessage
+        from family_erp.tasks.email_statements import refetch_statement_pdf_from_email
+
+        pdf1 = b"%PDF-1.4 dummy-one"
+        pdf2 = b"%PDF-1.4 dummy-two-match"
+        pdf2_hash = hashlib.sha256(pdf2).hexdigest()
+
+        em = EmailMessage()
+        em["From"] = "statements@bank.com"
+        em["To"] = "family.erp@gmail.com"
+        em["Subject"] = "Monthly Statement"
+        em["Message-ID"] = "<stmt-99@bank.com>"
+        em.set_content("Attached")
+        em.add_attachment(pdf1, maintype="application", subtype="pdf", filename="first.pdf")
+        em.add_attachment(pdf2, maintype="application", subtype="pdf", filename="second.pdf")
+        raw_bytes = em.as_bytes()
+
+        fake_log = frappe._dict({
+            "name": "STMT-LOG-OLD-2",
+            "message_id": "stmt-99@bank.com",
+            "company": "Test Co",
+            "attachment_file": "",
+            "file_hash": pdf2_hash,
+            "statement_rule": None,
+        })
+        fake_acc = MagicMock(
+            name="Statement Inbox - Test Co",
+            email_server="imap.gmail.com",
+            email_id="family.erp@gmail.com",
+            incoming_port="993",
+            use_ssl=1,
+        )
+        fake_acc.get_password.return_value = "secret"
+
+        fake_imap = MagicMock()
+        fake_imap.search.return_value = ("OK", [b"42"])
+        fake_imap.fetch.return_value = ("OK", [(b"42 (BODY[] {100})", raw_bytes)])
+
+        fake_fdoc = frappe._dict({"file_name": "second.pdf", "file_url": "/private/files/second.pdf"})
+        inserted_doc = MagicMock()
+        inserted_doc.insert.return_value = fake_fdoc
+
+        fake_db = MagicMock()
+        fake_db.exists.return_value = True
+
+        with patch("family_erp.tasks.email_statements.frappe.db", fake_db), \
+             patch("family_erp.tasks.email_statements.frappe.get_doc", side_effect=[fake_log, inserted_doc]), \
+             patch("family_erp.tasks.email_statements._resolve_email_account_for_log", return_value=fake_acc), \
+             patch("imaplib.IMAP4_SSL", return_value=fake_imap):
+            res = refetch_statement_pdf_from_email("STMT-LOG-OLD-2")
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["already_present"])
+            self.assertEqual(res["file_name"], "second.pdf")
+            self.assertEqual(res["file_url"], "/private/files/second.pdf")
+            self.assertEqual(res["file_size"], len(pdf2))
+            fake_imap.select.assert_called_once_with("INBOX", readonly=True)
+            fake_imap.fetch.assert_called_once_with(b"42", "(BODY.PEEK[])")
+            fake_imap.logout.assert_called_once()
+            fake_db.set_value.assert_called_once_with("Email Statement Log", "STMT-LOG-OLD-2", {"attachment_file": "/private/files/second.pdf"}, update_modified=False)
+            fake_db.commit.assert_called_once()

@@ -234,7 +234,8 @@ scheduler_events = {
 		"family_erp.api.portfolio_perf.run_daily_holdings_refresh",
 	],
 	"weekly": [
-		"family_erp.tasks.digest.send_weekly_digest"
+		"family_erp.tasks.digest.send_weekly_digest",
+		"family_erp.tasks.email_statements.cleanup_old_statement_pdfs",
 	],
 	"monthly": [
 		"family_erp.tasks.digest.send_monthly_snapshot"

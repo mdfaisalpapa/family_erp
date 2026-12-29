@@ -3974,3 +3974,291 @@ from family_erp.tasks.parsers.indian_banks import (  # noqa: F401
     _extract_hdfc_bank_rows,
     _extract_canara_bank_rows,
 )
+
+
+def _private_file_exists_on_disk(file_url):
+    if not file_url or not str(file_url).startswith("/private/files/"):
+        return False
+    fname = os.path.basename(str(file_url))
+    return bool(fname and os.path.exists(frappe.get_site_path("private", "files", fname)))
+
+
+def cleanup_old_statement_pdfs(days=60, dry_run=0):
+    """Delete PDF attachments for Imported/Ignored Email Statement Logs older than `days`.
+
+    Preserves `file_hash`, `message_id`, and `staged_rows` for deduplication and audit history.
+    PDFs can be re-fetched later from Gmail via `refetch_statement_pdf_from_email(log_name)`.
+    """
+    from frappe.utils import add_days, cint, now_datetime
+
+    retention_days = max(1, cint(days or 60))
+    is_dry_run = bool(cint(dry_run))
+    cutoff = add_days(now_datetime(), -retention_days)
+
+    logs = frappe.db.sql(
+        """SELECT name, message_id, company, status, attachment_file, received_on, creation
+           FROM `tabEmail Statement Log`
+           WHERE status IN ('Imported', 'Ignored')
+             AND COALESCE(received_on, creation) < %s
+             AND IFNULL(attachment_file, '') != ''
+             AND LOWER(attachment_file) LIKE '%%.pdf'
+           ORDER BY COALESCE(received_on, creation) ASC""",
+        (cutoff,),
+        as_dict=True,
+    )
+
+    deleted_files = 0
+    cleared_logs = 0
+    bytes_freed = 0
+    seen_file_names = set()
+    sample_files = []
+
+    for log in logs:
+        target_files = {}
+        # 1. File records attached directly to the Email Statement Log
+        for f in frappe.get_all(
+            "File",
+            filters={
+                "attached_to_doctype": "Email Statement Log",
+                "attached_to_name": log.name,
+                "file_url": log.attachment_file,
+            },
+            fields=["name", "file_name", "file_url", "file_size"],
+        ):
+            target_files[f.name] = f
+
+        # 2. Fallback: File matching attachment_file URL if unlinked or attached to Communication
+        for f in frappe.get_all(
+            "File",
+            filters={"file_url": log.attachment_file},
+            fields=["name", "file_name", "file_url", "file_size", "attached_to_doctype"],
+        ):
+            if f.attached_to_doctype in (None, "", "Email Statement Log", "Communication"):
+                target_files[f.name] = f
+
+        # 3. Duplicate PDF attachments on the matching Communication
+        mid = (log.message_id or "").strip()
+        if mid:
+            inbox_name = get_company_inbox_name(log.company) if log.company else None
+            comm_filters = {"message_id": mid, "sent_or_received": "Received"}
+            if inbox_name:
+                comm_filters["email_account"] = inbox_name
+            comm_name = frappe.db.get_value("Communication", comm_filters, "name")
+            if comm_name:
+                for f in frappe.get_all(
+                    "File",
+                    filters={
+                        "attached_to_doctype": "Communication",
+                        "attached_to_name": comm_name,
+                    },
+                    fields=["name", "file_name", "file_url", "file_size"],
+                ):
+                    if (f.file_name or f.file_url or "").lower().endswith(".pdf"):
+                        target_files[f.name] = f
+
+        for fname, fdoc in target_files.items():
+            if fname in seen_file_names:
+                continue
+            seen_file_names.add(fname)
+            fsize = cint(fdoc.get("file_size") or 0)
+            if len(sample_files) < 20:
+                sample_files.append({
+                    "log": log.name,
+                    "file": fname,
+                    "file_name": fdoc.get("file_name") or "",
+                    "file_size": fsize,
+                })
+            if not is_dry_run:
+                try:
+                    frappe.delete_doc("File", fname, ignore_permissions=True)
+                except frappe.DoesNotExistError:
+                    pass
+                except FileNotFoundError:
+                    pass
+            deleted_files += 1
+            bytes_freed += fsize
+
+        if not is_dry_run:
+            frappe.db.set_value(
+                "Email Statement Log",
+                log.name,
+                "attachment_file",
+                "",
+                update_modified=False,
+            )
+        cleared_logs += 1
+
+    if not is_dry_run and (deleted_files or cleared_logs):
+        frappe.db.commit()
+        frappe.logger("family_erp").info(
+            f"cleanup_old_statement_pdfs: cleared {cleared_logs} logs, deleted {deleted_files} PDF files ({bytes_freed} bytes) older than {retention_days} days"
+        )
+
+    return {
+        "dry_run": is_dry_run,
+        "days": retention_days,
+        "cutoff": str(cutoff),
+        "logs_matched": len(logs),
+        "logs_cleared": cleared_logs,
+        "files_deleted": deleted_files,
+        "bytes_freed": bytes_freed,
+        "sample_files": sample_files,
+    }
+
+
+def _resolve_email_account_for_log(log_doc):
+    candidates = []
+    if log_doc.company:
+        candidates.append(get_company_inbox_name(log_doc.company))
+        settings = get_group_settings_for_company(log_doc.company)
+        configured = getattr(settings, "statement_email_account", None) if settings else None
+        if configured and configured not in candidates:
+            candidates.append(configured)
+    for ea_name in candidates:
+        if ea_name and frappe.db.exists("Email Account", ea_name):
+            return frappe.get_doc("Email Account", ea_name)
+    return None
+
+
+def _extract_pdf_attachments_from_email_bytes(raw_bytes):
+    import email
+    from email.header import decode_header
+
+    msg = email.message_from_bytes(raw_bytes)
+    attachments = []
+    seen = set()
+
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        raw_fn = part.get_filename() or ""
+        if raw_fn:
+            parts = []
+            for p, enc in decode_header(raw_fn):
+                parts.append(p.decode(enc or "utf-8", errors="replace") if isinstance(p, bytes) else p)
+            filename = "".join(parts).strip()
+        else:
+            filename = ""
+        ctype = (part.get_content_type() or "").lower()
+        if not filename and ctype != "message/rfc822" and ctype != "application/pdf":
+            continue
+        payload = part.get_payload(decode=True)
+        if not payload:
+            continue
+        if len(payload) > MAX_ATTACHMENT_BYTES:
+            continue
+        if not filename and ctype == "application/pdf":
+            filename = "statement.pdf"
+        if not filename and ctype == "message/rfc822":
+            filename = "forwarded.eml"
+        for item in _unpack_eml_attachments(filename, payload):
+            if not (item["filename"] or "").lower().endswith(".pdf"):
+                continue
+            if len(item["content"]) > MAX_ATTACHMENT_BYTES:
+                continue
+            digest = hashlib.sha256(item["content"]).hexdigest()
+            if digest not in seen:
+                seen.add(digest)
+                attachments.append({
+                    "filename": item["filename"],
+                    "content": item["content"],
+                    "sha256": digest,
+                })
+    return attachments
+
+
+def refetch_statement_pdf_from_email(log_name):
+    """Re-fetch a pruned PDF statement attachment from Gmail IMAP (read-only) by Message-ID."""
+    import imaplib
+
+    if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+        frappe.throw(frappe._("Email Statement Log not found."), frappe.DoesNotExistError)
+
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    if log_doc.attachment_file and _private_file_exists_on_disk(log_doc.attachment_file):
+        return {
+            "ok": True,
+            "already_present": True,
+            "log_name": log_doc.name,
+            "file_url": log_doc.attachment_file,
+        }
+
+    raw_mid = (log_doc.message_id or "").strip()
+    clean_mid = re.sub(r'[\r\n"]', "", raw_mid).strip()
+    if not clean_mid or "@" not in clean_mid:
+        frappe.throw(frappe._("This statement log does not have a valid email Message-ID to re-fetch from."))
+
+    acc = _resolve_email_account_for_log(log_doc)
+    if not acc:
+        frappe.throw(frappe._("No IMAP Email Account found for this statement log's company."))
+    password = acc.get_password("password", raise_exception=False)
+    if not password or not acc.email_server or not acc.email_id:
+        frappe.throw(frappe._("Email Account '{0}' is missing IMAP credentials.").format(acc.name))
+
+    port = int(acc.incoming_port or (993 if acc.use_ssl else 143))
+    conn = None
+    raw_email_bytes = None
+    try:
+        conn = imaplib.IMAP4_SSL(acc.email_server, port) if acc.use_ssl else imaplib.IMAP4(acc.email_server, port)
+        conn.login(acc.email_id, password)
+        conn.select("INBOX", readonly=True)
+
+        bare_mid = clean_mid.strip("<>")
+        matched_ids = []
+        for candidate in (f"<{bare_mid}>", bare_mid):
+            typ, data = conn.search(None, "HEADER", "Message-ID", f'"{candidate}"')
+            if typ == "OK" and data and data[0]:
+                matched_ids = data[0].split()
+                break
+
+        if not matched_ids:
+            frappe.throw(frappe._("Original email with Message-ID '{0}' was not found in INBOX.").format(bare_mid))
+
+        typ, msg_data = conn.fetch(matched_ids[-1], "(BODY.PEEK[])")
+        if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+            frappe.throw(frappe._("Failed to download original email body from IMAP."))
+        raw_email_bytes = msg_data[0][1]
+    finally:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+
+    pdf_attachments = _extract_pdf_attachments_from_email_bytes(raw_email_bytes)
+    if not pdf_attachments:
+        frappe.throw(frappe._("Original email was found, but contains no PDF attachment."))
+
+    chosen = None
+    stored_hash = (log_doc.file_hash or "").strip().lower()
+    if stored_hash:
+        chosen = next((a for a in pdf_attachments if a["sha256"] == stored_hash), None)
+    if not chosen and log_doc.statement_rule and frappe.db.exists("Statement Email Rule", log_doc.statement_rule):
+        rule = frappe.get_doc("Statement Email Rule", log_doc.statement_rule)
+        chosen = _pick_matching_attachment(pdf_attachments, rule)
+    if not chosen:
+        chosen = pdf_attachments[0]
+
+    fdoc = frappe.get_doc({
+        "doctype": "File",
+        "file_name": chosen["filename"],
+        "is_private": 1,
+        "content": chosen["content"],
+        "attached_to_doctype": "Email Statement Log",
+        "attached_to_name": log_doc.name,
+    }).insert(ignore_permissions=True)
+
+    updates = {"attachment_file": fdoc.file_url}
+    if not stored_hash:
+        updates["file_hash"] = chosen["sha256"]
+    frappe.db.set_value("Email Statement Log", log_doc.name, updates, update_modified=False)
+    frappe.db.commit()
+
+    return {
+        "ok": True,
+        "already_present": False,
+        "log_name": log_doc.name,
+        "file_name": fdoc.file_name,
+        "file_url": fdoc.file_url,
+        "file_size": len(chosen["content"]),
+    }
