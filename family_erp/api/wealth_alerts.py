@@ -207,8 +207,22 @@ def compute_xirr(cashflows):
 	return round(((lo + hi) / 2.0) * 100.0, 2)
 
 
-def compute_fifo_gains(lots):
-	"""Compute FIFO realized STCG (<=365d) vs LTCG (>365d) and total dividends from lots."""
+def _fy_for_date(dt_str):
+	try:
+		d = getdate(dt_str)
+		y = d.year if d.month >= 4 else d.year - 1
+		return f"FY {y}-{str(y + 1)[-2:]}"
+	except Exception:
+		return ""
+
+
+def compute_fifo_gains(lots, fy_filter=None):
+	"""Compute FIFO realized STCG (<=365d) vs LTCG (>365d) and total dividends from lots.
+
+	When `fy_filter` (e.g. 'FY 2025-26') is given, FIFO queues still process all prior Buy lots
+	so pre-FY acquisitions match correctly, while only realized Sell/Dividend events inside
+	`fy_filter` are accumulated.
+	"""
 	ordered = sorted(
 		lots,
 		key=lambda x: (str(x.get("date") or ""), 0 if str(x.get("lot_type") or "Buy").title() == "Buy" else 1),
@@ -217,6 +231,7 @@ def compute_fifo_gains(lots):
 	stcg = 0.0
 	ltcg = 0.0
 	dividends = 0.0
+	fy_norm = str(fy_filter or "").strip()
 	for l in ordered:
 		sym = str(l.get("symbol") or "").strip().upper()
 		tp = str(l.get("lot_type") or "Buy").title()
@@ -224,8 +239,10 @@ def compute_fifo_gains(lots):
 		price = max(0.0, flt(l.get("price")))
 		amt = flt(l.get("amount")) or (qty * price)
 		dt = getdate(l.get("date") or today())
+		ev_fy = _fy_for_date(dt)
 		if tp == "Dividend":
-			dividends += amt
+			if not fy_norm or ev_fy == fy_norm:
+				dividends += amt
 		elif tp == "Buy":
 			eff_price = price if price > 0 else (amt / qty if qty > 0 else 0.0)
 			buy_queues.setdefault(sym, []).append([qty, eff_price, dt])
@@ -238,10 +255,11 @@ def compute_fifo_gains(lots):
 				take = min(rem, b_qty)
 				gain = take * (eff_price - b_price)
 				held_days = (dt - b_dt).days
-				if held_days > 365:
-					ltcg += gain
-				else:
-					stcg += gain
+				if not fy_norm or ev_fy == fy_norm:
+					if held_days > 365:
+						ltcg += gain
+					else:
+						stcg += gain
 				rem -= take
 				if b_qty - take <= 1e-6:
 					q.pop(0)
@@ -256,11 +274,29 @@ def compute_fifo_gains(lots):
 
 
 @frappe.whitelist()
-def get_portfolio_analytics():
+def get_portfolio_analytics(holder=None, fy=None):
 	company, can_write = _resolve_portal_company()
-	lots = _rd(_lots_key(company), [])
+	all_lots = _rd(_lots_key(company), [])
 	holdings = _rd(f"family_holdings::{company}", [])
-	lot_symbols = {str(l.get("symbol") or "").strip().upper() for l in lots if str(l.get("symbol") or "").strip()}
+
+	holders = sorted({str(l.get("holder") or "").strip() for l in all_lots if str(l.get("holder") or "").strip()})
+	fy_options = sorted(
+		{_fy_for_date(l.get("date")) for l in all_lots if l.get("date")},
+		reverse=True,
+	)
+
+	h_filter = str(holder or "").strip()
+	fy_filter = str(fy or "").strip()
+	holder_lots = [
+		l for l in all_lots
+		if not h_filter or str(l.get("holder") or "").strip().lower() == h_filter.lower()
+	]
+	visible_lots = [
+		l for l in holder_lots
+		if not fy_filter or _fy_for_date(l.get("date")) == fy_filter
+	]
+
+	lot_symbols = {str(l.get("symbol") or "").strip().upper() for l in holder_lots if str(l.get("symbol") or "").strip()}
 	holding_symbols = {
 		str(h.get("name") or "").strip().upper()
 		for h in holdings
@@ -273,10 +309,11 @@ def get_portfolio_analytics():
 		if isinstance(h, dict) and str(h.get("name") or "").strip().upper() in matched_symbols
 	)
 	total_holdings_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
-	fifo = compute_fifo_gains(lots)
+	# Run FIFO across full holder_lots so pre-FY Buy lots match FY Sell lots accurately
+	fifo = compute_fifo_gains(holder_lots, fy_filter=fy_filter or None)
 
 	cfs = []
-	for l in lots:
+	for l in holder_lots:
 		sym = str(l.get("symbol") or "").strip().upper()
 		if matched_symbols and sym not in matched_symbols:
 			continue
@@ -294,7 +331,12 @@ def get_portfolio_analytics():
 	return {
 		"ok": True,
 		"can_write": can_write,
-		"lots": sorted(lots, key=lambda x: str(x.get("date") or ""), reverse=True)[:100],
+		"lots": sorted(visible_lots, key=lambda x: str(x.get("date") or ""), reverse=True)[:500],
+		"total_lots": len(visible_lots),
+		"holders": holders,
+		"fy_options": fy_options,
+		"selected_holder": h_filter,
+		"selected_fy": fy_filter,
 		"current_holdings_value": round(total_holdings_val, 2),
 		"matched_holdings_value": round(matched_cur_val, 2),
 		"xirr_pct": xirr_pct,
@@ -323,6 +365,7 @@ def save_investment_lot(lot_json):
 		"id": str(d.get("id") or "").strip() or uuid.uuid4().hex[:10],
 		"date": str(d.get("date") or today())[:10],
 		"symbol": sym[:60],
+		"holder": str(d.get("holder") or "").strip()[:40],
 		"lot_type": lot_type,
 		"units": units,
 		"price": price,
