@@ -22,6 +22,24 @@ import re
 _CONFIG_DIR = os.path.join(os.path.dirname(__file__), "configs")
 _CONFIG_CACHE = {}
 
+ALLOWED_PARSER_MODES = ("line_regex", "multiline_block", "running_balance", "prev_fragment_line")
+MAX_CONFIG_JSON_BYTES = 32 * 1024
+MAX_REGEX_LENGTH = 400
+# Heuristic ReDoS detector: rejects nested quantifiers with unbounded outer repetition like (a+)+, (.*)*, ([a-z]+){2,}
+_REDOS_NESTED_QUANT_RE = re.compile(r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d+,\s*\})")
+_REGEX_FIELD_KEYS = (
+	"line_regex",
+	"ref_regex",
+	"card_no_regex",
+	"stop_regex",
+	"value_date_regex",
+	"opening_balance_regex",
+	"trailing_fragment_regex",
+	"trailing_exclude_regex",
+	"prev_title_name_regex",
+	"prev_strip_suffix_regex",
+)
+
 _FLAG_MAP = {
 	"IGNORECASE": re.IGNORECASE,
 	"I": re.IGNORECASE,
@@ -36,6 +54,89 @@ _POST_HOOKS = {}
 
 def register_post_hook(name, fn):
 	_POST_HOOKS[str(name).strip().lower()] = fn
+
+
+def clear_parser_config_cache(parser_key=None):
+	if parser_key:
+		key = str(parser_key).strip().lower()
+		_CONFIG_CACHE.pop(key, None)
+	else:
+		_CONFIG_CACHE.clear()
+
+
+def _check_safe_regex(pattern, field_label, errors, flag_names=None):
+	if not isinstance(pattern, str) or not pattern.strip():
+		errors.append(f"{field_label} must be a non-empty regex string")
+		return
+	if len(pattern) > MAX_REGEX_LENGTH:
+		errors.append(f"{field_label} exceeds max length ({MAX_REGEX_LENGTH})")
+		return
+	if _REDOS_NESTED_QUANT_RE.search(pattern):
+		errors.append(f"{field_label} contains unsafe nested quantifiers (potential ReDoS)")
+		return
+	try:
+		_compile_regex(pattern, flag_names)
+	except re.error as exc:
+		errors.append(f"{field_label} failed to compile: {exc}")
+
+
+def validate_parser_config(config):
+	"""Validate a JSON parser config dict for schema correctness and safe regex compilation.
+
+	Returns `(ok: bool, errors: list[str])`.
+	"""
+	errors = []
+	if isinstance(config, str):
+		if len(config.encode("utf-8")) > MAX_CONFIG_JSON_BYTES:
+			return False, [f"Config JSON exceeds {MAX_CONFIG_JSON_BYTES} bytes"]
+		try:
+			config = json.loads(config)
+		except Exception as exc:
+			return False, [f"Invalid JSON: {exc}"]
+	if not isinstance(config, dict):
+		return False, ["Config must be a JSON object"]
+	if len(json.dumps(config).encode("utf-8")) > MAX_CONFIG_JSON_BYTES:
+		return False, [f"Config JSON exceeds {MAX_CONFIG_JSON_BYTES} bytes"]
+
+	mode = (config.get("mode") or "line_regex").lower()
+	if mode not in ALLOWED_PARSER_MODES:
+		errors.append(f"Unsupported mode '{mode}'. Allowed: {', '.join(ALLOWED_PARSER_MODES)}")
+
+	base_flags = config.get("regex_flags") or []
+	for key in _REGEX_FIELD_KEYS:
+		if config.get(key):
+			_check_safe_regex(config[key], key, errors, base_flags)
+
+	for i, pat in enumerate(config.get("line_patterns") or []):
+		if not isinstance(pat, dict):
+			errors.append(f"line_patterns[{i}] must be an object")
+			continue
+		_check_safe_regex(pat.get("regex"), f"line_patterns[{i}].regex", errors, pat.get("flags") or base_flags)
+
+	for i, spec in enumerate(config.get("ref_regexes") or []):
+		if isinstance(spec, dict):
+			_check_safe_regex(spec.get("regex"), f"ref_regexes[{i}].regex", errors, spec.get("flags"))
+		elif spec is not None:
+			_check_safe_regex(spec, f"ref_regexes[{i}]", errors)
+
+	for i, spec in enumerate(config.get("block_regexes") or []):
+		if spec is None:
+			continue
+		if isinstance(spec, dict):
+			_check_safe_regex(spec.get("regex"), f"block_regexes[{i}].regex", errors, spec.get("flags") or base_flags)
+		else:
+			_check_safe_regex(spec, f"block_regexes[{i}]", errors, base_flags)
+
+	if mode == "line_regex" and not config.get("line_regex") and not config.get("line_patterns"):
+		errors.append("line_regex mode requires 'line_regex' or 'line_patterns'")
+	if mode == "running_balance" and not config.get("line_patterns"):
+		errors.append("running_balance mode requires 'line_patterns'")
+	if mode == "multiline_block" and not config.get("block_regexes"):
+		errors.append("multiline_block mode requires 'block_regexes'")
+	if mode == "prev_fragment_line" and not config.get("line_regex"):
+		errors.append("prev_fragment_line mode requires 'line_regex'")
+
+	return len(errors) == 0, errors
 
 
 def _compile_regex(pattern, flag_names=None):
@@ -54,9 +155,42 @@ def list_parser_configs():
 	)
 
 
-def load_parser_config(parser_key):
-	"""Load and return a built-in JSON parser config dict by key."""
+def _load_db_template_config(parser_key, family_group=None):
+	"""Return active `Statement Parser Template` JSON config (group-private > global), or None."""
+	try:
+		import frappe
+
+		if not frappe.db or not frappe.db.table_exists("Statement Parser Template"):
+			return None
+		if family_group:
+			raw = frappe.db.get_value(
+				"Statement Parser Template",
+				{"template_key": parser_key, "family_group": family_group, "is_active": 1},
+				"config_json",
+			)
+			if raw:
+				return json.loads(raw)
+		rows = frappe.get_all(
+			"Statement Parser Template",
+			filters={"template_key": parser_key, "is_active": 1},
+			fields=["config_json", "family_group"],
+			ignore_permissions=True,
+			limit=5,
+		)
+		for r in rows:
+			if not r.get("family_group") and r.get("config_json"):
+				return json.loads(r["config_json"])
+	except Exception:
+		return None
+	return None
+
+
+def load_parser_config(parser_key, family_group=None):
+	"""Load JSON parser config: DB tenant template > DB global template > built-in JSON file."""
 	key = str(parser_key or "").strip().lower()
+	db_cfg = _load_db_template_config(key, family_group=family_group)
+	if isinstance(db_cfg, dict):
+		return db_cfg
 	if key in _CONFIG_CACHE:
 		return _CONFIG_CACHE[key]
 	path = os.path.join(_CONFIG_DIR, f"{key}.json")
@@ -66,6 +200,15 @@ def load_parser_config(parser_key):
 		cfg = json.load(fh)
 	_CONFIG_CACHE[key] = cfg
 	return cfg
+
+
+def has_parser_config(parser_key, family_group=None):
+	key = str(parser_key or "").strip().lower()
+	if not key or key.startswith("_"):
+		return False
+	if _load_db_template_config(key, family_group=family_group) is not None:
+		return True
+	return os.path.isfile(os.path.join(_CONFIG_DIR, f"{key}.json"))
 
 
 def _get_helpers():
@@ -757,9 +900,9 @@ def extract_rows_with_config(pages_text, rule, mappings, config, meta=None, help
 	raise ValueError(f"Unsupported parser mode: {mode}")
 
 
-def extract_rows_by_key(parser_key, pages_text, rule, mappings, meta=None, helpers=None):
-	"""Load built-in JSON config `parser_key` and execute it."""
-	cfg = load_parser_config(parser_key)
+def extract_rows_by_key(parser_key, pages_text, rule, mappings, meta=None, helpers=None, family_group=None):
+	"""Load JSON config `parser_key` (DB tenant > DB global > built-in) and execute it."""
+	cfg = load_parser_config(parser_key, family_group=family_group)
 	return extract_rows_with_config(pages_text, rule, mappings, cfg, meta=meta, helpers=helpers)
 
 

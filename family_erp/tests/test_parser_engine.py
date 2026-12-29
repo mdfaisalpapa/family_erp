@@ -206,6 +206,48 @@ class TestParserEngine(unittest.TestCase):
 			{"statement_date": "2026-12-12", "due_date": "2027-01-01", "total_amount_due": 12345.67},
 		)
 
+	def test_validate_parser_config_and_redos_guard(self):
+		# All built-in configs must pass validation
+		for key in engine.list_parser_configs():
+			ok, errs = engine.validate_parser_config(engine.load_parser_config(key))
+			self.assertTrue(ok, f"{key} failed validation: {errs}")
+
+		# Reject unsupported mode
+		ok, errs = engine.validate_parser_config({"mode": "eval_python", "line_regex": "^.*$"})
+		self.assertFalse(ok)
+		self.assertTrue(any("mode" in e.lower() for e in errs))
+
+		# Reject invalid regex syntax
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": "(unclosed"})
+		self.assertFalse(ok)
+		self.assertTrue(any("compile" in e.lower() for e in errs))
+
+		# Reject ReDoS nested quantifier
+		ok, errs = engine.validate_parser_config({"mode": "line_regex", "line_regex": "^(a+)+$"})
+		self.assertFalse(ok)
+		self.assertTrue(any("redos" in e.lower() for e in errs))
+
+		# Accept clean custom bank config and run it end-to-end
+		custom_cfg = {
+			"key": "icici_cc_demo",
+			"mode": "line_regex",
+			"regex_flags": ["IGNORECASE"],
+			"try_rule_date_format": False,
+			"date_formats": ["%d/%m/%Y"],
+			"line_regex": r"^(?P<date>\d{2}/\d{2}/\d{4})\s+(?P<body>.+?)\s+(?P<amt>[0-9,]+\.\d{2})\s+(?P<dc>Dr|Cr)$",
+			"credit_tokens": ["CR"],
+		}
+		ok, errs = engine.validate_parser_config(custom_cfg)
+		self.assertTrue(ok, errs)
+		rows = engine.extract_rows_with_config(
+			["01/12/2026 COFFEE SHOP 250.00 Dr\n02/12/2026 CASHBACK 50.00 Cr\n"],
+			self.rule,
+			{},
+			custom_cfg,
+			helpers=_fake_helpers(),
+		)
+		self.assertEqual([(r["tx_date"], r["tx_type"], r["amount"]) for r in rows], [("2026-12-01", "Expense", 250.0), ("2026-12-02", "Income", 50.0)])
+
 
 if __name__ == "__main__":
 	unittest.main()

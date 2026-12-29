@@ -1,0 +1,104 @@
+{
+ "actions": [],
+ "autoname": "field:template_key",
+ "creation": "2026-12-29 08:26:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "template_key",
+  "label",
+  "family_group",
+  "mode",
+  "is_active",
+  "config_json",
+  "description"
+ ],
+ "fields": [
+  {
+   "description": "Unique parser key (e.g. icici_cc, rbl_cc, federal_bank). lowercase letters, numbers, underscores.",
+   "fieldname": "template_key",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Template Key",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "label",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Label",
+   "reqd": 1
+  },
+  {
+   "description": "Leave blank for a global template shared across all Family Groups.",
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
+  },
+  {
+   "default": "line_regex",
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Mode",
+   "options": "line_regex\nmultiline_block\nrunning_balance\nprev_fragment_line",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Is Active"
+  },
+  {
+   "fieldname": "config_json",
+   "fieldtype": "Code",
+   "label": "Config JSON",
+   "options": "JSON",
+   "reqd": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-29 08:26:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Statement Parser Template",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Family Portal User"
+  },
+  {
+   "read": 1,
+   "role": "Family Viewer"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

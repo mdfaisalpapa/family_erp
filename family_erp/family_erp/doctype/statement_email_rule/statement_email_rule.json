@@ -16,6 +16,7 @@
   "subject_pattern",
   "filename_pattern",
   "parser_key",
+  "parser_config_json",
   "date_format",
   "pdf_password",
   "debit_tx_type",
@@ -99,7 +100,14 @@
    "fieldname": "parser_key",
    "fieldtype": "Select",
    "label": "Parser Key",
-   "options": "auto\nexcel_generic\ncsv_generic\npdf_generic\nhdfc_cc_pdf\nsbi_cc\nau_cc\naxis_cc\nsc_cc\ndbs_cc\nkotak_cc\nhdfc_bank\ncanara_bank\nyono_sbi"
+   "options": "auto\nexcel_generic\ncsv_generic\npdf_generic\nhdfc_cc_pdf\nsbi_cc\nau_cc\naxis_cc\nsc_cc\ndbs_cc\nkotak_cc\nhdfc_bank\ncanara_bank\nyono_sbi\ncustom_json"
+  },
+  {
+   "description": "Optional inline JSON parser config override (see Statement Parser Template).",
+   "fieldname": "parser_config_json",
+   "fieldtype": "Code",
+   "label": "Custom Parser Config (JSON)",
+   "options": "JSON"
   },
   {
    "default": "auto",

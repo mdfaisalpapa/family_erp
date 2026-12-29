@@ -4792,6 +4792,13 @@ from family_erp.api.groups import (  # noqa: F401
 	install_starter_rule_pack,
 )
 
+from family_erp.api.parser_templates import (  # noqa: F401
+	list_parser_templates,
+	save_parser_template,
+	delete_parser_template,
+	test_parser_config,
+)
+
 
 @frappe.whitelist()
 def get_ledger_version():

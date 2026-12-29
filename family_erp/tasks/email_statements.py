@@ -3285,10 +3285,7 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
 
     with _open_pdfplumber() as pdf:
         pages_text = [page.extract_text() or "" for page in pdf.pages]
-        if _is_hdfc_bank_statement(pages_text, pkey=pkey):
-            return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
-        if _is_canara_bank_statement(pages_text, pkey=pkey):
-            return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
+
         def _capture_cc_meta():
             if isinstance(meta, dict):
                 try:
@@ -3298,6 +3295,36 @@ def _extract_pdf_rows(raw_bytes, rule, meta=None):
                         meta["cc_stmt_meta"] = cm
                 except Exception as exc:
                     frappe.logger("family_erp").warning(f"Failed to extract CC statement metadata: {exc}")
+
+        # 1. Custom inline JSON parser config override on the Statement Email Rule
+        inline_cfg_raw = (getattr(rule, "parser_config_json", None) or "").strip()
+        if inline_cfg_raw:
+            import json as _json
+            from family_erp.tasks.parsers.engine import extract_rows_with_config, validate_parser_config
+
+            ok_cfg, cfg_errs = validate_parser_config(inline_cfg_raw)
+            if not ok_cfg:
+                raise ValueError(f"Invalid custom parser_config_json on rule: {'; '.join(cfg_errs)}")
+            _capture_cc_meta()
+            return extract_rows_with_config(pages_text, rule, mappings, _json.loads(inline_cfg_raw), meta=meta)
+
+        # 2. Custom Statement Parser Template (tenant-private or global DB override)
+        if pkey and pkey != "auto":
+            from family_erp.tasks.parsers.engine import _load_db_template_config, extract_rows_with_config
+
+            rule_fg = getattr(rule, "family_group", None)
+            if not rule_fg and getattr(rule, "company", None):
+                _fg_obj = get_group_settings_for_company(rule.company)
+                rule_fg = _fg_obj.name if _fg_obj and _fg_obj.doctype == "Family Group" else None
+            db_tpl_cfg = _load_db_template_config(pkey, family_group=rule_fg)
+            if isinstance(db_tpl_cfg, dict):
+                _capture_cc_meta()
+                return extract_rows_with_config(pages_text, rule, mappings, db_tpl_cfg, meta=meta)
+
+        if _is_hdfc_bank_statement(pages_text, pkey=pkey):
+            return _extract_hdfc_bank_rows(pages_text, rule, mappings, meta=meta)
+        if _is_canara_bank_statement(pages_text, pkey=pkey):
+            return _extract_canara_bank_rows(pages_text, rule, mappings, meta=meta)
         if _is_sbi_cc_statement(pages_text, pkey=pkey):
             _capture_cc_meta()
             return _extract_sbi_cc_rows(pages_text, rule, mappings, meta=meta)

@@ -234,6 +234,19 @@ def statement_email_rule_query_conditions(user=None):
 	return _group_query_condition("Statement Email Rule", user, company_field="company")
 
 
+def parser_template_query_conditions(user=None):
+	u = user or frappe.session.user
+	if not u or u == "Guest":
+		return "1=0"
+	if _is_system_manager(u):
+		return ""
+	allowed_groups = get_user_allowed_family_groups(u) or []
+	base = "(`tabStatement Parser Template`.`family_group` IS NULL OR `tabStatement Parser Template`.`family_group` = '')"
+	if allowed_groups:
+		return f"({base} OR `tabStatement Parser Template`.`family_group` IN ({_sql_in_list(allowed_groups)}))"
+	return base
+
+
 # ---- Specific Frappe has_permission callbacks ----
 def rule_has_permission(doc, ptype="read", user=None):
 	return _check_doc_tenant_permission(doc, user=user)
@@ -245,6 +258,18 @@ def property_has_permission(doc, ptype="read", user=None):
 
 def statement_has_permission(doc, ptype="read", user=None):
 	return _check_doc_tenant_permission(doc, user=user, company_field="company")
+
+
+def parser_template_has_permission(doc, ptype="read", user=None):
+	u = user or frappe.session.user
+	if not u or u == "Guest":
+		return False
+	if _is_system_manager(u):
+		return True
+	fg = getattr(doc, "family_group", None)
+	if not fg:
+		return ptype in ("read", "select")
+	return fg in (get_user_allowed_family_groups(u) or [])
 
 
 # ---- Automatic family_group tagging on insert/validate ----

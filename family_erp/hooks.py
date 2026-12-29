@@ -156,6 +156,7 @@ permission_query_conditions = {
 	"TNEB Meter Reading": "family_erp.setup.tenant_permissions.tneb_reading_query_conditions",
 	"Email Statement Log": "family_erp.setup.tenant_permissions.email_statement_log_query_conditions",
 	"Statement Email Rule": "family_erp.setup.tenant_permissions.statement_email_rule_query_conditions",
+	"Statement Parser Template": "family_erp.setup.tenant_permissions.parser_template_query_conditions",
 }
 
 has_permission = {
@@ -167,6 +168,7 @@ has_permission = {
 	"TNEB Meter Reading": "family_erp.setup.tenant_permissions.property_has_permission",
 	"Email Statement Log": "family_erp.setup.tenant_permissions.statement_has_permission",
 	"Statement Email Rule": "family_erp.setup.tenant_permissions.statement_has_permission",
+	"Statement Parser Template": "family_erp.setup.tenant_permissions.parser_template_has_permission",
 }
 
 # Document Events
