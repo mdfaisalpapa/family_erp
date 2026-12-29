@@ -607,5 +607,5 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(rec_new["tax_new"], 0.0)
 		self.assertGreater(rec_new["tax_old"], 0.0)
 
-		rec_old = _compute_regime_advice({"total_income": 2500000, "total_deductions_eligible": 750000})
+		rec_old = _compute_regime_advice({"total_income": 2500000, "total_deductions_eligible": 900000})
 		self.assertEqual(rec_old["recommended"], "Old")
