@@ -171,7 +171,7 @@
     listEl.innerHTML = `<div class="stmt-rows-table-wrap"><table style="width:100%;font-size:0.78rem;border-collapse:collapse;">
       <thead><tr style="border-bottom:1px solid var(--border-color);"><th align="left" style="padding:0.32rem;">Holding</th><th align="left" style="padding:0.32rem;">Class</th><th align="right" style="padding:0.32rem;">Cost Basis</th><th align="right" style="padding:0.32rem;">Current Value</th><th align="right" style="padding:0.32rem;">Gain / Loss</th>${canW ? '<th align="right" style="padding:0.32rem;">Action</th>' : ''}</tr></thead>
       <tbody>${rows.map((h) => `<tr style="border-bottom:1px solid var(--border-color);">
-          <td style="padding:0.34rem;"><strong>${esc(h.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(h.institution || '')}${h.updated_on ? ` · Updated ${esc(h.updated_on)}` : ''}${h.last_nav ? ` · NAV ₹${Number(h.last_nav).toFixed(2)}` : ''}</div></td>
+          <td style="padding:0.34rem;"><strong>${esc(h.name)}</strong><div style="font-size:0.7rem;color:var(--text-muted);">${esc(h.institution || '')}${h.updated_on ? ` · Updated ${esc(h.updated_on)}` : ''}${h.last_nav ? ` · ${h.asset_class === 'Stocks' ? 'LTP' : 'NAV'} ₹${Number(h.last_nav).toFixed(2)}` : ''}</div></td>
           <td style="padding:0.34rem;"><span class="acct-group-badge">${esc(h.asset_class)}</span></td>
           <td align="right" style="padding:0.34rem;font-variant-numeric:tabular-nums;">${fmtCost(h)}</td>
           <td align="right" style="padding:0.34rem;font-weight:700;font-variant-numeric:tabular-nums;">${esc(inr(h.current_value))}</td>
@@ -263,6 +263,7 @@
       units: (document.getElementById('hd-units') || {}).value || 0,
       linked_account: existing.linked_account || '',
       isin: existing.isin || '',
+      ticker: existing.ticker || '',
       last_nav: existing.last_nav || 0,
       notes: existing.notes || '',
     };

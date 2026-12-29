@@ -421,7 +421,7 @@
             {% if can_write %}
             <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
               <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.openHoldingsCsvModal) openHoldingsCsvModal()">Import CSV</button>
-              <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.refreshMfNavsUI) refreshMfNavsUI()">Refresh MF NAVs</button>
+              <button type="button" class="btn btn-outline" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="if(window.refreshMfNavsUI) refreshMfNavsUI()">Refresh NAVs &amp; Prices</button>
               <button type="button" class="btn btn-primary" style="padding:0.34rem 0.72rem;font-size:0.78rem;" onclick="openHoldingModal()">+ Add Holding</button>
             </div>
             {% endif %}
@@ -7259,9 +7259,9 @@ function _hasRuleForLog(log) {
           const hTotal = linked.reduce((s, h) => s + Number(h.current_value || 0), 0);
           const dates = linked.map(h => String(h.updated_on || '')).filter(Boolean).sort();
           const asOn = dates.length ? dates[dates.length - 1] : '';
-          const mfCount = linked.filter(h => h.asset_class === 'Mutual Fund' && h.scheme_code).length;
+          const liveCount = linked.filter(h => (h.asset_class === 'Mutual Fund' && h.scheme_code) || h.ticker).length;
           hStrip.innerHTML = '<span style="display:inline-flex;align-items:center;gap:0.35rem;flex-wrap:wrap;padding:0.2rem 0.55rem;border-radius:999px;background:var(--bg-soft, #f1f5f9);border:1px solid var(--border-color);">'
-            + '<span>Holdings' + (asOn ? ' (' + escHtml(asOn) + ')' : '') + ': <strong style="color:var(--text-main);">' + escHtml(fmtInr(hTotal)) + '</strong> &middot; ' + linked.length + ' item' + (linked.length === 1 ? '' : 's') + (mfCount ? ' &middot; ' + mfCount + ' live MF' : '') + '</span>'
+            + '<span>Holdings' + (asOn ? ' (' + escHtml(asOn) + ')' : '') + ': <strong style="color:var(--text-main);">' + escHtml(fmtInr(hTotal)) + '</strong> &middot; ' + linked.length + ' item' + (linked.length === 1 ? '' : 's') + (liveCount ? ' &middot; ' + liveCount + ' live' : '') + '</span>'
             + '<button type="button" class="acct-link-btn" style="font-size:0.72rem;font-weight:600;color:var(--primary);" onclick="showTab(\'accounts\');setTimeout(()=>{const p=document.querySelector(\'.sub-pill[data-subtab=accounts-holdings]\');if(typeof showSubTab===\'function\')showSubTab(\'accounts\',\'accounts-holdings\',p);},40);">View &rarr;</button>'
             + '</span>';
           hStrip.style.display = 'block';
@@ -13292,7 +13292,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=13"></script>
-  <script src="/assets/family_erp/js/portal_strategic.js?v=10"></script>
+  <script src="/assets/family_erp/js/portal_strategic.js?v=11"></script>
   <script src="/assets/family_erp/js/portal_tier1.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>

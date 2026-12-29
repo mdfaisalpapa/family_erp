@@ -703,17 +703,26 @@ def _run_refresh_mf_navs(company):
 	except Exception:
 		items = []
 
-	needed = {}
+	import re
+
+	needed_mf = {}
+	needed_stocks = {}
 	for h in items:
 		hid = h.get("id")
-		code = str(h.get("scheme_code") or "").strip()
 		units = flt(h.get("units"))
-		if hid and code and code.isdigit() and units > 0:
-			needed.setdefault(code, []).append((hid, h.get("name")))
+		if not hid or units <= 0:
+			continue
+		code = str(h.get("scheme_code") or "").strip()
+		ticker = str(h.get("ticker") or "").strip().upper()
+		if code and code.isdigit():
+			needed_mf.setdefault(code, []).append((hid, h.get("name")))
+		elif ticker and re.fullmatch(r"[A-Z0-9._\-]{1,24}", ticker):
+			needed_stocks.setdefault(ticker, []).append((hid, h.get("name")))
 
 	nav_by_code = {}
+	stock_by_ticker = {}
 	errors = []
-	if needed:
+	if needed_mf:
 		# Batch-fetch official AMFI NAVAll.txt once (much faster and more reliable than N per-scheme HTTP calls)
 		try:
 			req = urllib.request.Request("https://www.amfiindia.com/spages/NAVAll.txt", headers={"User-Agent": "Mozilla/5.0"})
@@ -726,7 +735,7 @@ def _run_refresh_mf_navs(company):
 				if len(parts) < 5:
 					continue
 				c = parts[0].strip()
-				if c in needed:
+				if c in needed_mf:
 					nv = flt(parts[4].strip())
 					if nv > 0:
 						nav_by_code[c] = round(nv, 4)
@@ -734,7 +743,7 @@ def _run_refresh_mf_navs(company):
 			errors.append(f"AMFI feed: {e}")
 
 		# Fallback to api.mfapi.in only for scheme codes not resolved from AMFI
-		for code in needed:
+		for code in needed_mf:
 			if code in nav_by_code:
 				continue
 			try:
@@ -746,38 +755,68 @@ def _run_refresh_mf_navs(company):
 					if nv > 0:
 						nav_by_code[code] = round(nv, 4)
 			except Exception as e:
-				label = needed[code][0][1] if needed[code] else code
+				label = needed_mf[code][0][1] if needed_mf[code] else code
 				errors.append(f"{label}: {e}")
 
+	for ticker in needed_stocks:
+		try:
+			url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker, safe='.')}?range=1d&interval=1d"
+			req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+			with urllib.request.urlopen(req, timeout=8) as resp:
+				payload = json.loads(resp.read().decode("utf-8"))
+			meta = ((payload.get("chart") or {}).get("result") or [{}])[0].get("meta") or {}
+			px = flt(meta.get("regularMarketPrice"))
+			if px > 0:
+				stock_by_ticker[ticker] = round(px, 4)
+		except Exception as e:
+			label = needed_stocks[ticker][0][1] if needed_stocks[ticker] else ticker
+			errors.append(f"{label}: {e}")
+
 	nav_updates = {
-		hid: nav_by_code[code]
-		for code, targets in needed.items()
+		hid: (nav_by_code[code], "mf")
+		for code, targets in needed_mf.items()
 		if code in nav_by_code
 		for hid, _nm in targets
 	}
+	for ticker, targets in needed_stocks.items():
+		if ticker in stock_by_ticker:
+			for hid, _nm in targets:
+				nav_updates[hid] = (stock_by_ticker[ticker], "stock")
 
-	updated = 0
+	updated_mf = 0
+	updated_stocks = 0
 	if nav_updates:
 		today_str = str(today())
 
 		def _merge_navs(cur):
-			nonlocal updated
+			nonlocal updated_mf, updated_stocks
 			cur_list = cur if isinstance(cur, list) else []
-			cnt = 0
+			mf_cnt = 0
+			st_cnt = 0
 			for h in cur_list:
 				hid = h.get("id")
 				if hid in nav_updates and flt(h.get("units")) > 0:
-					nav = nav_updates[hid]
-					h["last_nav"] = nav
-					h["current_value"] = round(flt(h.get("units")) * nav, 2)
+					px, kind = nav_updates[hid]
+					h["last_nav"] = px
+					h["current_value"] = round(flt(h.get("units")) * px, 2)
 					h["updated_on"] = today_str
-					cnt += 1
-			updated = cnt
+					if kind == "stock":
+						st_cnt += 1
+					else:
+						mf_cnt += 1
+			updated_mf = mf_cnt
+			updated_stocks = st_cnt
 			return cur_list
 
 		_locked_update_default_json(key, _merge_navs, default=[])
 		frappe.db.commit()
-	return {"ok": True, "updated": updated, "errors": errors}
+	return {
+		"ok": True,
+		"updated": updated_mf + updated_stocks,
+		"updated_mf": updated_mf,
+		"updated_stocks": updated_stocks,
+		"errors": errors,
+	}
 
 
 @frappe.whitelist(methods=["POST"])

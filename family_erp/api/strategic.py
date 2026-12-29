@@ -459,6 +459,7 @@ def save_manual_holding(holding_json):
 		"updated_on": str(data.get("updated_on") or today()),
 		"notes": str(data.get("notes") or "")[:200],
 		"scheme_code": str(data.get("scheme_code") or "")[:20],
+		"ticker": str(data.get("ticker") or "").strip().upper()[:24],
 		"linked_account": str(data.get("linked_account") or "").strip()[:140],
 		"isin": str(data.get("isin") or "").strip().upper()[:20],
 		"last_nav": round(max(0.0, flt(data.get("last_nav"))), 4) if data.get("last_nav") not in (None, "") else 0.0,
