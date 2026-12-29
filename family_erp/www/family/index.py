@@ -46,8 +46,10 @@ def get_context(context):
 	user_roles = frappe.get_roles(user)
 	is_system_manager = "System Manager" in user_roles
 
-	# Fetch mapped companies from Family Accounting Settings
-	settings = frappe.get_single("Family Accounting Settings")
+	# Fetch mapped companies from Family Group (with fallback to Family Accounting Settings)
+	from family_erp.utils.family_group import get_group_settings_for_company
+
+	settings = get_group_settings_for_company(frappe.form_dict.get("company") if is_system_manager else None)
 	all_mapped_companies = [m.family_company for m in settings.company_mappings if m.family_company]
 
 	# Check global User Permissions for Company (ignore scoped applicable_for rows used by Property Manager)

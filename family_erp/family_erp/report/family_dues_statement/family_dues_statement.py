@@ -21,10 +21,11 @@ def execute(filters=None):
 			frappe.PermissionError,
 		)
 
-	# Find the clearing account for the company
-	# If company is one of the 6 family companies, lookup counterparty_clearing_account in Family Accounting Settings
+	# Find the clearing account for the company via Family Group (fallback: Family Accounting Settings)
+	from family_erp.utils.family_group import get_group_settings_for_company
+
 	clearing_account = None
-	settings = frappe.get_single("Family Accounting Settings")
+	settings = get_group_settings_for_company(company)
 
 	for mapping in settings.company_mappings:
 		if mapping.family_company == company:
@@ -32,17 +33,18 @@ def execute(filters=None):
 			break
 
 	if not clearing_account:
-		# Fallback: check if standard Due to Faisal Household exists in that company
+		# Fallback: check if standard Due to <primary_company> exists in that company
+		primary_name = (settings.primary_company or "Faisal Household").strip()
 		candidate = frappe.db.get_value(
 			"Account",
-			{"company": company, "account_name": "Due to Faisal Household"},
+			{"company": company, "account_name": f"Due to {primary_name}"},
 			"name",
 		)
 		if candidate:
 			clearing_account = candidate
 		else:
 			frappe.throw(
-				_("No clearing account found for Company {0} in Family Accounting Settings").format(company)
+				_("No clearing account found for Company {0} in Family Group / Settings").format(company)
 			)
 
 	columns = get_columns()

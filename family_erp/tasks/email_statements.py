@@ -9,6 +9,11 @@ import frappe
 from frappe.desk.doctype.tag.tag import DocTags
 from frappe.utils import flt, getdate
 from family_erp.api.portal_common import escape_like, locked_update_default_json
+from family_erp.utils.family_group import (
+    get_all_active_family_groups,
+    get_company_mapping,
+    get_group_settings_for_company,
+)
 from family_erp.utils.rules_engine import evaluate_rules
 
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
@@ -39,16 +44,13 @@ def _extract_bare_email(raw):
 def _get_company_forwarders(company):
     if not company:
         return []
-    rows = frappe.get_all(
-        "Statement Forwarder",
-        filters={"parent": "Family Accounting Settings", "parenttype": "Family Accounting Settings", "company": company},
-        pluck="email",
-    )
+    settings = get_group_settings_for_company(company)
     out = []
-    for r in (rows or []):
-        val = r.get("email") if isinstance(r, dict) else r
-        clean = (val or "").strip().lower()
-        if clean:
+    for r in (getattr(settings, "statement_forwarders", None) or []):
+        if (r.company or "") != company:
+            continue
+        clean = (r.email or "").strip().lower()
+        if clean and clean not in out:
             out.append(clean)
     return out
 
@@ -111,14 +113,14 @@ def _resolve_company_inboxes(company=None):
     """Return list of (company, email_account_name) pairs to poll."""
     pairs = []
     seen = set()
-    primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
     if company:
         inbox = get_company_inbox_name(company)
         if frappe.db.exists("Email Account", {"name": inbox, "enable_incoming": 1}):
             pairs.append((company, inbox))
             seen.add(inbox)
-        if primary == company:
-            fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+        settings = get_group_settings_for_company(company)
+        if settings and settings.primary_company == company:
+            fallback = settings.statement_email_account
             if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
                 pairs.append((company, fallback))
                 seen.add(fallback)
@@ -130,9 +132,19 @@ def _resolve_company_inboxes(company=None):
             pairs.append((comp, ea))
             seen.add(ea)
 
-    if primary:
-        fallback = frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
-        if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+    groups = get_all_active_family_groups()
+    if groups:
+        for fg in groups:
+            primary = fg.primary_company
+            fallback = fg.statement_email_account
+            if primary and fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+                pairs.append((primary, fallback))
+                seen.add(fallback)
+    else:
+        settings = get_group_settings_for_company()
+        primary = getattr(settings, "primary_company", None)
+        fallback = getattr(settings, "statement_email_account", None)
+        if primary and fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
             pairs.append((primary, fallback))
     return pairs
 
@@ -1086,13 +1098,7 @@ def _pick_utility_expense_account(company, kind):
 def _resolve_family_mapping_for_company(primary_company, target_company):
     if not primary_company or not target_company or primary_company == target_company:
         return None
-    if not frappe.db.exists("DocType", "Family Accounting Settings"):
-        return None
-    settings = frappe.get_single("Family Accounting Settings")
-    for m in (settings.company_mappings or []):
-        if m.family_company == target_company:
-            return m
-    return None
+    return get_company_mapping(primary_company, target_company)
 
 
 def _resolve_property_utility_row(narration, tx_date, amount, orig_tx_type, primary_company, reference_no=""):
@@ -3338,10 +3344,10 @@ def _resolve_family_mapping_for_account(company, account):
     if not company or not account:
         return None
     try:
-        settings = frappe.get_single("Family Accounting Settings")
+        settings = get_group_settings_for_company(company)
     except Exception:
         return None
-    if company != settings.primary_company:
+    if not settings or company != settings.primary_company:
         return None
     for m in (settings.company_mappings or []):
         if m.family_company and m.primary_clearing_account == account:
@@ -3649,7 +3655,9 @@ def _create_ledger_entry_for_row(log_doc, row):
 
 
 def _fetch_unread_statement_messages(email_account=None, include_attachments=True):
-    email_account = email_account or frappe.db.get_single_value("Family Accounting Settings", "statement_email_account")
+    if not email_account:
+        settings = get_group_settings_for_company()
+        email_account = getattr(settings, "statement_email_account", None)
     if not email_account:
         return []
 

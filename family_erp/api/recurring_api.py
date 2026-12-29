@@ -100,7 +100,9 @@ def _validate_recurring_payload(company, tx_type, amount, from_account, to_accou
 
 	_validate_account_belongs_to(from_account, company, "From Account")
 	if tx_type == "Family":
-		settings = frappe.get_single("Family Accounting Settings")
+		from family_erp.utils.family_group import get_group_settings_for_company
+
+		settings = get_group_settings_for_company(company)
 		if company != settings.primary_company:
 			frappe.throw(
 				_("Inter-company Family Rules can only be created from {0}.").format(

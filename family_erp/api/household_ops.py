@@ -732,8 +732,9 @@ def run_health_check():
 	checks.append({"key": "unmatched_emails", "label": "Unmatched Emails (>7 days old)", "value": old_unmatched, "status": "ok" if old_unmatched == 0 else "warn", "hint": "Use Clear Noise or create a Statement Email Rule."})
 
 	# 4. Negative bank balances across companies (excluding clearing, wallets, and family mirror settlement accounts)
-	settings = frappe.get_single("Family Accounting Settings")
-	primary_co = settings.primary_company or ""
+	from family_erp.utils.family_group import get_group_primary_company
+
+	primary_co = get_group_primary_company(company)
 	neg_comps = []
 	for c in (frappe.get_all("Company", pluck="name", ignore_permissions=True) if has_cross_company_property_access() else [company]):
 		extra_filter = "AND acc.account_name != 'Personal Bank / Cash'" if c != primary_co else ""

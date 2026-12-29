@@ -1276,7 +1276,9 @@ def get_form_options():
 		elif acc.root_type in ("Asset", "Liability", "Equity"):
 			other_assets_liabilities.append(item)
 
-	settings = frappe.get_single("Family Accounting Settings")
+	from family_erp.utils.family_group import get_group_settings_for_company
+
+	settings = get_group_settings_for_company(company)
 	family_companies = []
 	if company == settings.primary_company:
 		for m in settings.company_mappings:
@@ -1304,7 +1306,9 @@ def get_form_options():
 def _resolve_family_mapping_for_account(company, account):
 	if not company or not account:
 		return None
-	settings = frappe.get_single("Family Accounting Settings")
+	from family_erp.utils.family_group import get_group_settings_for_company
+
+	settings = get_group_settings_for_company(company)
 	if company != settings.primary_company:
 		return None
 	for m in (settings.company_mappings or []):
@@ -1357,7 +1361,9 @@ def _normalize_split_rows(split_rows, main_side, main_amt, company=None):
 def _plan_mirrored_split_entries(company, tx_type, clean_splits):
 	if not company or not clean_splits:
 		return []
-	settings = frappe.get_single("Family Accounting Settings")
+	from family_erp.utils.family_group import get_group_settings_for_company
+
+	settings = get_group_settings_for_company(company)
 	if company != settings.primary_company:
 		return []
 	mapping_by_acct = {
@@ -1382,7 +1388,7 @@ def _plan_mirrored_split_entries(company, tx_type, clean_splits):
 			if not cp_acct:
 				frappe.throw(
 					_(
-						"Configure Default Bank/Cash Account in Family Accounting Settings for '{0}' before splitting Income into '{1}'."
+						"Configure Default Bank/Cash Account in Family Group (or Family Accounting Settings) for '{0}' before splitting Income into '{1}'."
 					).format(m.family_company, s["account"])
 				)
 			_validate_account_belongs_to(cp_acct, m.family_company, _("Counterparty Account"))
@@ -1392,7 +1398,7 @@ def _plan_mirrored_split_entries(company, tx_type, clean_splits):
 			if not cp_acct:
 				frappe.throw(
 					_(
-						"Configure Default Expense Account in Family Accounting Settings for '{0}' before splitting into '{1}'."
+						"Configure Default Expense Account in Family Group (or Family Accounting Settings) for '{0}' before splitting into '{1}'."
 					).format(m.family_company, s["account"])
 				)
 			_validate_account_belongs_to(cp_acct, m.family_company, _("Counterparty Account"))
@@ -1623,7 +1629,9 @@ def create_transaction(
 	if tx_type == "Family":
 		if not family_company:
 			frappe.throw(_("Please select a Family Company for Family transactions."))
-		settings = frappe.get_single("Family Accounting Settings")
+		from family_erp.utils.family_group import get_group_settings_for_company
+
+		settings = get_group_settings_for_company(company)
 		if company != settings.primary_company:
 			frappe.throw(
 				_("Inter-company Family Transactions can only be created from {0}.").format(
@@ -2078,7 +2086,9 @@ def update_transaction(
 				source_account = chk_dst
 
 		if norm_type == "Family":
-			settings = frappe.get_single("Family Accounting Settings")
+			from family_erp.utils.family_group import get_group_settings_for_company
+
+			settings = get_group_settings_for_company(company)
 			if company != settings.primary_company:
 				frappe.throw(
 					_("Inter-company Family Transactions can only be created from {0}.").format(
@@ -2397,7 +2407,9 @@ def save_template(
 		_validate_account_belongs_to(to_account, target_company, "To Account")
 
 	if tx_type == "Family" or family_company:
-		settings = frappe.get_single("Family Accounting Settings")
+		from family_erp.utils.family_group import get_group_settings_for_company
+
+		settings = get_group_settings_for_company(company)
 		if company != settings.primary_company:
 			frappe.throw(
 				_("Family templates can only be created from {0}.").format(settings.primary_company),
@@ -4266,8 +4278,9 @@ def _validate_imap_hostname(email_server):
 def get_statement_inbox():
 	company, can_write = _resolve_portal_company()
 	from family_erp.tasks.email_statements import get_company_inbox_name
+	from family_erp.utils.family_group import get_group_settings_for_company
 
-	settings = frappe.get_single("Family Accounting Settings")
+	settings = get_group_settings_for_company(company)
 	forwarders = [
 		(r.email or "").strip().lower()
 		for r in (getattr(settings, "statement_forwarders", None) or [])
@@ -4359,7 +4372,9 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 			parsed_forwarders = [e.lower() for e in _parse_csv_list(forwarder_emails, split_newlines=True)]
 			for addr in parsed_forwarders:
 				frappe.utils.validate_email_address(addr, throw=True)
-			settings = frappe.get_single("Family Accounting Settings")
+			from family_erp.utils.family_group import get_group_settings_for_company
+
+			settings = get_group_settings_for_company(company)
 			kept = [r for r in (getattr(settings, "statement_forwarders", None) or []) if r.company != company]
 			settings.set("statement_forwarders", [])
 			for r in kept:
@@ -4498,7 +4513,9 @@ def update_staged_row_fields(
 			frappe.throw(_("Invalid row type '{0}'.").format(clean_type))
 		target_row.tx_type = clean_type
 		if clean_type == "Family":
-			settings = frappe.get_single("Family Accounting Settings")
+			from family_erp.utils.family_group import get_group_settings_for_company
+
+			settings = get_group_settings_for_company(company)
 			mappings = [m for m in (settings.company_mappings or []) if m.family_company]
 			chosen_fc = (family_company or getattr(target_row, "family_company", None) or "").strip()
 			matched = next((m for m in mappings if m.family_company == chosen_fc), None)

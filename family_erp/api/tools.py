@@ -326,8 +326,10 @@ def get_fy_tax_summary(fy_start_year=None):
 @frappe.whitelist()
 def get_family_dues_summary():
 	"""Return live inter-family clearing account balances for one-click settlement."""
+	from family_erp.utils.family_group import get_group_settings_for_company
+
 	company, can_write = _resolve_portal_company()
-	settings = frappe.get_single("Family Accounting Settings")
+	settings = get_group_settings_for_company(company)
 	candidates = []
 	for m in (settings.company_mappings or []):
 		acct = (m.primary_clearing_account or "").strip()

@@ -25,10 +25,17 @@ class FamilyTransaction(Document):
 			frappe.throw(_("Primary Company and Family Company cannot be the same."))
 
 	def fetch_mapping(self):
-		settings = frappe.get_single("Family Accounting Settings")
-		if not settings.primary_company:
-			settings.primary_company = self.primary_company
-		return settings.get_mapping(self.family_company)
+		from family_erp.utils.family_group import get_company_mapping
+
+		mapping = get_company_mapping(self.primary_company, self.family_company)
+		if mapping:
+			return mapping
+		frappe.throw(
+			_("No Family Company Mapping found for company '{0}' under '{1}'.").format(
+				self.family_company, self.primary_company
+			),
+			title=_("Mapping Missing"),
+		)
 
 	def set_default_counterparty_account(self, mapping):
 		if self.counterparty_account:
@@ -42,7 +49,7 @@ class FamilyTransaction(Document):
 			else:
 				frappe.throw(
 					_(
-						"Counterparty Account is required for '{0}' or configure Default Expense Account in Family Accounting Settings for '{1}'."
+						"Counterparty Account is required for '{0}' or configure Default Expense Account in Family Group (or Family Accounting Settings) for '{1}'."
 					).format(self.transaction_type, self.family_company)
 				)
 		elif self.transaction_type in ("Settlement Received", "Advance Given"):
@@ -51,7 +58,7 @@ class FamilyTransaction(Document):
 			else:
 				frappe.throw(
 					_(
-						"Counterparty Account is required for '{0}' or configure Default Bank/Cash Account in Family Accounting Settings for '{1}'."
+						"Counterparty Account is required for '{0}' or configure Default Bank/Cash Account in Family Group (or Family Accounting Settings) for '{1}'."
 					).format(self.transaction_type, self.family_company)
 				)
 

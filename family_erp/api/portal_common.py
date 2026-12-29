@@ -76,12 +76,12 @@ def resolve_portal_company():
 	if is_system_manager and not user_allowed_companies:
 		company = form_dict.get("company")
 		if not company:
-			from family_erp.utils.family_group import get_group_primary_company
+			from family_erp.utils.family_group import get_group_primary_company, get_group_settings_for_company
 
 			company = get_group_primary_company()
 			if not company:
-				settings = frappe.get_single("Family Accounting Settings")
-				if settings.company_mappings:
+				settings = get_group_settings_for_company()
+				if settings and settings.company_mappings:
 					company = settings.company_mappings[0].family_company
 			if not company:
 				company = "Faisal Household"

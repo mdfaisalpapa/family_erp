@@ -6,6 +6,7 @@
 import frappe
 from frappe.utils import add_days, escape_html, flt, fmt_money
 from family_erp.api.portal_common import LIQUID_ACCOUNT_NOT_CLEARING_SQL
+from family_erp.utils.family_group import get_all_group_primary_companies, get_group_primary_company
 
 
 def _digest_recipients(company):
@@ -30,16 +31,7 @@ def _digest_recipients(company):
 	return sorted(valid)
 
 
-def send_weekly_digest():
-	"""Send a concise weekly financial digest to enabled System Managers / Family Portal Users."""
-	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
-		return {"ok": False, "reason": "No default outgoing Email Account configured."}
-
-	settings = frappe.get_single("Family Accounting Settings")
-	company = settings.primary_company
-	if not company:
-		return {"ok": False, "reason": "No primary company configured."}
-
+def _send_weekly_digest_for_company(company):
 	from family_erp.api.insights import get_net_worth_and_savings_trend, get_upcoming_due
 
 	prev_user = frappe.session.user
@@ -65,19 +57,37 @@ def send_weekly_digest():
 		)
 		valid = _digest_recipients(company)
 		if not valid:
-			return {"ok": False, "reason": "No enabled recipients."}
+			return {"ok": False, "company": company, "reason": "No enabled recipients."}
 		for rcpt in valid:
 			frappe.sendmail(recipients=[rcpt], subject=f"{company} Weekly Finance Digest", message=body)
-		return {"ok": True, "recipients": valid}
+		return {"ok": True, "company": company, "recipients": valid}
 	finally:
 		frappe.set_user(prev_user)
+
+
+def send_weekly_digest(company=None):
+	"""Send a concise weekly financial digest to enabled System Managers / Family Portal Users."""
+	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
+		return {"ok": False, "reason": "No default outgoing Email Account configured."}
+
+	companies = [company] if company else get_all_group_primary_companies()
+	if not companies:
+		return {"ok": False, "reason": "No primary company configured."}
+
+	if len(companies) == 1:
+		res = _send_weekly_digest_for_company(companies[0])
+		res.pop("company", None)
+		return res
+
+	results = [_send_weekly_digest_for_company(c) for c in companies]
+	all_recipients = sorted({r for res in results for r in (res.get("recipients") or [])})
+	return {"ok": any(r.get("ok") for r in results), "recipients": all_recipients, "results": results}
 
 
 def build_monthly_snapshot_html(company=None):
 	"""Build a crisp HTML Monthly Household Snapshot covering Net Worth, Cash, Savings Rate, Top 5 Categories, Unpaid Rent, CC Dues & TNEB spikes."""
 	if not company:
-		settings = frappe.get_single("Family Accounting Settings")
-		company = settings.primary_company
+		company = get_group_primary_company()
 	if not company:
 		return {"subject": "Monthly Snapshot", "html": "<p>No primary company configured.</p>"}
 
@@ -177,16 +187,27 @@ def build_monthly_snapshot_html(company=None):
 		frappe.set_user(prev_user)
 
 
+def _send_monthly_snapshot_for_company(company):
+	valid = _digest_recipients(company) if company else []
+	if not valid:
+		return {"ok": False, "company": company, "reason": "No enabled recipients."}
+	snap = build_monthly_snapshot_html(company)
+	for rcpt in valid:
+		frappe.sendmail(recipients=[rcpt], subject=snap["subject"], message=snap["html"])
+	return {"ok": True, "company": company, "recipients": valid, "subject": snap["subject"]}
+
+
 def send_monthly_snapshot(company=None):
 	"""Send the Monthly Household Snapshot email to enabled Family Portal Users authorized for company."""
 	if not frappe.db.exists("Email Account", {"default_outgoing": 1, "enable_outgoing": 1}):
 		return {"ok": False, "reason": "No default outgoing Email Account configured."}
-	if not company:
-		company = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
-	valid = _digest_recipients(company) if company else []
-	if not valid:
-		return {"ok": False, "reason": "No enabled recipients."}
-	snap = build_monthly_snapshot_html(company)
-	for rcpt in valid:
-		frappe.sendmail(recipients=[rcpt], subject=snap["subject"], message=snap["html"])
-	return {"ok": True, "recipients": valid, "subject": snap["subject"]}
+	companies = [company] if company else get_all_group_primary_companies()
+	if not companies:
+		return {"ok": False, "reason": "No primary company configured."}
+	if len(companies) == 1:
+		res = _send_monthly_snapshot_for_company(companies[0])
+		res.pop("company", None)
+		return res
+	results = [_send_monthly_snapshot_for_company(c) for c in companies]
+	all_recipients = sorted({r for res in results for r in (res.get("recipients") or [])})
+	return {"ok": any(r.get("ok") for r in results), "recipients": all_recipients, "results": results}

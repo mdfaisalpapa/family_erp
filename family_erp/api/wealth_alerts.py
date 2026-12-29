@@ -448,7 +448,9 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	if not has_cross_company_property_access(frappe.session.user):
 		frappe.throw(_("Cross-company access is required to book inter-company dues."), frappe.PermissionError)
-	settings_primary = frappe.db.get_single_value("Family Accounting Settings", "primary_company")
+	from family_erp.utils.family_group import get_group_primary_company
+
+	settings_primary = get_group_primary_company(company)
 	if settings_primary and company != settings_primary:
 		frappe.throw(_("Inter-company dues must be booked from the primary company ({0}).").format(settings_primary), frappe.PermissionError)
 	valid_types = ("Expense Paid on Behalf", "Settlement Received", "Advance Given", "Refund on Behalf")

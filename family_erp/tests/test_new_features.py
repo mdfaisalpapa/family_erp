@@ -641,3 +641,35 @@ class TestNewFeatures(unittest.TestCase):
 			mock_frappe.get_doc.return_value = fake_fg
 			# Member B revoked can_head_manage consent, so Head cannot manage Member B
 			self.assertEqual(fg_mod.get_head_manageable_companies("head@example.com"), ["Faisal Household", "Member A"])
+
+		# Phase 2 helpers: group settings resolution & multi-group primary companies
+		fake_fg_2 = SimpleNamespace(
+			name="Other Household",
+			primary_company="Other Household",
+			is_active=1,
+			statement_email_account="Statement Inbox - Other Household",
+			statement_forwarders=[],
+		)
+		fake_fg.statement_email_account = "Statement Inbox - Faisal Household"
+		fake_fg.statement_forwarders = [
+			SimpleNamespace(company="Faisal Household", email="Fwd@Example.com"),
+			SimpleNamespace(company="Member A", email="other@example.com"),
+		]
+		with (
+			patch.object(fg_mod, "get_family_group_for_company", side_effect=lambda c: fake_fg if c == "Member A" else None),
+			patch.object(fg_mod, "frappe") as mock_frappe,
+		):
+			mock_frappe.get_single.return_value = SimpleNamespace(primary_company="Legacy Primary")
+			self.assertIs(fg_mod.get_group_settings_for_company("Member A"), fake_fg)
+			self.assertEqual(fg_mod.get_group_settings_for_company("Unmapped").primary_company, "Legacy Primary")
+
+		with patch.object(fg_mod, "get_all_active_family_groups", return_value=[fake_fg, fake_fg_2]):
+			self.assertEqual(
+				fg_mod.get_all_group_primary_companies(),
+				["Faisal Household", "Other Household"],
+			)
+
+		from family_erp.tasks import email_statements as es_mod
+
+		with patch.object(es_mod, "get_group_settings_for_company", return_value=fake_fg):
+			self.assertEqual(es_mod._get_company_forwarders("Faisal Household"), ["fwd@example.com"])

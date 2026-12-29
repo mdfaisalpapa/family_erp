@@ -100,6 +100,36 @@ def get_group_primary_company(company=None):
 		return ""
 
 
+def get_group_settings_for_company(company=None):
+	"""Return active `Family Group` doc for `company` (or legacy `Family Accounting Settings` singleton).
+
+	Both expose `.primary_company`, `.statement_email_account`, `.company_mappings`,
+	and `.statement_forwarders` with identical child table schemas.
+	"""
+	if company:
+		fg = get_family_group_for_company(company)
+		if fg:
+			return fg
+	return frappe.get_single("Family Accounting Settings")
+
+
+def get_all_active_family_groups():
+	"""Return list of all active `Family Group` docs (empty list if DocType not migrated)."""
+	if not _group_doctype_ready():
+		return []
+	names = frappe.get_all("Family Group", filters={"is_active": 1}, pluck="name", ignore_permissions=True)
+	return [frappe.get_doc("Family Group", n) for n in names]
+
+
+def get_all_group_primary_companies():
+	"""Return primary companies across all active Family Groups (falling back to singleton)."""
+	groups = get_all_active_family_groups()
+	if groups:
+		return [g.primary_company for g in groups if g.primary_company]
+	primary = get_group_primary_company()
+	return [primary] if primary else []
+
+
 def get_group_companies(family_group):
 	"""Return deduplicated list `[primary_company, *mapped_member_companies]` for a `Family Group` doc or name."""
 	fg = frappe.get_doc("Family Group", family_group) if isinstance(family_group, str) else family_group
