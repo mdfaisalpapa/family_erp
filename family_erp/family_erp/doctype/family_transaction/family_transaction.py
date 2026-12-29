@@ -88,6 +88,21 @@ class FamilyTransaction(Document):
 		if cp_meta.is_group:
 			frappe.throw(_("Counterparty Account '{0}' cannot be a group account.").format(self.counterparty_account))
 
+		from family_erp.api.portal_common import is_clearing_account_name
+
+		if is_clearing_account_name(self.funding_account):
+			frappe.throw(
+				_("Funding Account '{0}' cannot be an inter-company clearing account (Due from/to).").format(
+					self.funding_account
+				)
+			)
+		if is_clearing_account_name(self.counterparty_account):
+			frappe.throw(
+				_("Counterparty Account '{0}' cannot be an inter-company clearing account (Due from/to).").format(
+					self.counterparty_account
+				)
+			)
+
 	def on_submit(self):
 		mapping = self.fetch_mapping()
 		remark = f"{self.name}: {self.description or ''}".strip()

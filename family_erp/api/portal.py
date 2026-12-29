@@ -2100,6 +2100,12 @@ def update_transaction(
 			if not family_company or family_company not in mapped:
 				frappe.throw(_("Invalid Family Company '{0}'.").format(family_company))
 			new_src = (source_account or hydrated_old.get("family_funding_account") or hydrated_old.get("from_account") or "").strip()
+			if _is_clearing_account_name(new_src):
+				alt_src = (hydrated_old.get("family_funding_account") or "").strip()
+				if alt_src and not _is_clearing_account_name(alt_src):
+					new_src = alt_src
+				else:
+					frappe.throw(_("Funding Account '{0}' cannot be an inter-company clearing account (Due from/to).").format(new_src))
 			_validate_account_belongs_to(new_src, company, "Funding Account")
 
 			old_ft_tx_type = None

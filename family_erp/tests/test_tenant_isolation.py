@@ -247,6 +247,36 @@ class TestTenantIsolation(unittest.TestCase):
 		):
 			self.assertEqual(pc.require_rules_manager(), "Co Member")
 
+	def test_family_transaction_rejects_clearing_account_as_funding_or_counterparty(self):
+		import frappe
+		from family_erp.family_erp.doctype.family_transaction.family_transaction import FamilyTransaction
+
+		ft = FamilyTransaction.__new__(FamilyTransaction)
+		ft.primary_company = "Faisal Household"
+		ft.family_company = "Saira Banu"
+		ft.funding_account = "Due from Saira Banu - FH"
+		ft.counterparty_account = "General Expenses - SB"
+
+		mock_frappe = MagicMock()
+		mock_frappe.ValidationError = frappe.ValidationError
+		mock_frappe.throw.side_effect = lambda msg, exc=None: (_ for _ in ()).throw((exc or frappe.ValidationError)(msg))
+		mock_frappe.db.get_value.side_effect = lambda dt, name, fields, as_dict=True: (
+			SimpleNamespace(company="Faisal Household", is_group=0)
+			if name == "Due from Saira Banu - FH"
+			else SimpleNamespace(company="Saira Banu", is_group=0)
+		)
+		with (
+			patch("family_erp.family_erp.doctype.family_transaction.family_transaction.frappe", mock_frappe),
+			patch("family_erp.family_erp.doctype.family_transaction.family_transaction._", side_effect=lambda s: s),
+		):
+			with self.assertRaises(frappe.ValidationError):
+				ft.validate_accounts()
+
+			ft.funding_account = "Credit Card - Hdfc Infinia - FH"
+			ft.counterparty_account = "Due to Faisal Household - SB"
+			with self.assertRaises(frappe.ValidationError):
+				ft.validate_accounts()
+
 	def test_sbi_unipay_no_hardcoded_personal_hints(self):
 		from family_erp.tasks.parsers import sbi_unipay
 
