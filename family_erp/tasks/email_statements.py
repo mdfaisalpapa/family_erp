@@ -41,6 +41,21 @@ def _extract_bare_email(raw):
     return (m.group(1) if m else val).strip().lower()
 
 
+def _resolve_inbound_group_for_message(msg):
+    """Resolve target Family Group from catch-all recipient alias (`<slug>@in.domain`)."""
+    from family_erp.api.groups import resolve_group_by_inbound_alias
+
+    if not isinstance(msg, dict):
+        return None
+    for key in ("recipients", "recipient", "to", "cc"):
+        raw = msg.get(key) or ""
+        for part in re.split(r"[,;]+", str(raw)):
+            fg = resolve_group_by_inbound_alias(part)
+            if fg:
+                return fg
+    return None
+
+
 def _get_company_forwarders(company):
     if not company:
         return []

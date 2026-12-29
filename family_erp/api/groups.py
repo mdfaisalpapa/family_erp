@@ -92,15 +92,18 @@ def _grant_company_user_perm(user, company, role_name="Family Portal User"):
 
 def _serialize_group(fg, user):
 	head = is_group_head(user, fg)
+	slug = fg.slug or ""
 	return {
 		"name": fg.name,
 		"group_name": fg.group_name,
-		"slug": fg.slug,
+		"slug": slug,
+		"inbound_alias": f"{slug}@in.familyerp.local" if slug else "",
 		"primary_company": fg.primary_company,
 		"head_user": fg.head_user,
 		"is_head": head,
 		"invite_enabled": cint(fg.invite_enabled),
 		"invite_code": fg.invite_code if head else "",
+		"statement_email_account": fg.statement_email_account or "",
 		"members": [
 			{
 				"user": mb.user,
@@ -123,6 +126,95 @@ def _serialize_group(fg, user):
 		],
 		"manageable_companies": get_head_manageable_companies(user) if head else [],
 	}
+
+
+def resolve_group_by_inbound_alias(recipient_address):
+	"""Resolve an active `Family Group` doc from an inbound email alias like `<slug>@in.example.com`
+	or `<slug>+bank@in.example.com`. Returns `Family Group` doc or None.
+	"""
+	import re
+
+	raw = str(recipient_address or "").strip().lower()
+	if not raw:
+		return None
+	m = re.search(r"<([^>]+)>", raw)
+	addr = (m.group(1) if m else raw).strip()
+	if "@" not in addr:
+		return None
+	local = addr.split("@", 1)[0].split("+", 1)[0].strip()
+	if not local:
+		return None
+	try:
+		if not frappe.db.table_exists("Family Group"):
+			return None
+	except Exception:
+		return None
+	gname = frappe.db.get_value("Family Group", {"slug": local, "is_active": 1}, "name")
+	return frappe.get_doc("Family Group", gname) if gname else None
+
+
+STARTER_INDIA_RULES = (
+	{
+		"title": "UPI Food Delivery (Swiggy / Zomato)",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "swiggy|zomato", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "Food"},
+		],
+	},
+	{
+		"title": "Groceries (Blinkit / Zepto / BigBasket / Instamart)",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "blinkit|zepto|bigbasket|instamart|dmart", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "Groceries"},
+		],
+	},
+	{
+		"title": "Electricity & Utilities (TNEB / BESCOM / MSEDCL / Water)",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "tneb|tangedco|bescom|msedcl|cmwssb|electricity|water tax", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "Utilities"},
+		],
+	},
+	{
+		"title": "Fuel & Commute (Uber / Ola / Rapido / Fuel)",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "uber|ola|rapido|indian oil|hpcl|bpcl|petrol|diesel", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "Transport"},
+		],
+	},
+	{
+		"title": "Investments (Groww / Zerodha / Kuvera / CAMS / KFintech)",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "groww|zerodha|kuvera|cams|kfintech|indian clearing|iccl", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "Investment"},
+		],
+	},
+	{
+		"title": "Credit Card Bill Payments",
+		"match_all": 0,
+		"triggers": [
+			{"trigger_type": "description_contains", "trigger_value": "cred |sbi unipay|credit card payment|bbps.*card", "negated": 0},
+		],
+		"actions": [
+			{"action_type": "add_tag", "action_value": "CC Payment"},
+		],
+	},
+)
 
 
 @frappe.whitelist()
@@ -317,3 +409,78 @@ def remove_group_member(member_user):
 	fg.flags.ignore_permissions = True
 	fg.save()
 	return {"ok": True, "revoked_user": target}
+
+
+@frappe.whitelist(methods=["POST"])
+def update_family_group_settings(group_name=None, invite_enabled=None, statement_email_account=None):
+	"""Allow Group Head to update group display name, invite toggle, or inbound email account."""
+	user = frappe.session.user
+	fg = get_family_group_for_user(user=user)
+	if not fg or not is_group_head(user, fg):
+		frappe.throw(_("Only the Group Head can update group settings."), frappe.PermissionError)
+	if group_name is not None:
+		clean_name = str(group_name or "").strip()
+		if not clean_name:
+			frappe.throw(_("Group name cannot be empty."))
+		fg.group_name = clean_name
+	if invite_enabled is not None:
+		fg.invite_enabled = 1 if cint(invite_enabled) else 0
+	if statement_email_account is not None:
+		ea = str(statement_email_account or "").strip()
+		if ea and not frappe.db.exists("Email Account", ea):
+			frappe.throw(_("Email Account '{0}' does not exist.").format(ea))
+		fg.statement_email_account = ea or None
+	fg.flags.ignore_permissions = True
+	fg.save()
+	return {"ok": True, "group": _serialize_group(fg, user)}
+
+
+@frappe.whitelist(methods=["POST"])
+def install_starter_rule_pack():
+	"""Idempotently install starter Indian bank/CC/UPI/Groww tagging rules for the caller's Family Group."""
+	user = frappe.session.user
+	fg = get_family_group_for_user(user=user)
+	if not fg or not is_group_head(user, fg):
+		frappe.throw(_("Only the Group Head can install starter rules."), frappe.PermissionError)
+
+	rg_title = f"Starter India Pack - {fg.name}"
+	if frappe.db.exists("Family Rule Group", rg_title):
+		rg_name = rg_title
+	else:
+		rg = frappe.new_doc("Family Rule Group")
+		rg.title = rg_title
+		rg.family_group = fg.name
+		rg.sort_order = 50
+		rg.is_active = 1
+		rg.description = "Starter Indian bank, UPI, CC, utility, and Groww tagging rules."
+		rg.flags.ignore_permissions = True
+		rg.insert()
+		rg_name = rg.name
+
+	created = 0
+	for idx, spec in enumerate(STARTER_INDIA_RULES, start=1):
+		if frappe.db.exists(
+			"Family Automation Rule",
+			{"title": spec["title"], "rule_group": rg_name, "family_group": fg.name},
+		):
+			continue
+		rule = frappe.new_doc("Family Automation Rule")
+		rule.title = spec["title"]
+		rule.rule_group = rg_name
+		rule.family_group = fg.name
+		rule.sort_order = idx * 10
+		rule.is_active = 1
+		rule.match_all = spec["match_all"]
+		rule.stop_processing = 0
+		for t in spec["triggers"]:
+			rule.append("triggers", t)
+		for a in spec["actions"]:
+			rule.append("actions", a)
+		rule.flags.ignore_permissions = True
+		rule.insert()
+		created += 1
+
+	from family_erp.utils.rules_engine import clear_rules_cache
+
+	clear_rules_cache(family_group=fg.name)
+	return {"ok": True, "rule_group": rg_name, "created": created, "total_templates": len(STARTER_INDIA_RULES)}

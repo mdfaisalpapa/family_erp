@@ -62,6 +62,8 @@ def get_context(context):
 
 	company = None
 	is_admin_preview = False
+	show_company_switcher = False
+	switcher_companies = []
 
 	if is_system_manager and not user_allowed_companies:
 		is_admin_preview = True
@@ -77,18 +79,33 @@ def get_context(context):
 			company = all_mapped_companies[0]
 		else:
 			company = "Faisal Household"
+		show_company_switcher = True
+		switcher_companies = allowed_preview
 	else:
-		# Family user: strictly locked to user permission company.
-		# Ignore any ?company= query param to prevent IDOR!
-		if user_allowed_companies:
-			company = user_allowed_companies[0]
+		# Family user: locked to User Permission companies plus any consenting member companies
+		# when acting as a Family Group Head. Ignore arbitrary ?company= params to prevent IDOR!
+		from family_erp.utils.family_group import get_head_manageable_companies
+
+		head_cos = get_head_manageable_companies(user)
+		allowed_for_user = list(dict.fromkeys(list(user_allowed_companies) + list(head_cos)))
+		req_company = frappe.form_dict.get("company")
+		if allowed_for_user:
+			if req_company and req_company in allowed_for_user:
+				company = req_company
+			else:
+				company = allowed_for_user[0]
+			if len(allowed_for_user) > 1:
+				show_company_switcher = True
+				switcher_companies = allowed_for_user
 		else:
 			context["no_company_linked"] = True
 			context["title"] = _("Family Portal")
 			return
 
 	context["is_admin_preview"] = is_admin_preview
-	context["all_companies"] = all_mapped_companies
+	context["show_company_switcher"] = show_company_switcher
+	context["switcher_companies"] = switcher_companies
+	context["all_companies"] = switcher_companies or all_mapped_companies
 	context["selected_company"] = company
 	context["user_name"] = frappe.utils.get_fullname(user) or user
 	context["csrf_token"] = (

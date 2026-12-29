@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <style>
+    :root { --bg:#f4f7fb; --card:#fff; --text:#0f172a; --muted:#64748b; --primary:#1e3a8a; --border:#e2e8f0; --ok:#059669; --err:#dc2626; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; display:flex; align-items:center; justify-content:center; padding:1.25rem; }
+    .card { width:100%; max-width:520px; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:1.5rem; box-shadow:0 12px 32px rgba(15,23,42,0.06); }
+    .brand { display:flex; align-items:center; gap:0.65rem; margin-bottom:1rem; }
+    .logo { width:36px; height:36px; border-radius:10px; background:var(--primary); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:1.1rem; }
+    h1 { margin:0; font-size:1.2rem; }
+    p.sub { margin:0.15rem 0 0; font-size:0.82rem; color:var(--muted); }
+    .tabs { display:flex; gap:0.4rem; background:#eef2f7; padding:0.25rem; border-radius:10px; margin:1rem 0; }
+    .tab-btn { flex:1; border:0; background:transparent; padding:0.5rem; border-radius:8px; font-weight:600; font-size:0.84rem; color:var(--muted); cursor:pointer; }
+    .tab-btn.active { background:#fff; color:var(--primary); box-shadow:0 1px 3px rgba(0,0,0,0.08); }
+    .field { margin-bottom:0.85rem; }
+    label { display:block; font-size:0.78rem; font-weight:600; margin-bottom:0.28rem; color:#334155; }
+    input[type=text], input[type=password] { width:100%; padding:0.55rem 0.7rem; border:1px solid var(--border); border-radius:8px; font-size:0.88rem; }
+    .chk { display:flex; align-items:center; gap:0.45rem; font-size:0.8rem; color:#334155; font-weight:500; cursor:pointer; margin:0.4rem 0 0.85rem; }
+    .btn { display:inline-flex; align-items:center; justify-content:center; width:100%; border:0; border-radius:8px; padding:0.62rem 1rem; font-size:0.9rem; font-weight:600; cursor:pointer; text-decoration:none; }
+    .btn-primary { background:var(--primary); color:#fff; }
+    .btn-outline { background:#fff; color:var(--text); border:1px solid var(--border); margin-top:0.55rem; }
+    .msg { margin-top:0.8rem; padding:0.6rem 0.75rem; border-radius:8px; font-size:0.82rem; display:none; }
+    .msg.ok { display:block; background:#ecfdf5; color:var(--ok); border:1px solid #a7f3d0; }
+    .msg.err { display:block; background:#fef2f2; color:var(--err); border:1px solid #fecaca; }
+    .banner { padding:0.6rem 0.75rem; border-radius:8px; background:#eff6ff; color:#1d4ed8; font-size:0.8rem; margin-bottom:0.85rem; border:1px solid #bfdbfe; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <div class="logo">F</div>
+      <div>
+        <h1>Family ERP Onboarding</h1>
+        <p class="sub">Create a new Family Group or join one with an invite code</p>
+      </div>
+    </div>
+
+    {% if invite_group_name %}
+      <div class="banner">You've been invited to join <strong>{{ invite_group_name }}</strong>.</div>
+    {% elif invite_code %}
+      <div class="banner" style="background:#fef2f2;color:#b91c1c;border-color:#fecaca;">This invite link is invalid or disabled.</div>
+    {% endif %}
+
+    {% if not is_logged_in %}
+      <p style="font-size:0.85rem;color:var(--muted);line-height:1.45;">
+        Sign in or create your account first to continue setting up your Family Group.
+      </p>
+      <a class="btn btn-primary" href="/login?redirect-to={{ (('/family/signup?invite=' + invite_code) if invite_code else '/family/signup') | urlencode }}">Sign In to Continue</a>
+      <a class="btn btn-outline" href="/family">Back to Portal</a>
+    {% else %}
+      <p style="font-size:0.8rem;color:var(--muted);margin:0 0 0.5rem;">Signed in as <strong>{{ user_name or user }}</strong> ({{ user }})</p>
+      {% if existing_group %}
+        <div class="banner">You are already a member of <strong>{{ existing_group }}</strong>.</div>
+      {% endif %}
+
+      <div class="tabs">
+        <button type="button" id="t-create" class="tab-btn {% if not invite_code %}active{% endif %}" onclick="switchTab('create')">Create Family Group</button>
+        <button type="button" id="t-join" class="tab-btn {% if invite_code %}active{% endif %}" onclick="switchTab('join')">Join with Invite</button>
+      </div>
+
+      <form id="f-create" style="{% if invite_code %}display:none;{% endif %}" onsubmit="submitCreate(event)">
+        <div class="field">
+          <label for="c-gname">Family Group Name *</label>
+          <input type="text" id="c-gname" placeholder="e.g. Sharma Household" required>
+        </div>
+        <div class="field">
+          <label for="c-co">Head Company Name (optional)</label>
+          <input type="text" id="c-co" placeholder="Defaults to your group name">
+        </div>
+        <label class="chk">
+          <input type="checkbox" id="c-starter" checked> Install starter Indian bank, UPI, CC &amp; Groww tagging rules
+        </label>
+        <button type="submit" class="btn btn-primary">Create Group &amp; Open Portal</button>
+      </form>
+
+      <form id="f-join" style="{% if not invite_code %}display:none;{% endif %}" onsubmit="submitJoin(event)">
+        <div class="field">
+          <label for="j-code">Invite Code *</label>
+          <input type="text" id="j-code" value="{{ invite_code }}" placeholder="Paste invite code" required>
+        </div>
+        <div class="field">
+          <label for="j-co">Your Personal Company Name (optional)</label>
+          <input type="text" id="j-co" placeholder="Auto-created if left blank">
+        </div>
+        <label class="chk">
+          <input type="checkbox" id="j-consent" checked> Allow the Group Head to view &amp; post transactions on my behalf (you can revoke anytime)
+        </label>
+        <button type="submit" class="btn btn-primary">Join Family Group &amp; Open Portal</button>
+      </form>
+
+      <div id="status-msg" class="msg"></div>
+      <a class="btn btn-outline" href="/family">Go to Family Portal</a>
+    {% endif %}
+  </div>
+
+  <script>
+    const CSRF = {{ csrf_token | tojson }};
+    function switchTab(k) {
+      document.getElementById('t-create').classList.toggle('active', k === 'create');
+      document.getElementById('t-join').classList.toggle('active', k === 'join');
+      document.getElementById('f-create').style.display = k === 'create' ? '' : 'none';
+      document.getElementById('f-join').style.display = k === 'join' ? '' : 'none';
+    }
+    function setMsg(text, ok) {
+      const el = document.getElementById('status-msg');
+      el.textContent = text;
+      el.className = 'msg ' + (ok ? 'ok' : 'err');
+    }
+    async function postApi(method, payload) {
+      const r = await fetch('/api/method/family_erp.api.portal.' + method, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload || {})
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) {
+        let msg = 'Something went wrong.';
+        try {
+          const sm = JSON.parse(j._server_messages || '[]');
+          if (sm.length) msg = JSON.parse(sm[0]).message || msg;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+      return j.message || {};
+    }
+    async function submitCreate(ev) {
+      ev.preventDefault();
+      try {
+        await postApi('create_family_group', {
+          group_name: document.getElementById('c-gname').value.trim(),
+          head_company_name: document.getElementById('c-co').value.trim() || null
+        });
+        if (document.getElementById('c-starter').checked) {
+          await postApi('install_starter_rule_pack', {});
+        }
+        setMsg('Group created! Redirecting to your portal...', true);
+        setTimeout(() => { window.location.href = '/family'; }, 700);
+      } catch (e) { setMsg(e.message, false); }
+    }
+    async function submitJoin(ev) {
+      ev.preventDefault();
+      try {
+        await postApi('join_family_group', {
+          invite_code: document.getElementById('j-code').value.trim(),
+          member_company_name: document.getElementById('j-co').value.trim() || null,
+          can_head_manage: document.getElementById('j-consent').checked ? 1 : 0
+        });
+        setMsg('Joined group! Redirecting to your portal...', true);
+        setTimeout(() => { window.location.href = '/family'; }, 700);
+      } catch (e) { setMsg(e.message, false); }
+    }
+  </script>
+</body>
+</html>

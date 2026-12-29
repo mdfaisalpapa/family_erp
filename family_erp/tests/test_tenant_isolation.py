@@ -146,6 +146,28 @@ class TestTenantIsolation(unittest.TestCase):
 			"",
 		)
 
+	def test_inbound_alias_routing_and_starter_pack(self):
+		from family_erp.api import groups as groups_mod
+
+		self.assertGreaterEqual(len(groups_mod.STARTER_INDIA_RULES), 5)
+		for rule in groups_mod.STARTER_INDIA_RULES:
+			self.assertTrue(rule.get("title"))
+			self.assertTrue(rule.get("triggers"))
+			self.assertTrue(rule.get("actions"))
+
+		mock_frappe = MagicMock()
+		mock_frappe.db.table_exists.return_value = True
+		mock_frappe.db.get_value.side_effect = (
+			lambda dt, flt, fn: "Faisal Household" if flt.get("slug") == "faisal-household" else None
+		)
+		mock_frappe.get_doc.return_value = SimpleNamespace(name="Faisal Household", slug="faisal-household")
+		with patch.object(groups_mod, "frappe", mock_frappe):
+			fg = groups_mod.resolve_group_by_inbound_alias("Statement Bot <faisal-household+hdfc@in.familyerp.local>")
+			self.assertIsNotNone(fg)
+			self.assertEqual(fg.name, "Faisal Household")
+			self.assertIsNone(groups_mod.resolve_group_by_inbound_alias("unknown@in.familyerp.local"))
+			self.assertIsNone(groups_mod.resolve_group_by_inbound_alias("not-an-email"))
+
 
 if __name__ == "__main__":
 	unittest.main()

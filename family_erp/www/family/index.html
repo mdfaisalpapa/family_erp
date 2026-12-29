@@ -59,12 +59,14 @@
       </div>
 
       <div class="actions-section" style="gap: 0.5rem;">
-        {% if is_admin_preview %}
+        {% if show_company_switcher or is_admin_preview %}
         <select id="companySwitch" class="company-select" onchange="switchCompany(this.value)" title="Switch Company" style="padding: 0.35rem 0.55rem; font-size: 0.8rem;">
-          {% for c in all_companies %}
+          {% for c in (switcher_companies or all_companies) %}
           <option value="{{ c }}" {% if c == selected_company %}selected{% endif %}>{{ c }}</option>
           {% endfor %}
         </select>
+        {% endif %}
+        {% if is_admin_preview %}
         <a href="/app" class="btn btn-outline desktop-only-btn" style="padding: 0.35rem 0.65rem; font-size: 0.8rem;">Desk</a>
         {% endif %}
 
@@ -1732,6 +1734,7 @@
       <div class="settings-modal-tabs" role="tablist">
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
         <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">General</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="family-group" onclick="switchSettingsTab('family-group')">Family Group</button>
       </div>
       <div class="settings-modal-body">
         <div class="settings-panel" data-settings-panel="tags" hidden>
@@ -1794,6 +1797,12 @@
                 <button type="submit" id="pref-save-btn" class="btn btn-primary">Save Preferences</button>
               </div>
             </form>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-settings-panel="family-group" hidden>
+          <div id="family-group-settings-root">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading family group...</div>
           </div>
         </div>
 
@@ -2739,7 +2748,8 @@
   <script>
     const PORTAL_CSRF_TOKEN = {{ csrf_token | tojson }};
     const PORTAL_COMPANY = {{ selected_company | tojson }};
-    const IS_ADMIN_PREVIEW = {{ 'true' if is_admin_preview else 'false' }};
+    const PORTAL_USER = {{ frappe.session.user | tojson }};
+    const IS_ADMIN_PREVIEW = {{ 'true' if (is_admin_preview or show_company_switcher) else 'false' }};
     const CAN_WRITE = {{ 'true' if can_write else 'false' }};
     const PORTAL_FROM_DATE = {{ from_date | tojson }};
     const PORTAL_TO_DATE = {{ to_date | tojson }};
@@ -3055,7 +3065,7 @@
     }
 
     const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
-    const SETTINGS_SUBTABS = new Set(['tags', 'preferences']);
+    const SETTINGS_SUBTABS = new Set(['tags', 'preferences', 'family-group']);
     const AUTOMATION_SUBTABS = new Set(['pending', 'statement-logs', 'email-rules', 'statements', 'automation', 'recurring', 'templates']);
     let stmtDataLoadedOnce = false;
     let recurringRulesCache = [];
@@ -3105,6 +3115,9 @@
       document.querySelectorAll('#tab-settings .settings-panel').forEach(p => {
         p.hidden = p.dataset.settingsPanel !== tabKey;
       });
+      if (tabKey === 'family-group' && typeof window.loadFamilyGroupTab === 'function') {
+        window.loadFamilyGroupTab();
+      }
       _savePortalNavState({ tab: 'settings', settingsTab: tabKey });
     }
 
@@ -13301,5 +13314,6 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
   <script src="/assets/family_erp/js/portal_advisory.js?v=1"></script>
+  <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
 </body>
 </html>
