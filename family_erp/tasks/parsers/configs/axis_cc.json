@@ -1,0 +1,37 @@
+{
+  "key": "axis_cc",
+  "label": "Axis Bank Credit Card",
+  "mode": "line_regex",
+  "regex_flags": ["IGNORECASE"],
+  "try_rule_date_format": true,
+  "default_rule_date_format": "DD/MM/YYYY",
+  "date_formats": ["%d/%m/%Y"],
+  "table_start_all_of": [["TRANSACTION DETAILS", "AMOUNT"]],
+  "page_break_prefixes": ["PAGE :"],
+  "stop_prefixes": [
+    "**** END OF STATEMENT",
+    "END OF STATEMENT",
+    "CASHBACK DETAILS",
+    "IMPORTANT MESSAGE",
+    "CONTACT US",
+    "SCHEDULE OF CHARGES",
+    "FINANCE CHARGE CALCULATION"
+  ],
+  "stop_resets_table": true,
+  "stop_breaks_page": false,
+  "card_no_regex": "Card\\s+No:\\s*[0-9*X]*[*X]{4,}(\\d{4,6})\\b",
+  "card_no_group": 1,
+  "card_no_in_table_loop": true,
+  "card_no_flush": true,
+  "page_suffix_only_if_unset": true,
+  "line_regex": "^(?P<date>\\d{2}/\\d{2}/\\d{4})\\s+(?P<body>.+?)\\s+(?P<amt>[0-9,]+\\.\\d{2})\\s+(?P<dc>Dr|Cr)(?:\\s+.*)?$",
+  "continuation_mode": "append_until_next",
+  "continuation_skip_prefixes": ["DATE TRANSACTION", "TRANSACTION DETAILS", "MERCHANT CATEGORY", "CARD NO:"],
+  "credit_tokens": ["CR"],
+  "ref_on_flush": true,
+  "ref_regexes": [
+    {"regex": "BBPS\\s+PAYMENT\\s+RECEIVED\\s*-\\s*([0-9A-Z]+)", "flags": ["IGNORECASE"]},
+    {"regex": "UPICC/CRADJ/([0-9A-Z]+)/", "flags": ["IGNORECASE"]},
+    {"regex": "\\b(?=[0-9A-Z]*\\d)[0-9A-Z]{16,}\\b"}
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "key": "canara_bank",
+  "label": "Canara Bank E-Pass Sheet",
+  "mode": "running_balance",
+  "regex_flags": ["IGNORECASE"],
+  "try_rule_date_format": false,
+  "date_formats": ["%d-%b-%Y"],
+  "opening_balance_prefix": "OPENING BALANCE ",
+  "opening_balance_regex": "([\\d,]+\\.\\d{2})(?:\\s*(Cr|Dr))?",
+  "stop_prefixes": ["OPENING BALANCE:", "CLOSING BALANCE:"],
+  "stop_contains": ["END OF STATEMENT"],
+  "stop_resets_table": false,
+  "header_skip_prefixes": [
+    "DATE PARTICULARS",
+    "TXN DATE",
+    "CHQ NO",
+    "PAGE ",
+    "STATEMENT FOR",
+    "BRANCH :",
+    "IFSC :",
+    "ACCOUNT NO",
+    "CUSTOMER ID"
+  ],
+  "header_skip_contains": ["OPENING BALANCE", "CANARA BANK", "DISCLAIMER", "E-PASS SHEET"],
+  "pending_narration_before": true,
+  "signed_balance_dc": true,
+  "reverse_if_descending": true,
+  "extract_value_date_on_flush": false,
+  "apply_section_filter": true,
+  "line_patterns": [
+    {
+      "kind": "single",
+      "regex": "^(?P<date>\\d{2}-[A-Za-z]{3}-\\d{4})\\s+(?:(?P<body>.*?)\\s+)?(?P<amt>[\\d,]+\\.\\d{2})\\s+(?P<bal>[\\d,]+\\.\\d{2})(?:\\s*(?P<bal_dc>Cr|Dr))?$"
+    }
+  ]
+}

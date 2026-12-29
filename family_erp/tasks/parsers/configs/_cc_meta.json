@@ -1,0 +1,14 @@
+{
+  "date_formats": ["%d %b %Y", "%d %B %Y", "%d-%b-%Y", "%d/%b/%Y", "%d/%m/%Y", "%d-%m-%Y"],
+  "date_token_regex": "\\b(\\d{1,2}\\s+[A-Za-z]{3,9},?\\s+\\d{4}|\\d{1,2}[-/][A-Za-z]{3}[-/]\\d{4}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4})\\b",
+  "amount_token_regex": "(?:₹|INR|Rs\\.?|`|C)?\\s*([\\d,]+\\.\\d{2}|[\\d,]{3,})",
+  "statement_date_inline_regex": "(?:statement\\s+date|billing\\s+date|stmt\\s+date|statement\\s+cycle)\\s*[:\\-]?\\s*(\\d{1,2}\\s+[A-Za-z]{3,9},?\\s+\\d{4}|\\d{1,2}[-/][A-Za-z]{3}[-/]\\d{4}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4})",
+  "statement_date_end_regex": "\\bstatement\\s+date\\s*$",
+  "au_period_end_regex": "\\(\\s*\\d{1,2}\\s+[A-Za-z]{3,9}\\s*[-–]\\s*(\\d{1,2}\\s+[A-Za-z]{3,9},?\\s+\\d{4})\\s*\\)",
+  "due_date_inline_regex": "(?:payment\\s+due\\s+date|due\\s+date)\\s*[:\\-]?\\s*(\\d{1,2}\\s+[A-Za-z]{3,9},?\\s+\\d{4}|\\d{1,2}[-/][A-Za-z]{3}[-/]\\d{4}|\\d{1,2}[-/]\\d{1,2}[-/]\\d{4})",
+  "due_date_skip_contains": ["report you", "grace days", "compounded", "levy of finance", "in good standing", "minimum amount due("],
+  "total_due_inline_regex": "(?:total\\s+amount\\s+due|total\\s+payment\\s+due)(?:\\s*\\((?:tad|inr|`)\\))?\\s*[:\\-]?\\s*(?:₹|INR|Rs\\.?|`|C)?\\s*([\\d,]+\\.\\d{2})",
+  "prev_total_regex": "previous\\s+total\\s+(?:amount|payment)\\s+due",
+  "total_due_label_regex": "total\\s+amount\\s+due",
+  "total_due_skip_next_regex": "total\\s+amount\\s+due|minimum|credit limit|received\\s*\\("
+}

@@ -151,6 +151,61 @@ class TestParserEngine(unittest.TestCase):
 		self.assertEqual(len(fee_rows), 1)
 		self.assertEqual(fee_rows[0]["amount"], 500.0)
 
+	def test_stage3_configs_and_wrappers(self):
+		keys = engine.list_parser_configs()
+		for expected in ("axis_cc", "hdfc_cc_pdf", "hdfc_bank", "canara_bank"):
+			self.assertIn(expected, keys)
+
+		axis_pages = [
+			"Card No: 518912******4455\nDate Transaction Details Amount\n"
+			"05/12/2026 SWIGGY ORDER 420.50 Dr\nBANGALORE\n"
+			"06/12/2026 BBPS PAYMENT RECEIVED - BBPS123456 5,000.00 Cr\n**** End of Statement\n"
+		]
+		hdfc_cc_pages = [
+			"Card 6677\n"
+			"05/12/2026| 14:22 AMAZON PAY INDIA (Ref# REF999) C 1,250.00 123\n"
+			"06/12/2026| 09:10 BPPY PYMT RECEIPT + C 5,000.00 123\n"
+		]
+		hdfc_bank_pages = [
+			"Account 1234\nTxn Date Description Withdrawals Deposits Closing Balance\n"
+			"05/12/2026 UPI-ZOMATO Ref UTR123 Value Dt 05/12/2026 450.00 - 10,550.00\n"
+			"06/12/2026 NEFT SALARY 25,000.00 35,550.00\nSummary\n"
+		]
+		canara_pages = [
+			"Account 8899\nOpening Balance 10,000.00 Cr\nUPI PAYMENT\n"
+			"05-Dec-2026 GROCERIES 500.00 9,500.00 Cr\n"
+			"06-Dec-2026 INTEREST CREDIT 250.00 9,750.00 Cr\nClosing Balance: 9,750.00 Cr\n"
+		]
+		with (
+			patch.object(ib, "_helpers", return_value=_fake_helpers()),
+			patch.object(ib, "_extract_hdfc_infinia_reward_row", return_value=None),
+		):
+			r_axis = ib._extract_axis_cc_rows(axis_pages, self.rule, {"4455": {"target_account": "CC - Axis"}})
+			self.assertEqual([r["reference_no"] for r in r_axis], ["", "BBPS123456"])
+			self.assertIn("BANGALORE", r_axis[0]["narration"])
+
+			r_hdfc_cc = ib._extract_hdfc_cc_rows(hdfc_cc_pages, self.rule, {"6677": {"target_account": "CC - HDFC"}})
+			self.assertEqual([r["tx_type"] for r in r_hdfc_cc], ["Expense", "Income"])
+			self.assertEqual(r_hdfc_cc[0]["reference_no"], "REF999")
+
+			r_hdfc_bk = ib._extract_hdfc_bank_rows(hdfc_bank_pages, self.rule, {"1234": {"target_account": "Bank - HDFC"}})
+			self.assertEqual([r["tx_type"] for r in r_hdfc_bk], ["Expense", "Income"])
+			self.assertEqual(r_hdfc_bk[0]["reference_no"], "UTR123")
+
+			r_can = ib._extract_canara_bank_rows(canara_pages, self.rule, {"8899": {"target_account": "Bank - Canara"}})
+			self.assertEqual([r["tx_type"] for r in r_can], ["Expense", "Income"])
+			self.assertIn("UPI PAYMENT", r_can[0]["narration"])
+
+	def test_cc_meta_from_config(self):
+		pages = [
+			"Statement Date: 12 Dec, 2026\nPayment Due Date: 01 Jan, 2027\nTotal Amount Due: ₹12,345.67\n"
+		]
+		m = ib.extract_cc_statement_meta(pages)
+		self.assertEqual(
+			m,
+			{"statement_date": "2026-12-12", "due_date": "2027-01-01", "total_amount_due": 12345.67},
+		)
+
 
 if __name__ == "__main__":
 	unittest.main()

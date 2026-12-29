@@ -1,0 +1,30 @@
+{
+  "key": "hdfc_bank",
+  "label": "HDFC Bank Account Statement",
+  "mode": "running_balance",
+  "try_rule_date_format": true,
+  "default_rule_date_format": "DD/MM/YYYY",
+  "date_formats": ["%d/%m/%Y"],
+  "table_start_all_of": [["TXN DATE", "WITHDRAWALS", "CLOSING BALANCE"]],
+  "stop_prefixes": ["SUMMARY", "*** END OF STATEMENT"],
+  "stop_resets_table": true,
+  "header_skip_prefixes": ["PAGE ", "ACCOUNT NO"],
+  "header_skip_contains": ["STATEMENT OF ACCOUNT"],
+  "pending_narration_before": false,
+  "signed_balance_dc": false,
+  "reverse_if_descending": false,
+  "extract_value_date_on_flush": true,
+  "apply_section_filter": false,
+  "line_patterns": [
+    {
+      "kind": "wd_dep",
+      "regex": "^(?P<date>\\d{2}/\\d{2}/\\d{4})\\s+(?P<body>.+?)\\s+(?P<wd>-|[\\d,]+\\.\\d{2})\\s+(?P<dep>-|[\\d,]+\\.\\d{2})\\s+(?P<bal>[\\d,]+\\.\\d{2})$"
+    },
+    {
+      "kind": "single",
+      "regex": "^(?P<date>\\d{2}/\\d{2}/\\d{4})\\s+(?P<body>.+?)\\s+(?P<amt>[\\d,]+\\.\\d{2})\\s+(?P<bal>[\\d,]+\\.\\d{2})$"
+    }
+  ],
+  "ref_regexes": [{"regex": "\\bRef\\s+([0-9A-Za-z-]+)\\b", "flags": ["IGNORECASE"]}],
+  "value_date_regex": "\\bValue\\s+Dt\\s+(\\d{2}/\\d{2}/\\d{4})\\b"
+}
