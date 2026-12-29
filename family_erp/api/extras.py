@@ -52,10 +52,14 @@ def get_financial_ratios():
 	ledger_assets = sum(flt(r.net) for r in nw_rows if r.root_type == "Asset")
 	liabilities = sum(-flt(r.net) for r in nw_rows if r.root_type == "Liability")
 
-	# Include manual holdings
+	# Include manual holdings (exclude linked_account items already counted in ledger_assets)
 	try:
 		holdings = json.loads(frappe.db.get_default(f"family_holdings::{company}") or "[]")
-		holdings_val = sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict))
+		holdings_val = sum(
+			flt(h.get("current_value"))
+			for h in holdings
+			if isinstance(h, dict) and not str(h.get("linked_account") or "").strip()
+		)
 	except Exception:
 		holdings_val = 0.0
 	total_assets = max(0.0, ledger_assets + holdings_val)

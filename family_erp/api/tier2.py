@@ -141,11 +141,18 @@ def get_consolidated_family_overview():
 		m_inc = round(sum(flt(r.cr_net) for r in ie if r.root_type == "Income"), 2)
 		m_exp = round(sum(flt(r.dr_net) for r in ie if r.root_type == "Expense"), 2)
 
-		# Manual holdings stored in DefaultValue
+		# Manual holdings stored in DefaultValue (exclude linked_account items already in ledger)
 		holdings_raw = frappe.db.get_default(f"family_holdings::{comp}") or "[]"
 		try:
 			h_items = json.loads(holdings_raw)
-			holdings_val = round(sum(flt(x.get("current_value")) for x in h_items if isinstance(x, dict)), 2)
+			holdings_val = round(
+				sum(
+					flt(x.get("current_value"))
+					for x in h_items
+					if isinstance(x, dict) and not str(x.get("linked_account") or "").strip()
+				),
+				2,
+			)
 		except Exception:
 			holdings_val = 0.0
 

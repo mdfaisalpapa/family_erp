@@ -387,12 +387,18 @@ def get_manual_holdings():
 
 	by_class = {}
 	total_value = 0.0
+	linked_value = 0.0
+	unlinked_value = 0.0
 	total_cost = 0.0
 	for h in holdings:
 		val = flt(h.get("current_value"))
 		cost = flt(h.get("cost_basis"))
 		cls = h.get("asset_class") or "Other"
 		total_value += val
+		if (h.get("linked_account") or "").strip():
+			linked_value += val
+		else:
+			unlinked_value += val
 		total_cost += cost
 		by_class[cls] = round(by_class.get(cls, 0.0) + val, 2)
 
@@ -402,6 +408,8 @@ def get_manual_holdings():
 		"company": company,
 		"holdings": sorted(holdings, key=lambda x: -flt(x.get("current_value"))),
 		"total_value": round(total_value, 2),
+		"linked_value": round(linked_value, 2),
+		"unlinked_value": round(unlinked_value, 2),
 		"total_cost": round(total_cost, 2),
 		"unrealized_gain": round(total_value - total_cost, 2),
 		"allocation": sorted(
@@ -411,7 +419,8 @@ def get_manual_holdings():
 		"ledger_assets": round(assets, 2),
 		"ledger_liabilities": round(liabilities, 2),
 		"ledger_net_worth": ledger_net_worth,
-		"combined_net_worth": round(ledger_net_worth + total_value, 2),
+		# Exclude holdings tied to an active ledger account to prevent double-counting
+		"combined_net_worth": round(ledger_net_worth + unlinked_value, 2),
 	}
 
 
@@ -442,6 +451,8 @@ def save_manual_holding(holding_json):
 		"updated_on": str(data.get("updated_on") or today()),
 		"notes": str(data.get("notes") or "")[:200],
 		"scheme_code": str(data.get("scheme_code") or "")[:20],
+		"linked_account": str(data.get("linked_account") or "").strip()[:140],
+		"isin": str(data.get("isin") or "").strip().upper()[:20],
 		"units": round(max(0.0, flt(data.get("units"))), 4),
 	}
 	def _updater(cur):

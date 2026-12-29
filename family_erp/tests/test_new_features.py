@@ -522,3 +522,50 @@ class TestNewFeatures(unittest.TestCase):
 		])
 		self.assertIsNotNone(meta)
 		self.assertNotEqual(meta.get("total_amount_due"), 2026.0)
+
+	def test_groww_parser_and_linked_holdings_no_double_count(self):
+		import io
+		import openpyxl
+		from unittest.mock import MagicMock, patch
+		from family_erp.tasks.parsers.groww import is_groww_statement_message, parse_groww_capital_gains_xlsx
+		from family_erp.api import strategic
+
+		self.assertTrue(is_groww_statement_message(subject="Groww Bulk Statements"))
+		self.assertTrue(is_groww_statement_message(attachments=[{"filename": "tchs_1208870053397810_NOVEMBER.pdf"}]))
+		self.assertFalse(is_groww_statement_message(subject="Swiggy Order", from_address="noreply@swiggy.in"))
+
+		wb = openpyxl.Workbook()
+		ws = wb.active
+		ws.title = "Capital gains"
+		ws.append([None, None, "Name", "Test User"])
+		ws.append([None, None, "Debt (Specified - Other than Equity)", 308.33, 0.0])
+		ws.append(["CAPITAL GAINS STATEMENT FOR FY 2025-26"])
+		ws.append(["Scheme Name", "Scheme Code", "Category", "Folio Number", "Purchase Transaction Id", "Purchase Date", "Matched Quantity", "Purchase Price", "Redeem Transaction Id", "Redeem Date", "Grandfathered Nav", "Redeem Price", "Short Term-Capital Gain", "Long Term-Capital Gain"])
+		ws.append(["Quant Overnight Fund Direct Growth", "151190", "Debt (Specified - Other than Equity)", "51066", "1001", "2024-04-21", 100.0, 10.0, "2001", "2025-04-11", 0.0, 11.0, 100.0, 0.0])
+		buf = io.BytesIO()
+		wb.save(buf)
+		parsed = parse_groww_capital_gains_xlsx(buf.getvalue())
+		self.assertEqual(parsed["fy_label"], "FY 2025-26")
+		self.assertEqual(len(parsed["realized_rows"]), 1)
+		self.assertEqual(parsed["realized_rows"][0]["stcg"], 100.0)
+
+		from types import SimpleNamespace
+		mock_frappe = MagicMock()
+		mock_frappe.db.sql.return_value = [SimpleNamespace(root_type="Asset", net=100000.0)]
+		with (
+			patch.object(strategic, "frappe", mock_frappe),
+			patch.object(strategic, "_resolve_portal_company", return_value=("Faisal Household", True)),
+			patch.object(
+				strategic,
+				"_read_holdings",
+				return_value=[
+					{"name": "Linked Stock", "asset_class": "Stocks", "current_value": 50000.0, "cost_basis": 0.0, "linked_account": "Investment - Faisal Groww - FH"},
+					{"name": "External Gold", "asset_class": "Gold", "current_value": 20000.0, "cost_basis": 15000.0},
+				],
+			),
+		):
+			mh = strategic.get_manual_holdings()
+			self.assertEqual(mh["total_value"], 70000.0)
+			self.assertEqual(mh["linked_value"], 50000.0)
+			self.assertEqual(mh["unlinked_value"], 20000.0)
+			self.assertEqual(mh["combined_net_worth"], 120000.0)
