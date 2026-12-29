@@ -524,6 +524,26 @@ class TestEmailStatements(unittest.TestCase):
         from family_erp.tasks.parsers.tx_alerts import _parse_alert_date
         self.assertEqual(_parse_alert_date("Order 99/99/2026 debited on 19/12/2026", fallback="2026-01-01"), "2026-12-19")
 
+    def test_hdfc_debit_card_reversal_alert_narration(self):
+        from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
+        body = (
+            "Dear Card Member, We note that a transaction for Rs 38000.00, on your "
+            "HDFC Bank Debit Card ending 7029 at CCBBPSNO on 28-12-2026 21:01:41 is reversed. "
+            "Contact Bank if refund is not received in 7 days."
+        )
+        res = parse_tx_alert_email(
+            subject="View: Account update for your HDFC Bank A/c",
+            body=body,
+            from_address="alerts@hdfcbank.bank.in",
+            received_on="2026-12-28 21:01:48",
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(res["tx_type"], "Income")
+        self.assertEqual(res["amount"], 38000.0)
+        self.assertEqual(res["account_suffix"], "7029")
+        self.assertEqual(res["merchant"], "CCBBPSNO")
+        self.assertEqual(res["narration"], "Reversal at CCBBPSNO (XX7029)")
+
     def test_cleanup_old_statement_pdfs_dry_run_and_execute(self):
         from family_erp.tasks.email_statements import cleanup_old_statement_pdfs
 

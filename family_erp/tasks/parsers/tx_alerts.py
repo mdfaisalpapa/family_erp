@@ -41,6 +41,11 @@ _SPENT_AT_RE = re.compile(
 	r"\bspent\b.{0,40}?\bat\s+([A-Za-z0-9@._&*\- ]{2,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you)\b|\s*[.,]|$)",
 	re.I,
 )
+_CARD_REVERSAL_AT_RE = re.compile(
+	r"\b(?:card|a/c|account)\s+ending\s+(?:x|\*)*\d{4}\s+at\s+([A-Za-z0-9@._&*\- ]{2,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you)\b|\s*[.,]|$)",
+	re.I,
+)
+_REVERSED_TX_RE = re.compile(r"\bis\s+reversed\b|\bhas\s+been\s+reversed\b|\breversal\s+of\b", re.I)
 _MERCHANT_RE = re.compile(
 	r"\b(?:at|to|towards|for|via|from|info\s*[:\-]?|VPA)\s+([A-Za-z0-9@._&*\- ]{3,48}?)(?=\s+(?:on|dated|ref|upi|utr|rrn|avl|avail|bal|if\s+not|not\s+you)\b|\s*[.,]|$)",
 	re.I,
@@ -267,6 +272,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		_UPI_SENDER_RE if tx_type == "Income" else None,
 		_UPI_TOWARDS_VPA_RE,
 		_UPI_PAID_TO_RE,
+		_CARD_REVERSAL_AT_RE,
 		_SPENT_AT_RE,
 		_NACH_TOWARDS_RE,
 		_MERCHANT_RE,
@@ -281,7 +287,10 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 				break
 
 	tx_date = _parse_alert_date(combined, fallback=received_on)
-	narration = merchant or subj[:80] or f"Bank Alert {tx_type}"
+	if merchant and _REVERSED_TX_RE.search(combined) and "reversal" not in merchant.lower():
+		narration = f"Reversal at {merchant}"
+	else:
+		narration = merchant or subj[:80] or f"Bank Alert {tx_type}"
 	if acct_suffix and f"XX{acct_suffix}" not in narration.upper():
 		narration = f"{narration} (XX{acct_suffix})"
 
