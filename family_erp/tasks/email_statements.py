@@ -2417,15 +2417,31 @@ def _normalize_subject(subject):
 
 def _sender_matches_pattern(sender, fp):
     s = _extract_bare_email(sender)
-    if not s or not fp:
+    if not s or not fp or s.count("@") != 1 or any(ch.isspace() for ch in s):
         return False
     tokens = [t.strip().lower() for t in re.split(r"[,|]", str(fp)) if t.strip()]
     for tok in tokens:
+        if tok.startswith("@") and "@" not in tok[1:]:
+            tok = tok[1:]
+        elif tok.startswith(".") and "@" not in tok:
+            tok = tok[1:]
+        if not tok:
+            continue
         if s == tok:
             return True
         if any(ch in tok for ch in ("*", "?", "[")):
             if fnmatch.fnmatchcase(s, tok):
-                return True
+                if "@" not in tok:
+                    # Guard against `*foo.com` matching `attacker@evilfoo.com` or `a@foo.com.evil.com`
+                    dom_part = s.split("@", 1)[1]
+                    if fnmatch.fnmatchcase(dom_part, tok):
+                        if not tok.startswith("*"):
+                            return True
+                        core = tok.lstrip("*.")
+                        if core and (dom_part == core or dom_part.endswith("." + core) or core.endswith("*")):
+                            return True
+                else:
+                    return True
         elif "@" not in tok:
             if s.endswith("@" + tok) or s.endswith("." + tok):
                 return True
@@ -3806,38 +3822,55 @@ def _create_ledger_entry_for_row(log_doc, row):
     return "Journal Entry", je.name
 
 
-def _unpack_eml_attachments(filename, content, _depth=0, _max_depth=2):
+def _unpack_eml_attachments(filename, content, _depth=0, _max_depth=2, _max_files=50, _budget=None):
     """Extract statement files (pdf/xlsx/xls/csv) from nested `.eml` (`message/rfc822`) attachments."""
     import email
     from email.header import decode_header
 
     raw = content.encode("utf-8") if isinstance(content, str) else bytes(content or b"")
-    fn_clean = str(filename or "").strip()
+    fn_clean = os.path.basename(str(filename or "").replace("\x00", "").replace("\r", "").replace("\n", "")).strip()
     if not fn_clean.lower().endswith(".eml"):
         return [{"filename": fn_clean, "content": raw}]
     if _depth >= _max_depth or not raw or len(raw) > MAX_ATTACHMENT_BYTES:
         return []
+    if _budget is None:
+        _budget = {"bytes": MAX_ATTACHMENT_BYTES * 2, "files": _max_files}
+
+    def _safe_decode_header(val):
+        parts = []
+        for chunk, enc in decode_header(val or ""):
+            if isinstance(chunk, bytes):
+                try:
+                    parts.append(chunk.decode(enc or "utf-8", "replace"))
+                except (LookupError, UnicodeDecodeError):
+                    parts.append(chunk.decode("utf-8", "replace"))
+            else:
+                parts.append(chunk)
+        return os.path.basename("".join(parts).replace("\x00", "").replace("\r", "").replace("\n", "")).strip()
 
     out = []
     try:
         msg = email.message_from_bytes(raw)
         for part in msg.walk():
+            if _budget["files"] <= 0 or _budget["bytes"] <= 0:
+                break
             if part.is_multipart():
                 continue
             p_fn = part.get_filename()
             if not p_fn:
                 continue
-            decoded_fn = "".join(
-                (t.decode(enc or "utf-8", "replace") if isinstance(t, bytes) else t)
-                for t, enc in decode_header(p_fn)
-            ).strip()
+            decoded_fn = _safe_decode_header(p_fn)
+            if not decoded_fn:
+                continue
             ext = os.path.splitext(decoded_fn)[1].lower()
             payload = part.get_payload(decode=True)
-            if not payload or len(payload) > MAX_ATTACHMENT_BYTES:
+            if not payload or len(payload) > MAX_ATTACHMENT_BYTES or len(payload) > _budget["bytes"]:
                 continue
             if ext == ".eml":
-                out.extend(_unpack_eml_attachments(decoded_fn, payload, _depth=_depth + 1, _max_depth=_max_depth))
+                out.extend(_unpack_eml_attachments(decoded_fn, payload, _depth=_depth + 1, _max_depth=_max_depth, _budget=_budget))
             elif ext in ALLOWED_STATEMENT_EXTS:
+                _budget["bytes"] -= len(payload)
+                _budget["files"] -= 1
                 out.append({"filename": decoded_fn, "content": payload})
     except Exception:
         return []

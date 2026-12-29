@@ -151,6 +151,29 @@ def _compute_regime_advice(tp):
 	}
 
 
+def _classify_overdue_rules(rule_rows, today_d, stale_days=40):
+	"""Pure helper returning overdue statement rules `(name, last_date_str, days_ago)` sorted worst-first."""
+	holdings_keys = {"cams_cas", "groww_tchs", "dp_holding"}
+	overdue = []
+	for r in rule_rows or []:
+		if not isinstance(r, dict):
+			continue
+		if str(r.get("parser_key") or "").strip().lower() in holdings_keys:
+			continue
+		raw_last = r.get("last_rx")
+		if not raw_last:
+			continue
+		try:
+			last_d = getdate(raw_last)
+		except Exception:
+			continue
+		days_ago = (today_d - last_d).days
+		if days_ago > stale_days:
+			overdue.append((str(r.get("name") or ""), str(last_d), days_ago))
+	overdue.sort(key=lambda x: -x[2])
+	return overdue
+
+
 def _is_non_equity_mf(name):
 	low = str(name or "").strip().lower()
 	return any(
@@ -217,9 +240,9 @@ def _is_regular_mf_plan(name):
 def _evaluate_cash_position(total_bank, liquid_mf_val, avg_monthly_exp, cc_owed=0.0, cfg=None):
 	"""Pure helper returning optimal savings-bank & emergency-fund status metrics (net of CC dues)."""
 	s = _clamp_advisory_settings(cfg)
-	gross_bank = max(0.0, flt(total_bank))
+	gross_bank = round(flt(total_bank), 2)
 	cc = max(0.0, flt(cc_owed))
-	bank = round(max(0.0, gross_bank - cc), 2)
+	bank = round(gross_bank - cc, 2)
 	lmf = max(0.0, flt(liquid_mf_val))
 	mexp = max(0.0, flt(avg_monthly_exp))
 	if mexp <= 0:
@@ -555,10 +578,8 @@ def _add_portfolio_perf_advisories(cards, company, holdings, cfg=None):
 		)
 
 
-@frappe.whitelist()
-def get_home_advisories(tax_regime=None):
-	"""Return prioritized, dismissible Smart Advisory cards for the active portal company."""
-	company, can_write = _resolve_portal_company()
+def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
+	"""Internal company-scoped Smart Advisory evaluator (used by API endpoint and weekly digest)."""
 	t_d = getdate(today())
 	fy_label, _fy_start, _fy_end = _current_fy(t_d)
 	is_q4 = t_d.month in (1, 2, 3)
@@ -614,7 +635,7 @@ def get_home_advisories(tax_regime=None):
 							"c1": f"-₹{(flt(h.get('cost_basis')) - flt(h.get('current_value'))):,.0f}",
 							"c1_num": flt(h.get("current_value")) - flt(h.get("cost_basis")),
 							"c2": f"{((flt(h.get('current_value')) - flt(h.get('cost_basis'))) / flt(h.get('cost_basis')) * 100.0):.1f}%",
-							"c2_num": flt(h.get("current_value")) - flt(h.get("cost_basis")),
+							"c2_num": round(((flt(h.get("current_value")) - flt(h.get("cost_basis"))) / flt(h.get("cost_basis"))) * 100.0, 2),
 						}
 						for h in loss_rows
 					],
@@ -855,6 +876,7 @@ def get_home_advisories(tax_regime=None):
 	# Fetch Credit Card cycle balances once (used for Cash Yield reserve & Utilization checks)
 	cc_data = {}
 	cc_owed_total = 0.0
+	cc_fetch_ok = False
 	try:
 		from family_erp.api.planning import get_credit_card_cycles
 
@@ -863,10 +885,12 @@ def get_home_advisories(tax_regime=None):
 			sum(max(0.0, flt(card.get("current_owed") or 0)) for card in (cc_data.get("cards") or [])),
 			2,
 		)
+		cc_fetch_ok = True
 	except Exception:
-		pass
+		frappe.logger("family_erp").warning(f"Advisory CC cycles fetch failed: {frappe.get_traceback()}")
 
 	# 4. Optimal Cash / Bank Balance & Emergency Reserve Advisory (net of Credit Card dues)
+	bank_bal_map = {}
 	try:
 		bank_rows = frappe.db.sql(
 			"""SELECT acc.name, acc.account_name, acc.account_type, acc.parent_account,
@@ -884,7 +908,7 @@ def get_home_advisories(tax_regime=None):
 		non_clear = [b for b in bank_rows if not _is_clearing_account_name(b.account_name or b.name)]
 		total_bank = round(sum(flt(b.bal) for b in non_clear), 2)
 
-		exp_start = str(add_days(t_d, -90))
+		exp_start = str(add_days(t_d, -89))
 		exp_90d = flt(
 			frappe.db.sql(
 				"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
@@ -892,6 +916,7 @@ def get_home_advisories(tax_regime=None):
 				   INNER JOIN `tabAccount` acc ON acc.name = gle.account
 				   WHERE gle.company = %s AND gle.is_cancelled = 0
 				     AND acc.root_type = 'Expense'
+				     AND gle.voucher_type != 'Period Closing Voucher'
 				     AND gle.posting_date BETWEEN %s AND %s""",
 				(company, exp_start, str(t_d)),
 			)[0][0]
@@ -967,7 +992,7 @@ def get_home_advisories(tax_regime=None):
 					score=83,
 					details=cash_details,
 				)
-			elif pos["excess_bank"] >= 100000:
+			elif pos["excess_bank"] >= 100000 and cc_fetch_ok:
 				_add(
 					cards,
 					"optimal_cash_excess",
@@ -982,14 +1007,14 @@ def get_home_advisories(tax_regime=None):
 					disclaimer=True,
 					details=cash_details,
 				)
-			else:
+			elif cc_fetch_ok:
 				_add(
 					cards,
 					"optimal_cash_healthy",
 					"info",
 					"Cash Yield",
 					f"Optimal bank cash: ₹{pos['bank']:,.0f} net ({pos['bank_months']} mo spend)",
-					f"After reserving ₹{pos['cc_owed']:,.0f} CC dues, cash is within the healthy 1–2.5× operating range. Total emergency reserve (incl. liquid MFs): ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo).",
+					f"After reserving ₹{pos['cc_owed']:,.0f} CC dues, cash is within the healthy {pos['cfg']['op_min_months']:g}–{pos['cfg']['op_max_months']:g}× operating range. Total emergency reserve (incl. liquid MFs): ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo).",
 					action_label="View Accounts",
 					tab="accounts",
 					subtab="accounts-all",
@@ -1003,8 +1028,8 @@ def get_home_advisories(tax_regime=None):
 					"emergency_fund_gap",
 					"warn",
 					"Liquidity",
-					f"Emergency reserve below 6 mo: ₹{pos['em_shortfall']:,.0f} short",
-					f"Net free Bank/Cash (₹{pos['bank']:,.0f}) + Arbitrage/Liquid/STF MFs (₹{pos['liquid_mf']:,.0f}) = ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo vs 6 mo target ₹{pos['em_target']:,.0f} at ₹{pos['avg_monthly_exp']:,.0f}/mo).",
+					f"Emergency reserve below {pos['cfg']['emergency_months']:g} mo: ₹{pos['em_shortfall']:,.0f} short",
+					f"Net free Bank/Cash (₹{pos['bank']:,.0f}) + Arbitrage/Liquid/STF MFs (₹{pos['liquid_mf']:,.0f}) = ₹{pos['emergency_total']:,.0f} ({pos['em_months']} mo vs {pos['cfg']['emergency_months']:g} mo target ₹{pos['em_target']:,.0f} at ₹{pos['avg_monthly_exp']:,.0f}/mo).",
 					action_label="View Holdings",
 					tab="accounts",
 					subtab="accounts-holdings",
@@ -1142,6 +1167,91 @@ def get_home_advisories(tax_regime=None):
 	except Exception:
 		pass
 
+	# 9. Statement Watchdog: failed logs (last 30d) & overdue recurring statements (>40d)
+	try:
+		cutoff_30 = str(add_days(t_d, -30))
+		failed_logs = frappe.db.sql(
+			"""SELECT name, statement_rule, subject, received_on, LEFT(COALESCE(error_log, ''), 120) AS err
+			   FROM `tabEmail Statement Log`
+			   WHERE company = %s AND status = 'Failed' AND received_on >= %s
+			   ORDER BY received_on DESC
+			   LIMIT 10""",
+			(company, cutoff_30),
+			as_dict=True,
+		)
+		if failed_logs:
+			_add(
+				cards,
+				"stmt_watchdog_failed",
+				"high",
+				"Statements",
+				f"{len(failed_logs)} statement(s) failed to parse (last 30d)",
+				"Check Automation → Statement Logs to fix password or parser issues so your ledger stays complete.",
+				action_label="Statement Logs",
+				tab="automation",
+				subtab="auto-logs",
+				score=92,
+				details={
+					"columns": ["Rule / Subject", "Date", "Log", "Status", ""],
+					"rows": [
+						{
+							"name": str(f.statement_rule or f.subject or f.name)[:52],
+							"holder": str(f.received_on or "")[:10],
+							"value": 0,
+							"c1": "Failed",
+							"c1_num": -1,
+							"c2": str(f.name),
+							"c2_num": None,
+						}
+						for f in failed_logs
+					],
+					"guide": "Failed statement imports leave gaps in bank/credit card balances. Open Statement Logs to inspect the error or retry with the right password.",
+				},
+			)
+
+		rule_rows = frappe.db.sql(
+			"""SELECT r.name, r.parser_key, MAX(l.received_on) AS last_rx
+			   FROM `tabStatement Email Rule` r
+			   LEFT JOIN `tabEmail Statement Log` l
+			     ON l.statement_rule = r.name AND l.company = r.company
+			   WHERE r.company = %s AND r.enabled = 1
+			   GROUP BY r.name, r.parser_key""",
+			(company,),
+			as_dict=True,
+		)
+		overdue_rules = _classify_overdue_rules(rule_rows, t_d, stale_days=40)
+		if overdue_rules:
+			_add(
+				cards,
+				"stmt_watchdog_overdue",
+				"warn",
+				"Statements",
+				f"{len(overdue_rules)} statement rule(s) overdue (>40 days)",
+				"These active rules previously received statements but haven't logged a new one in over 40 days.",
+				action_label="Statement Logs",
+				tab="automation",
+				subtab="auto-logs",
+				score=69,
+				details={
+					"columns": ["Rule Name", "Last Received", "Days Ago", "Status", ""],
+					"rows": [
+						{
+							"name": nm,
+							"holder": last_s,
+							"value": days_ago,
+							"c1": f"{days_ago}d ago",
+							"c1_num": -days_ago,
+							"c2": "Overdue",
+							"c2_num": -1,
+						}
+						for nm, last_s, days_ago in overdue_rules
+					],
+					"guide": "Forward the missing monthly statement email (or disable unused/closed account rules under Automation → Rules).",
+				},
+			)
+	except Exception:
+		frappe.logger("family_erp").warning(f"Advisory statement watchdog failed: {frappe.get_traceback()}")
+
 	# Filter out dismissed cards and rank highest score first
 	visible = [c for c in cards if c["id"] not in dismissed]
 	visible.sort(key=lambda x: -flt(x.get("score")))
@@ -1155,6 +1265,13 @@ def get_home_advisories(tax_regime=None):
 		"total_count": len(visible),
 		"dismissed_count": len([c for c in cards if c["id"] in dismissed]),
 	}
+
+
+@frappe.whitelist()
+def get_home_advisories(tax_regime=None):
+	"""Return prioritized, dismissible Smart Advisory cards for the active portal company."""
+	company, can_write = _resolve_portal_company()
+	return get_home_advisories_for_company(company, tax_regime=tax_regime, can_write=can_write)
 
 
 @frappe.whitelist(methods=["POST"])

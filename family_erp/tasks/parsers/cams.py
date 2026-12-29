@@ -162,6 +162,8 @@ def parse_cams_cas_text(pages_text):
 
 		i += 1
 
+	if not schemes:
+		return None
 	return {"period_from": period_from, "period_to": period_to, "schemes": schemes}
 
 

@@ -377,6 +377,10 @@
         body: JSON.stringify({ max_days_diff: 2 }),
       });
       const j = await r.json();
+      if (!r.ok || j.exc) {
+        toast('Failed to bulk-link matches', 'error');
+        return;
+      }
       const linked = (j.message && j.message.linked) || 0;
       toast(`Bulk-linked ${linked} safe match(es)`, linked > 0 ? 'success' : 'info');
       if (typeof window.loadPendingInbox === 'function') window.loadPendingInbox();
@@ -409,7 +413,8 @@
     const rem = Number(g.target_amount || 0) - Number(g.current_amount || 0);
     if (rem <= 0) return '<span style="color:var(--success-text);font-weight:600;">Target reached!</span>';
     const now = new Date();
-    const tgt = new Date(g.target_date + 'T00:00:00');
+    const tgt = new Date(String(g.target_date).slice(0, 10) + 'T00:00:00');
+    if (Number.isNaN(tgt.getTime())) return '';
     const diffDays = Math.ceil((tgt - now) / 86400000);
     if (diffDays <= 0) return `<span style="color:var(--danger-text);font-weight:600;">Past due (${esc(inr(rem))} left)</span>`;
     const months = Math.max(1, Math.round((diffDays / 30.4375) * 10) / 10);
@@ -420,8 +425,9 @@
   window.computeGoalPacePct = function (g) {
     if (!g || !g.target_date) return null;
     const now = new Date();
-    const tgt = new Date(g.target_date + 'T00:00:00');
+    const tgt = new Date(String(g.target_date).slice(0, 10) + 'T00:00:00');
     const start = g.creation ? new Date(String(g.creation).slice(0, 10) + 'T00:00:00') : new Date(now.getFullYear(), 0, 1);
+    if (Number.isNaN(tgt.getTime()) || Number.isNaN(start.getTime())) return null;
     const span = tgt - start;
     if (span <= 0) return null;
     return Math.max(2, Math.min(98, Math.round(((now - start) / span) * 100)));
@@ -459,19 +465,31 @@
     const endDt = new Date(startDt.getFullYear(), startDt.getMonth() + 1, Math.min(d, maxNext));
     const totalDays = Math.max(28, Math.round((endDt - startDt) / 86400000));
     const dayOfCycle = Math.max(1, Math.min(totalDays, Math.round((now - startDt) / 86400000) + 1));
-    return { day: dayOfCycle, pct: Math.round((dayOfCycle / totalDays) * 100) };
+    return { day: dayOfCycle, totalDays: totalDays, pct: Math.round((dayOfCycle / totalDays) * 100) };
+  }
+
+  function _ordinal(n) {
+    const num = Math.abs(Math.floor(Number(n) || 0));
+    const mod100 = num % 100;
+    if (mod100 >= 11 && mod100 <= 13) return `${num}th`;
+    const s = ({ 1: 'st', 2: 'nd', 3: 'rd' })[num % 10] || 'th';
+    return `${num}${s}`;
   }
 
   window.openCcSettingModal = async function (acct, acctName) {
-    let bankAccounts = [];
+    let bankAccounts = null;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_cc_settings'), { credentials: 'same-origin' });
       const j = await r.json();
-      if (j.message && j.message.ok) {
+      if (r.ok && !j.exc && j.message && j.message.ok) {
         _ccSettingsCache = j.message.settings || _ccSettingsCache;
         bankAccounts = j.message.bank_accounts || [];
       }
     } catch (_) {}
+    if (!bankAccounts) {
+      toast('Could not load card settings — please retry.', 'error');
+      return;
+    }
     const cur = _ccSettingsCache[acct] || {};
     let m = document.getElementById('cc-setting-modal');
     if (!m) {
@@ -546,7 +564,8 @@
       if (trBtn && typeof window.setModalTxType === 'function') window.setModalTxType('Transfer', trBtn);
       if (typeof window.setModalAccountValue === 'function') {
         // Auto-select default bank account if available
-        const defBank = (typeof preferencesCache !== 'undefined' && preferencesCache && preferencesCache.default_from_account)
+        const defBank = (_ccSettingsCache[acct] && _ccSettingsCache[acct].pay_account)
+          || (typeof preferencesCache !== 'undefined' && preferencesCache && preferencesCache.default_from_account)
           || ((typeof formOptionsCache !== 'undefined' && formOptionsCache && formOptionsCache.bank_cash && formOptionsCache.bank_cash[0]) ? formOptionsCache.bank_cash[0].name : '');
         if (defBank) window.setModalAccountValue('tx-from-account', defBank, true);
         window.setModalAccountValue('tx-to-account', acct, true);
@@ -610,13 +629,13 @@
         const dueBadge = dueDays !== null
           ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">${dueDays < 0 ? `Overdue ${Math.abs(dueDays)}d` : `Due in ${dueDays}d`}</span>`
           : '';
-        const dueText = (hasPendingDue && stmtDue) ? ` · Due ${esc(stmtDue)}` : (hasPendingDue && cfg.due_day ? ` · Due ${cfg.due_day}th` : '');
+        const dueText = (hasPendingDue && stmtDue) ? ` · Due ${esc(stmtDue)}` : (hasPendingDue && cfg.due_day ? ` · Due ${_ordinal(cfg.due_day)}` : '');
         const payAmt = hasPendingDue ? stmtDueRem : owed;
         return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
               <strong>${esc(c.account_name)}</strong> ${dueBadge}
-              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${cfg.stmt_day}th` : ''}${dueText}</div>
+              <div style="font-size:0.72rem;color:var(--text-muted);">${c.last_stmt_date ? `Last stmt: ${esc(c.last_stmt_date)}` : 'No statement log yet'}${cfg.stmt_day ? ` · Bill ${_ordinal(cfg.stmt_day)}` : ''}${dueText}</div>
             </div>
             ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.45rem;font-size:0.69rem;" onclick="event.stopPropagation(); openCcSettingModal('${escJs(c.account)}', '${escJs(c.account_name)}')">Setup</button>` : ''}
           </div>
@@ -626,10 +645,10 @@
           </div>` : ''}
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
-            <strong style="font-size:${stmtDueRem !== null ? '0.92rem' : '1.1rem'};font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--text-primary)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
+            <strong style="font-size:${stmtDueRem !== null ? '0.92rem' : '1.1rem'};font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--text-main)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
           </div>
           ${cyc ? `<div>
-            <div style="display:flex;justify-content:space-between;font-size:0.7rem;color:var(--text-muted);margin-bottom:0.15rem;"><span>Cycle progress: Day ${cyc.day} of 30</span><span>${cyc.pct}%</span></div>
+            <div style="display:flex;justify-content:space-between;font-size:0.7rem;color:var(--text-muted);margin-bottom:0.15rem;"><span>Cycle progress: Day ${cyc.day} of ${cyc.totalDays || 30}</span><span>${cyc.pct}%</span></div>
             <div class="cat-track" style="height:5px;"><div class="cat-fill" style="width:${cyc.pct}%;background:var(--primary-light);"></div></div>
           </div>` : ''}
           ${utilPct !== null ? `<div>

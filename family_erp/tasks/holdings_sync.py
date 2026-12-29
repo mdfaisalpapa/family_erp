@@ -49,7 +49,12 @@ def _password_candidates(rule):
 	elif isinstance(rule, dict):
 		raw = rule.get("pdf_password")
 	if raw:
-		for tok in str(raw).replace("\n", ",").split(","):
+		full_pw = str(raw).strip()
+		if full_pw:
+			for v in (full_pw, full_pw.upper(), full_pw.lower()):
+				if v not in cands:
+					cands.append(v)
+		for tok in full_pw.replace("\n", ",").split(","):
 			t = tok.strip()
 			if t:
 				for v in (t, t.upper(), t.lower()):
@@ -126,38 +131,71 @@ def upsert_holdings_snapshot(
 	"""
 	from family_erp.api.portal_common import locked_update_default_json
 
-	snap_dt = str(as_on_date or today())[:10]
+	snap_dt = str(as_on_date or "")[:10]
 	holder_clean = str(holder or "").strip()
 	stats = {"added": 0, "updated": 0, "skipped_stale": 0, "touched_accounts": set()}
 
+	# Aggregate incoming rows by (isin, linked) so multi-folio / multi-mode entries sum cleanly
+	agg_rows = {}
+	for r in rows or []:
+		isin = str(r.get("isin") or "").strip().upper()
+		if not isin:
+			continue
+		units = round(max(0.0, flt(r.get("units"))), 4)
+		nav = round(max(0.0, flt(r.get("last_nav") if r.get("last_nav") is not None else (r.get("nav") if r.get("nav") is not None else r.get("rate")))), 4)
+		cost = round(max(0.0, flt(r.get("cost_basis"))), 2)
+		mval = round(max(0.0, flt(r.get("current_value") if r.get("current_value") is not None else r.get("market_value"))), 2)
+		linked = linked_account_fn(r) if callable(linked_account_fn) else str(r.get("linked_account") or "").strip()
+		gkey = (isin, linked)
+		if gkey not in agg_rows:
+			agg_rows[gkey] = {
+				"isin": isin,
+				"name": str(r.get("name") or r.get("scheme_name") or isin).strip()[:80],
+				"asset_class": str(r.get("asset_class") or ("Mutual Fund" if isin.startswith("INF") else "Stocks")).strip(),
+				"units": units,
+				"last_nav": nav,
+				"cost_basis": cost,
+				"current_value": mval,
+				"institution": str(r.get("institution") or default_institution or "").strip()[:60],
+				"linked_account": linked,
+			}
+		else:
+			a = agg_rows[gkey]
+			a["units"] = round(a["units"] + units, 4)
+			a["cost_basis"] = round(a["cost_basis"] + cost, 2)
+			a["current_value"] = round(a["current_value"] + mval, 2)
+			if a["units"] > 0 and a["current_value"] > 0:
+				a["last_nav"] = round(a["current_value"] / a["units"], 4)
+			elif nav > 0:
+				a["last_nav"] = nav
+
 	def _updater(cur):
 		items = cur if isinstance(cur, list) else []
-		for r in rows or []:
-			isin = str(r.get("isin") or "").strip().upper()
-			if not isin:
-				continue
-			nm = str(r.get("name") or r.get("scheme_name") or isin).strip()[:80]
-			asset_class = str(r.get("asset_class") or ("Mutual Fund" if isin.startswith("INF") else "Stocks")).strip()
-			units = round(max(0.0, flt(r.get("units"))), 4)
-			nav = round(max(0.0, flt(r.get("last_nav") if r.get("last_nav") is not None else (r.get("nav") if r.get("nav") is not None else r.get("rate")))), 4)
-			cost = round(max(0.0, flt(r.get("cost_basis"))), 2)
-			mval = round(max(0.0, flt(r.get("current_value") if r.get("current_value") is not None else r.get("market_value"))), 2)
-			inst = str(r.get("institution") or default_institution or "").strip()[:60]
-			linked = linked_account_fn(r) if callable(linked_account_fn) else str(r.get("linked_account") or "").strip()
+		for _gkey, ar in agg_rows.items():
+			isin = ar["isin"]
+			nm = ar["name"]
+			asset_class = ar["asset_class"]
+			units = ar["units"]
+			nav = ar["last_nav"]
+			cost = ar["cost_basis"]
+			mval = ar["current_value"]
+			inst = ar["institution"]
+			linked = ar["linked_account"]
 
+			# Never match another member's holding when holder_clean is empty
 			existing = next(
 				(
 					h for h in items
 					if isinstance(h, dict)
 					and str(h.get("isin") or "").strip().upper() == isin
-					and (not holder_clean or str(h.get("holder") or "").strip().lower() == holder_clean.lower())
+					and str(h.get("holder") or "").strip().lower() == holder_clean.lower()
+					and (not linked or not h.get("linked_account") or str(h.get("linked_account")).strip() == linked)
 				),
 				None,
 			)
 			if existing:
 				ex_dt = str(existing.get("updated_on") or "")[:10]
-				if ex_dt and snap_dt and snap_dt < ex_dt:
-					# Keep newer NAV/units; only backfill missing cost_basis
+				if ex_dt and (not snap_dt or snap_dt < ex_dt):
 					if cost > 0 and flt(existing.get("cost_basis")) <= 0:
 						existing["cost_basis"] = cost
 					stats["skipped_stale"] += 1
@@ -216,14 +254,12 @@ def _post_revaluation_delta_jes(company, touched_accounts, holdings, posting_dat
 		return []
 	posted = []
 	for acct in touched_accounts:
-		if not frappe.db.exists("Account", {"name": acct, "company": company, "is_group": 0, "disabled": 0}):
+		if not frappe.db.exists("Account", {"name": acct, "company": company, "is_group": 0, "disabled": 0, "root_type": "Asset"}):
 			continue
 		target_total = round(
 			sum(flt(h.get("current_value")) for h in holdings if isinstance(h, dict) and str(h.get("linked_account") or "").strip() == acct),
 			2,
 		)
-		if target_total <= 0:
-			continue
 		cur_bal = flt(
 			frappe.db.sql(
 				"""SELECT COALESCE(SUM(debit - credit), 0)
@@ -233,6 +269,8 @@ def _post_revaluation_delta_jes(company, touched_accounts, holdings, posting_dat
 			)[0][0],
 			2,
 		)
+		if target_total <= 0 and cur_bal <= 0:
+			continue
 		delta = flt(target_total - cur_bal, 2)
 		if abs(delta) < 1.0:
 			continue
@@ -271,7 +309,7 @@ def _parse_payload(pkey, raw_bytes, passwords):
 	for pw in passwords:
 		try:
 			res = parser_fn(raw_bytes, password=pw or None)
-			if res:
+			if res and (res.get("schemes") or res.get("holdings")):
 				return res
 		except Exception as exc:
 			last_err = exc
@@ -288,6 +326,9 @@ def sync_holdings_statement_log(log_doc, rule):
 	pkey = str(getattr(rule, "parser_key", "") or "").strip().lower()
 	mapping = _parse_account_map(getattr(rule, "account_mappings", ""))
 	pw_cands = _password_candidates(rule)
+
+	if getattr(log_doc, "status", "") == "Imported":
+		return {"ok": True, "skipped_already_imported": True}
 
 	try:
 		raw_bytes, fname = _resolve_file_bytes(log_doc.attachment_file)
@@ -397,4 +438,5 @@ def sync_holdings_statement_log(log_doc, rule):
 		log_doc.status = "Failed"
 		log_doc.error_log = str(exc)[:1000]
 		log_doc.save(ignore_permissions=True)
-		raise
+		frappe.log_error(title=f"Holdings sync failed: {log_doc.name}", message=str(exc))
+		return {"ok": False, "error": str(exc)[:300]}

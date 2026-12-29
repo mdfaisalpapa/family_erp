@@ -92,7 +92,7 @@ def parse_dp_holding_text(text):
 	if not total_value and holdings:
 		total_value = round(sum(h["current_value"] for h in holdings), 2)
 
-	if not holdings and not bo_id:
+	if not holdings:
 		return None
 
 	return {

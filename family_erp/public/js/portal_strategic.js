@@ -263,7 +263,7 @@
           </div>`
         : '';
       const filterTotalHtml = activeFilterLabel
-        ? `<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.5rem;">Showing <strong>${esc(activeFilterLabel)}</strong>: <strong style="color:var(--text-primary,#0f172a);">${esc(inr(totVal))}</strong> across ${rows.length} holding${rows.length === 1 ? '' : 's'}${allTotVal > 0 ? ` (${pctOfAll}% of ${esc(inr(allTotVal))})` : ''}${hasGain ? ` · Gain <strong style="color:${gainCls};">${gainText}</strong>` : ''}</div>`
+        ? `<div style="font-size:0.78rem;color:var(--text-muted);margin-bottom:0.5rem;">Showing <strong>${esc(activeFilterLabel)}</strong>: <strong style="color:var(--text-main);">${esc(inr(totVal))}</strong> across ${rows.length} holding${rows.length === 1 ? '' : 's'}${allTotVal > 0 ? ` (${pctOfAll}% of ${esc(inr(allTotVal))})` : ''}${hasGain ? ` · Gain <strong style="color:${gainCls};">${gainText}</strong>` : ''}</div>`
         : '';
       const pillsHtml = (investorPillsHtml || classPillsHtml)
         ? `<div style="display:flex;gap:0.65rem;align-items:center;flex-wrap:wrap;margin-bottom:0.5rem;">${investorPillsHtml}${classPillsHtml}</div>${filterTotalHtml}`
@@ -282,8 +282,20 @@
       const perfBarHtml = (xirrBadges.length || _holdingsPerf || _holdingsPerfLoading)
         ? `<div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;margin-bottom:0.65rem;">
             ${xirrBadges.length ? `<span style="font-size:0.7rem;color:var(--text-muted);font-weight:600;">Account XIRR:</span>${xirrBadges.join('')}` : ''}
-            <div style="display:flex;gap:0.35rem;margin-left:auto;flex-wrap:wrap;">
+            <div style="display:flex;gap:0.35rem;margin-left:auto;flex-wrap:wrap;align-items:center;">
+              <select aria-label="Sort holdings" style="padding:0.12rem 0.35rem;font-size:0.68rem;border:1px solid var(--border-color);border-radius:6px;background:var(--card-bg);color:var(--text-main);" onchange="applyHoldingsSortSelect(this.value)">
+                <option value="current_value:desc"${_holdingsSortCol === 'current_value' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: Value ↓</option>
+                <option value="gain_pct:desc"${_holdingsSortCol === 'gain_pct' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: Gain % ↓</option>
+                <option value="d1_pct:desc"${_holdingsSortCol === 'd1_pct' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: 1D ↓</option>
+                <option value="m1_pct:desc"${_holdingsSortCol === 'm1_pct' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: 1M ↓</option>
+                <option value="m3_pct:desc"${_holdingsSortCol === 'm3_pct' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: 3M ↓</option>
+                <option value="y1_pct:desc"${_holdingsSortCol === 'y1_pct' && _holdingsSortDir === 'desc' ? ' selected' : ''}>Sort: 1Y ↓</option>
+                <option value="y1_pct:asc"${_holdingsSortCol === 'y1_pct' && _holdingsSortDir === 'asc' ? ' selected' : ''}>Sort: 1Y ↑</option>
+                <option value="name:asc"${_holdingsSortCol === 'name' && _holdingsSortDir === 'asc' ? ' selected' : ''}>Sort: Name A–Z</option>
+              </select>
+              <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="openDividendsModal()">Dividends</button>
               <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="openRebalanceModal()">Rebalance</button>
+              <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="exportHoldingsCsvUI()">Export CSV</button>
               ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="openCostCsvModal()">Cost CSV</button>` : ''}
               <button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="toggleHoldingsChartUI()">${_holdingsShowChart ? 'Hide Chart' : 'Chart vs Nifty 50'}</button>
               ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.12rem 0.46rem;font-size:0.68rem;" onclick="refreshHoldingsPerfUI()" ${_holdingsPerfLoading ? 'disabled' : ''}>${_holdingsPerfLoading ? 'Updating...' : 'Refresh Returns'}</button>` : ''}
@@ -338,10 +350,10 @@
           const c = Number(h.cost_basis || 0);
           return c > 0 ? ((Number(h.current_value || 0) - c) / c) * 100 : null;
         }
-        case 'd1_pct': return p.d1_pct !== undefined ? p.d1_pct : null;
-        case 'm1_pct': return p.m1_pct !== undefined ? p.m1_pct : null;
-        case 'm3_pct': return p.m3_pct !== undefined ? p.m3_pct : null;
-        case 'y1_pct': return p.y1_pct !== undefined ? p.y1_pct : null;
+        case 'd1_pct': return (p.d1_pct !== null && p.d1_pct !== undefined && p.d1_pct !== '' && !Number.isNaN(Number(p.d1_pct))) ? Number(p.d1_pct) : null;
+        case 'm1_pct': return (p.m1_pct !== null && p.m1_pct !== undefined && p.m1_pct !== '' && !Number.isNaN(Number(p.m1_pct))) ? Number(p.m1_pct) : null;
+        case 'm3_pct': return (p.m3_pct !== null && p.m3_pct !== undefined && p.m3_pct !== '' && !Number.isNaN(Number(p.m3_pct))) ? Number(p.m3_pct) : null;
+        case 'y1_pct': return (p.y1_pct !== null && p.y1_pct !== undefined && p.y1_pct !== '' && !Number.isNaN(Number(p.y1_pct))) ? Number(p.y1_pct) : null;
         default: return Number(h.current_value || 0);
       }
     };
@@ -497,7 +509,7 @@
     }
     const rowsHtml = (plan.rows || []).map((r) => {
       const col = r.delta >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
-      const action = Math.abs(r.delta) < 1000 ? 'On target' : (r.delta > 0 ? `Buy +${esc(inr(r.delta))}` : `Trim ${esc(inr(r.delta))}`);
+      const action = Math.abs(r.delta) < 1000 ? 'On target' : (r.delta > 0 ? `Buy +${esc(inr(r.delta))}` : `Trim -${esc(inr(Math.abs(r.delta)))}`);
       return `<tr style="border-bottom:1px solid var(--border-subtle,var(--border-color));">
         <td style="padding:0.32rem;"><strong>${esc(r.bucket)}</strong></td>
         <td align="right" style="padding:0.32rem;">${esc(inr(r.current_value))} (${r.current_pct}%)</td>
@@ -599,6 +611,104 @@
     } catch (_) { toast('Network error importing CSV', 'error'); }
   };
 
+  window.applyHoldingsSortSelect = function (val) {
+    const parts = String(val || 'current_value:desc').split(':');
+    _holdingsSortCol = parts[0] || 'current_value';
+    _holdingsSortDir = parts[1] === 'asc' ? 'asc' : 'desc';
+    _renderHoldingsView();
+  };
+
+  function _csvSafe(v) {
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    let s = String(v == null ? '' : v);
+    if (s !== '' && /^-?\d+(?:\.\d+)?$/.test(s)) return s;
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+
+  window.exportHoldingsCsvUI = function () {
+    const perfMap = (_holdingsPerf && _holdingsPerf.by_holding) || {};
+    const rows = _holdingsCache.filter((h) => {
+      if (_holdingsInstFilter && _holdingInvestor(h) !== _holdingsInstFilter) return false;
+      if (_holdingsClassFilter && String(h.asset_class || 'Other').trim() !== _holdingsClassFilter) return false;
+      return true;
+    });
+    if (!rows.length) { toast('No holdings to export', 'info'); return; }
+    const header = ['Investor', 'Holding', 'Class', 'ISIN', 'Units', 'NAV/LTP', 'Cost Basis', 'Current Value', 'Gain Rs', 'Gain %', '1D %', '1M %', '3M %', '1Y %', '3Y CAGR %', 'Linked Account'];
+    const lines = [header.map(_csvSafe).join(',')];
+    rows.forEach((h) => {
+      const p = perfMap[h.id] || {};
+      const c = Number(h.cost_basis || 0);
+      const v = Number(h.current_value || 0);
+      const gRs = c > 0 ? (v - c).toFixed(2) : '';
+      const gPct = c > 0 ? (((v - c) / c) * 100).toFixed(2) : '';
+      lines.push([
+        _holdingInvestor(h), h.name || '', h.asset_class || '', h.isin || '',
+        h.units || '', h.last_nav || '', c > 0 ? c.toFixed(2) : '', v.toFixed(2),
+        gRs, gPct,
+        p.d1_pct != null ? p.d1_pct : '', p.m1_pct != null ? p.m1_pct : '',
+        p.m3_pct != null ? p.m3_pct : '', p.y1_pct != null ? p.y1_pct : '',
+        p.y3_cagr_pct != null ? p.y3_cagr_pct : '', h.linked_account || '',
+      ].map(_csvSafe).join(','));
+    });
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `holdings_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`Exported ${rows.length} holding(s) to CSV`, 'success');
+  };
+
+  window.openDividendsModal = async function () {
+    let data = null;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_dividend_summary'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (j.message && j.message.ok) data = j.message;
+    } catch (_) {}
+    if (!data) { toast('Could not load dividends', 'error'); return; }
+    let modal = document.getElementById('dividends-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'dividends-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    const stockTot = _holdingsCache
+      .filter((h) => h.asset_class === 'Stocks')
+      .reduce((s, h) => s + Number(h.current_value || 0), 0);
+    const yieldPct = stockTot > 0 && Number(data.total_12m || 0) > 0
+      ? ((Number(data.total_12m) / stockTot) * 100).toFixed(2)
+      : null;
+    const recentRows = (data.recent || []).map((r) => `<tr style="border-bottom:1px solid var(--border-subtle,var(--border-color));">
+      <td style="padding:0.28rem;white-space:nowrap;color:var(--text-muted);">${esc(r.date)}</td>
+      <td style="padding:0.28rem;">${esc(r.remarks || r.voucher_no)}</td>
+      <td align="right" style="padding:0.28rem;font-weight:600;color:var(--success-text);white-space:nowrap;">${esc(inr(r.amount))}</td>
+    </tr>`).join('') || '<tr><td colspan="3" style="padding:0.5rem;color:var(--text-muted);">No dividend credits recorded yet.</td></tr>';
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:520px;width:95%;">
+      <div class="modal-header"><h3 style="margin:0;font-size:1rem;">Dividend Income</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('dividends-modal').classList.remove('open')">&times;</button></div>
+      <div class="aging-strip" style="margin-bottom:0.65rem;">
+        <div class="aging-tile"><span>Last 12 Months</span><strong style="color:var(--success-text);">${esc(inr(data.total_12m || 0))}</strong>${yieldPct ? `<div style="font-size:0.65rem;color:var(--text-muted);">~${yieldPct}% est. yield on stocks</div>` : ''}</div>
+        <div class="aging-tile"><span>All-Time Recorded</span><strong>${esc(inr(data.total_all || 0))}</strong></div>
+      </div>
+      <div style="overflow-x:auto;max-height:260px;">
+        <table style="width:100%;font-size:0.76rem;border-collapse:collapse;">
+          <thead><tr style="border-bottom:1px solid var(--border-color);color:var(--text-muted);"><th align="left" style="padding:0.26rem;">Date</th><th align="left" style="padding:0.26rem;">Entry</th><th align="right" style="padding:0.26rem;">Amount</th></tr></thead>
+          <tbody>${recentRows}</tbody>
+        </table>
+      </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:0.7rem;">
+        <button type="button" class="btn btn-outline" onclick="document.getElementById('dividends-modal').classList.remove('open')">Close</button>
+      </div>
+    </div>`;
+    modal.classList.add('open');
+  };
+
   window.sortHoldingsBy = function (col) {
     if (_holdingsSortCol === col) {
       _holdingsSortDir = _holdingsSortDir === 'asc' ? 'desc' : 'asc';
@@ -609,17 +719,31 @@
     _renderHoldingsView();
   };
 
+  let _histReqSeq = 0;
+  async function _fetchHoldingsHistory() {
+    const mySeq = ++_histReqSeq;
+    try {
+      const qs = _holdingsInstFilter ? `?holder=${encodeURIComponent(_holdingsInstFilter)}` : '';
+      const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_holdings_history${qs}`), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (mySeq !== _histReqSeq) return;
+      if (r.ok && j.message && j.message.ok) {
+        _holdingsHist = j.message;
+      } else {
+        _holdingsHist = { ok: false, error: 'Could not load chart history.' };
+      }
+    } catch (_) {
+      if (mySeq !== _histReqSeq) return;
+      _holdingsHist = { ok: false, error: 'Network error loading chart history.' };
+    }
+    _renderHoldingsView();
+  }
+
   window.toggleHoldingsChartUI = async function () {
     _holdingsShowChart = !_holdingsShowChart;
     _renderHoldingsView();
     if (_holdingsShowChart && !_holdingsHist) {
-      try {
-        const qs = _holdingsInstFilter ? `?holder=${encodeURIComponent(_holdingsInstFilter)}` : '';
-        const r = await fetch(_apiUrl(`/api/method/family_erp.api.portal.get_holdings_history${qs}`), { credentials: 'same-origin' });
-        const j = await r.json();
-        if (j.message && j.message.ok) _holdingsHist = j.message;
-      } catch (_) {}
-      _renderHoldingsView();
+      await _fetchHoldingsHistory();
     }
   };
 
@@ -628,6 +752,7 @@
     _holdingsHist = null;
     _saveHoldingsFilters();
     _renderHoldingsView();
+    if (_holdingsShowChart) _fetchHoldingsHistory();
   };
 
   window.setHoldingsClassFilter = function (cls) {
@@ -637,7 +762,7 @@
   };
 
   async function _loadHoldingsPerformance(force) {
-    if (_holdingsPerfLoading) return;
+    if (_holdingsPerfLoading && !force) return;
     _holdingsPerfLoading = true;
     _renderHoldingsView();
     try {
@@ -989,6 +1114,9 @@
       rows[_kbRowIdx].classList.add('kb-row-focus');
       rows[_kbRowIdx].scrollIntoView({ block: 'nearest' });
     } else if (ev.key === 'Enter' && _kbRowIdx >= 0) {
+      const ae = document.activeElement;
+      const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+      if (aeTag === 'BUTTON' || aeTag === 'A' || aeTag === 'SUMMARY') return;
       const rows = _getVisibleRows();
       if (rows[_kbRowIdx]) {
         ev.preventDefault();

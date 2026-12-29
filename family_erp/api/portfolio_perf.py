@@ -8,7 +8,7 @@ have zero Frappe DB dependencies so they can be unit-tested directly.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 import re
@@ -44,6 +44,8 @@ _NON_CASH_CONTRA_HINTS = (
 
 
 def _to_date(val):
+	if isinstance(val, datetime):
+		return val.date()
 	if isinstance(val, date):
 		return val
 	s = str(val or "").strip()[:10]
@@ -56,16 +58,15 @@ def _to_date(val):
 
 
 def parse_mfapi_history(payload):
-	"""Parse `https://api.mfapi.in/mf/<code>` JSON into sorted `(date_obj, nav)` tuples."""
+	"""Parse `https://api.mfapi.in/mf/<code>` JSON into sorted, deduplicated `(date_obj, nav)` tuples."""
 	rows = (payload or {}).get("data") or []
-	out = []
+	by_dt = {}
 	for r in rows:
 		dt = _to_date(r.get("date"))
 		nv = flt(r.get("nav"))
 		if dt and nv > 0:
-			out.append((dt, nv))
-	out.sort(key=lambda x: x[0])
-	return out
+			by_dt[dt] = nv
+	return sorted(by_dt.items(), key=lambda x: x[0])
 
 
 def parse_yahoo_history(payload):
@@ -84,7 +85,7 @@ def parse_yahoo_history(payload):
 		if p <= 0:
 			continue
 		try:
-			dt = datetime.utcfromtimestamp(int(ts)).date()
+			dt = datetime.fromtimestamp(int(ts), tz=timezone.utc).date()
 		except Exception:
 			continue
 		by_dt[dt] = p
@@ -229,36 +230,39 @@ def _compute_account_xirrs(company, holdings):
 		if mval <= 0:
 			continue
 		rows = frappe.db.sql(
-			"""SELECT gle.voucher_no, gle.posting_date, gle.debit, gle.credit
+			"""SELECT gle.voucher_type, gle.voucher_no, gle.posting_date, gle.debit, gle.credit
 			   FROM `tabGL Entry` gle
 			   WHERE gle.company = %s AND gle.account = %s AND gle.is_cancelled = 0
+			     AND gle.posting_date <= %s
 			   ORDER BY gle.posting_date ASC""",
-			(company, acct),
+			(company, acct, str(today_dt)),
 			as_dict=True,
 		)
 		if not rows:
 			continue
 
-		vouchers = list({r.voucher_no for r in rows if r.voucher_no})
+		v_keys = list({(r.voucher_type or "", r.voucher_no) for r in rows if r.voucher_no})
 		contras_by_v = {}
-		if vouchers:
-			placeholders = ",".join(["%s"] * len(vouchers))
+		for i in range(0, len(v_keys), 400):
+			chunk = v_keys[i : i + 400]
+			v_nos = list({vn for _vt, vn in chunk})
+			placeholders = ",".join(["%s"] * len(v_nos))
 			crows = frappe.db.sql(
-				f"""SELECT voucher_no, account
+				f"""SELECT voucher_type, voucher_no, account
 				    FROM `tabGL Entry`
 				    WHERE company = %s AND is_cancelled = 0 AND account != %s
 				      AND voucher_no IN ({placeholders})""",
-				[company, acct] + vouchers,
+				[company, acct] + v_nos,
 				as_dict=True,
 			)
 			for cr in crows:
-				contras_by_v.setdefault(cr.voucher_no, set()).add(cr.account)
+				contras_by_v.setdefault((cr.voucher_type or "", cr.voucher_no), set()).add(cr.account)
 
 		cfs = []
 		invested = 0.0
 		withdrawn = 0.0
 		for r in rows:
-			contras = contras_by_v.get(r.voucher_no, set())
+			contras = contras_by_v.get((r.voucher_type or "", r.voucher_no), set())
 			# Skip internal revaluation, dividend, realized-gain, and fee JEs
 			if contras and all(_is_non_cash_contra(c) for c in contras):
 				continue
@@ -346,10 +350,8 @@ def _build_perf_payload(company, holdings, market_by_key, errors):
 	}
 
 
-@frappe.whitelist()
-def get_holdings_performance(force=0):
-	"""Return cached daily trailing returns (1D/1M/3M/6M/1Y/3Y) + live Gain% & Account XIRR."""
-	company, _can_write = _resolve_portal_company()
+def get_holdings_performance_for_company(company, force=0, cache_only=False):
+	"""Internal company-scoped performance loader (used by API endpoint and weekly digest)."""
 	holdings = _read_holdings(company)
 	today_str = str(today())
 	ckey = _cache_key(company)
@@ -363,11 +365,14 @@ def get_holdings_performance(force=0):
 			cached = json.loads(raw_cache)
 			if isinstance(cached, dict) and isinstance(cached.get("market_by_key"), dict):
 				prev_market = cached["market_by_key"]
-				if not cint(force) and cached.get("as_on") == today_str:
+				if not cint(force) and (cache_only or cached.get("as_on") == today_str):
 					market_by_key = dict(prev_market)
 					errors = cached.get("errors") or []
 		except Exception:
 			market_by_key = {}
+
+	if cache_only:
+		return _build_perf_payload(company, holdings, market_by_key or prev_market, errors)
 
 	if not market_by_key or "bm:^NSEI" not in market_by_key:
 		tasks = {}
@@ -412,13 +417,22 @@ def get_holdings_performance(force=0):
 	return _build_perf_payload(company, holdings, market_by_key, errors)
 
 
+@frappe.whitelist()
+def get_holdings_performance(force=0):
+	"""Return cached daily trailing returns (1D/1M/3M/6M/1Y/3Y) + live Gain% & Account XIRR."""
+	company, can_write = _resolve_portal_company()
+	if cint(force) and not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	return get_holdings_performance_for_company(company, force=cint(force), cache_only=(not can_write))
+
+
 @frappe.whitelist(methods=["POST"])
 def refresh_holdings_performance():
 	"""Force-refresh daily performance cache (1D/1M/3M/6M/1Y/3Y + Account XIRR)."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	res = get_holdings_performance(force=1)
+	res = get_holdings_performance_for_company(company, force=1)
 	try:
 		bm_px = ((res.get("benchmark") or {}).get("last_price"))
 		record_holdings_snapshot(company, _read_holdings(company), nifty_close=bm_px)
@@ -733,13 +747,13 @@ def parse_cost_basis_rows(csv_text):
 	import csv
 	import io
 
-	txt = str(csv_text or "").strip()
+	txt = str(csv_text or "").lstrip("\ufeff").strip()
 	if not txt:
 		return []
 	reader = csv.DictReader(io.StringIO(txt))
 	out = []
 	for raw in reader:
-		norm = {str(k or "").strip().lower(): str(v or "").strip() for k, v in (raw or {}).items()}
+		norm = {str(k or "").lstrip("\ufeff").strip().lower(): str(v or "").strip() for k, v in (raw or {}).items()}
 		isin = (norm.get("isin") or norm.get("isin code") or "").upper()
 		sym = norm.get("symbol") or norm.get("ticker") or norm.get("stock") or norm.get("scrip") or norm.get("name") or norm.get("stock name") or ""
 		raw_cost = norm.get("cost_basis") or norm.get("cost basis") or norm.get("buy value") or norm.get("invested") or norm.get("invested value") or norm.get("total cost") or ""
@@ -747,7 +761,9 @@ def parse_cost_basis_rows(csv_text):
 		raw_qty = norm.get("units") or norm.get("qty") or norm.get("quantity") or ""
 
 		def _clean_num(s):
-			return flt(re.sub(r"[^0-9.\-]", "", str(s or "")))
+			cleaned = str(s or "").replace(",", "")
+			m = re.search(r"-?\d+(?:\.\d+)?", cleaned)
+			return flt(m.group(0)) if m else 0.0
 
 		cost = _clean_num(raw_cost)
 		avg = _clean_num(raw_avg)
@@ -761,7 +777,7 @@ def parse_cost_basis_rows(csv_text):
 
 @frappe.whitelist(methods=["POST"])
 def import_stock_cost_basis(csv_text, holder=""):
-	"""Update `cost_basis` on existing holdings matching CSV rows by ISIN, ticker, or name."""
+	"""Update `cost_basis` on existing holdings matching CSV rows by ISIN, exact ticker, or exact name."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -776,7 +792,7 @@ def import_stock_cost_basis(csv_text, holder=""):
 		nonlocal matched
 		items = cur if isinstance(cur, list) else []
 		for r in rows:
-			hit = None
+			cands = []
 			for h in items:
 				if not isinstance(h, dict):
 					continue
@@ -784,21 +800,23 @@ def import_stock_cost_basis(csv_text, holder=""):
 					continue
 				h_isin = str(h.get("isin") or "").strip().upper()
 				h_tk = str(h.get("ticker") or "").strip().upper().replace(".NS", "").replace(".BO", "")
-				h_nm = str(h.get("name") or "").strip().lower()
-				if r["isin"] and h_isin == r["isin"]:
-					hit = h
-					break
+				h_nm = re.sub(r"\s+", " ", str(h.get("name") or "").strip().lower())
 				rs = r["symbol"].strip().upper().replace(".NS", "").replace(".BO", "")
-				if rs and (rs == h_tk or rs.lower() in h_nm):
-					hit = h
-					break
-			if hit:
+				rs_nm = re.sub(r"\s+", " ", r["symbol"].strip().lower())
+				if r["isin"] and h_isin == r["isin"]:
+					cands.append(h)
+				elif rs and (rs == h_tk or (rs_nm and rs_nm == h_nm)):
+					cands.append(h)
+			if len(cands) == 1:
+				hit = cands[0]
 				new_cost = r["cost_basis"]
 				if new_cost <= 0 and r["avg_price"] > 0 and flt(hit.get("units")) > 0:
 					new_cost = round(r["avg_price"] * flt(hit.get("units")), 2)
 				if new_cost > 0:
 					hit["cost_basis"] = new_cost
 					matched += 1
+				else:
+					unmatched.append(r["isin"] or r["symbol"])
 			else:
 				unmatched.append(r["isin"] or r["symbol"])
 		return items

@@ -54,18 +54,18 @@ def _send_weekly_digest_for_company(company):
 		last = nw[-1] if nw else {}
 		inv_html = ""
 		try:
-			from family_erp.api.advisory import get_home_advisories
-			from family_erp.api.portfolio_perf import get_holdings_performance
+			from family_erp.api.advisory import get_home_advisories_for_company
+			from family_erp.api.portfolio_perf import get_holdings_performance_for_company
 
-			perf = get_holdings_performance(force=0) or {}
+			perf = get_holdings_performance_for_company(company, cache_only=True) or {}
 			d1_sum = sum(flt((p or {}).get("d1_val")) for p in (perf.get("by_holding") or {}).values())
 			xirrs = [
-				f"{escape_html(a.replace('Investment - ', '').replace(' - FH', ''))}: {flt(info.get('xirr_pct')):+.1f}%"
+				f"{escape_html(a.replace('Investment - ', '').rsplit(' - ', 1)[0])}: {flt(info.get('xirr_pct')):+.1f}%"
 				for a, info in (perf.get("account_xirr") or {}).items()
 				if info and info.get("xirr_pct") is not None and not info.get("xirr_note")
 			][:4]
 			inv_val = sum(flt((info or {}).get("current_value")) for info in (perf.get("account_xirr") or {}).values())
-			adv = get_home_advisories() or {}
+			adv = get_home_advisories_for_company(company) or {}
 			top_adv = [
 				f"<li>[{escape_html(c.get('category') or '')}] {escape_html(c.get('title') or '')}</li>"
 				for c in (adv.get("items") or [])[:4]
@@ -80,23 +80,28 @@ def _send_weekly_digest_for_company(company):
 			if top_adv:
 				inv_html += f"</ul><h4>Top Smart Advisory</h4><ul>{''.join(top_adv)}"
 		except Exception:
-			pass
+			frappe.log_error(frappe.get_traceback(), f"Weekly digest investments section failed: {company}")
 		body = (
 			f"<h3>{escape_html(company)} — Weekly Digest</h3>"
 			f"<ul>"
 			f"<li><strong>Net Worth:</strong> ₹{flt(last.get('net_worth', 0)):,.2f}</li>"
-			f"<li><strong>This Month:</strong> Income ₹{flt(last.get('income', 0)):,.2f} · Expense ₹{flt(last.get('expense', 0)):,.2f} ({last.get('savings_rate', 0)}% savings rate)</li>"
-			f"<li><strong>Upcoming Due (14d):</strong> {due.get('total', 0)} item(s) ({due.get('overdue', 0)} overdue)</li>"
-			f"<li><strong>Pending Statement Rows:</strong> {pending}</li>"
+			f"<li><strong>This Month:</strong> Income ₹{flt(last.get('income', 0)):,.2f} · Expense ₹{flt(last.get('expense', 0)):,.2f} ({flt(last.get('savings_rate', 0)):.1f}% savings rate)</li>"
+			f"<li><strong>Upcoming Due (14d):</strong> {int(due.get('total', 0) or 0)} item(s) ({int(due.get('overdue', 0) or 0)} overdue)</li>"
+			f"<li><strong>Pending Statement Rows:</strong> {int(pending or 0)}</li>"
 			f"{inv_html}"
 			f"</ul>"
 		)
 		valid = _digest_recipients(company)
 		if not valid:
 			return {"ok": False, "company": company, "reason": "No enabled recipients."}
+		sent = []
 		for rcpt in valid:
-			frappe.sendmail(recipients=[rcpt], subject=f"{company} Weekly Finance Digest", message=body)
-		return {"ok": True, "company": company, "recipients": valid}
+			try:
+				frappe.sendmail(recipients=[rcpt], subject=f"{company} Weekly Finance Digest", message=body)
+				sent.append(rcpt)
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), f"Weekly digest send failed for {rcpt}")
+		return {"ok": bool(sent), "company": company, "recipients": sent}
 	finally:
 		frappe.set_user(prev_user)
 

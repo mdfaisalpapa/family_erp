@@ -34,7 +34,7 @@
   }
 
   function _metricCell(text, num) {
-    if (!text) return '';
+    if (text === null || text === undefined || text === '') return '';
     if (num === null || num === undefined || Number.isNaN(Number(num))) {
       return `<span>${esc(text)}</span>`;
     }
@@ -48,6 +48,8 @@
     const cols = details.columns || [];
     const rows = details.rows || [];
     const hasC2 = Boolean(cols[4]);
+    const c2Low = (cols[2] || '').toLowerCase();
+    const cFmt = c2Low.includes('day') ? 'days' : (c2Low === 'log' ? 'none' : 'inr');
     const tblHtml = rows.length ? `
       <div style="overflow-x:auto;">
         <table style="width:100%;font-size:0.74rem;border-collapse:collapse;margin-top:0.25rem;">
@@ -65,12 +67,12 @@
               <tr style="border-bottom:1px solid var(--border-subtle,var(--border-color));">
                 <td style="padding:0.3rem 0.38rem;color:var(--text-main);"><strong>${esc(r.name)}</strong></td>
                 <td style="padding:0.3rem 0.38rem;color:var(--text-muted);white-space:nowrap;">${esc(r.holder || '—')}</td>
-                <td align="right" style="padding:0.3rem 0.38rem;color:${Number(r.value) < 0 ? 'var(--danger-text)' : 'var(--text-main)'};font-variant-numeric:tabular-nums;white-space:nowrap;">${esc(inr(r.value))}</td>
+                <td align="right" style="padding:0.3rem 0.38rem;color:${Number(r.value) < 0 ? 'var(--danger-text)' : 'var(--text-main)'};font-variant-numeric:tabular-nums;white-space:nowrap;">${(r.value === null || r.value === undefined || cFmt === 'none') ? '—' : (cFmt === 'days' ? `${esc(r.value)}d` : esc(inr(r.value)))}</td>
                 <td align="right" style="padding:0.3rem 0.38rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${_metricCell(r.c1, r.c1_num)}</td>
                 ${hasC2 ? `<td align="right" style="padding:0.3rem 0.38rem;font-variant-numeric:tabular-nums;white-space:nowrap;">${_metricCell(r.c2, r.c2_num)}</td>` : ''}
               </tr>`).join('')}
           </tbody>
-          ${details.total_value ? `
+          ${details.total_value !== null && details.total_value !== undefined ? `
             <tfoot>
               <tr>
                 <td colspan="2" style="padding:0.34rem 0.38rem;font-size:0.71rem;color:var(--text-muted);">Total (${rows.length} item${rows.length === 1 ? '' : 's'})</td>
@@ -221,12 +223,18 @@
   };
 
   window.openAdvisorySettingsModal = async function () {
-    let s = {};
+    let s = null;
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_advisory_settings'), { credentials: 'same-origin' });
       const j = await r.json();
-      s = (j.message && j.message.settings) || {};
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        s = j.message.settings || {};
+      }
     } catch (_) {}
+    if (!s) {
+      toast('Could not load advisory settings — please retry.', 'error');
+      return;
+    }
     let modal = document.getElementById('advisory-settings-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -236,7 +244,7 @@
       document.body.appendChild(modal);
     }
     modal.innerHTML = `<div class="modal-dialog" style="max-width:440px;width:94%;">
-      <div class="modal-header"><h3>Smart Advisory Thresholds</h3><button type="button" class="modal-close" onclick="document.getElementById('advisory-settings-modal').classList.remove('open')">&times;</button></div>
+      <div class="modal-header"><h3>Smart Advisory Thresholds</h3><button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('advisory-settings-modal').classList.remove('open')">&times;</button></div>
       <form onsubmit="saveAdvisorySettingsUI(event)" style="display:grid;gap:0.55rem;">
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
           <div class="form-field"><label>Cash Min (mo)</label><input id="adv-op-min" type="number" step="0.5" min="0.5" class="form-control" value="${esc(s.op_min_months ?? 1)}"></div>

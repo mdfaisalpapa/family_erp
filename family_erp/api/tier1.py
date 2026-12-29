@@ -373,7 +373,14 @@ def link_pending_row_to_je(row_name, je_name):
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 
-	frappe.db.sql("SELECT name FROM `tabEmail Statement Log` WHERE name = %s FOR UPDATE", (sr.parent,))
+	sr_parent = frappe.db.get_value("Statement Staged Row", row_name, "parent")
+	if not sr_parent:
+		frappe.throw(_("Staged row not found."), frappe.DoesNotExistError)
+	log_company = frappe.db.get_value("Email Statement Log", sr_parent, "company")
+	if log_company != company:
+		frappe.throw(_("Staged row belongs to another company."), frappe.PermissionError)
+
+	frappe.db.sql("SELECT name FROM `tabEmail Statement Log` WHERE name = %s FOR UPDATE", (sr_parent,))
 	sr_rows = frappe.db.sql(
 		"SELECT name, parent, stage_status FROM `tabStatement Staged Row` WHERE name = %s FOR UPDATE",
 		(row_name,),
@@ -382,10 +389,12 @@ def link_pending_row_to_je(row_name, je_name):
 	sr = sr_rows[0] if sr_rows else None
 	if not sr:
 		frappe.throw(_("Staged row not found."), frappe.DoesNotExistError)
-	log_company = frappe.db.get_value("Email Statement Log", sr.parent, "company")
-	if log_company != company:
-		frappe.throw(_("Staged row belongs to another company."), frappe.PermissionError)
-	je_meta = frappe.db.get_value("Journal Entry", je_name, ["company", "docstatus"], as_dict=True)
+	je_rows = frappe.db.sql(
+		"SELECT name, company, docstatus FROM `tabJournal Entry` WHERE name = %s FOR UPDATE",
+		(je_name,),
+		as_dict=True,
+	)
+	je_meta = je_rows[0] if je_rows else None
 	if not je_meta or je_meta.company != company:
 		frappe.throw(_("Journal Entry belongs to another company."), frappe.PermissionError)
 	if cint(je_meta.docstatus) != 1:
@@ -438,6 +447,8 @@ def link_pending_row_to_je(row_name, je_name):
 		new_status = "Imported"
 	elif err_cnt:
 		new_status = "Failed"
+	elif not pnd_cnt and cint(counts.skp):
+		new_status = "Imported"
 	else:
 		new_status = "Parsed"
 	frappe.db.set_value(
@@ -485,9 +496,11 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None, pay_account="
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	acc_company = frappe.db.get_value("Account", account, "company")
-	if not acc_company or acc_company != company:
+	acc_meta = frappe.db.get_value("Account", account, ["company", "is_group", "disabled", "root_type"], as_dict=True)
+	if not acc_meta or acc_meta.company != company:
 		frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
+	if cint(acc_meta.is_group) or acc_meta.root_type != "Liability":
+		frappe.throw(_("Account must be a leaf Liability (credit card) account."), frappe.ValidationError)
 
 	entry = {}
 	if flt(limit) > 0:
@@ -504,9 +517,11 @@ def save_cc_setting(account, limit=0, stmt_day=None, due_day=None, pay_account="
 		entry["due_day"] = dd
 	pay_acct = str(pay_account or "").strip()
 	if pay_acct:
-		pay_co = frappe.db.get_value("Account", pay_acct, "company")
-		if pay_co != company:
+		pay_meta = frappe.db.get_value("Account", pay_acct, ["company", "is_group", "disabled", "account_type"], as_dict=True)
+		if not pay_meta or pay_meta.company != company:
 			frappe.throw(_("Payment bank account does not belong to your company."), frappe.PermissionError)
+		if cint(pay_meta.is_group) or cint(pay_meta.disabled) or pay_meta.account_type not in ("Bank", "Cash"):
+			frappe.throw(_("Payment account must be an active leaf Bank/Cash account."), frappe.ValidationError)
 		entry["pay_account"] = pay_acct
 
 	def _updater(cur):

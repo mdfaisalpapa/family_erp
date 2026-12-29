@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [version-16, main]
+  pull_request:
+    branches: [version-16, main]
+
+jobs:
+  lint-and-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Compile Python files
+        run: |
+          find family_erp -name "*.py" -not -path "*/__pycache__/*" -print0 | xargs -0 python3 -m py_compile
+
+      - name: Syntax-check JS files
+        run: |
+          for f in family_erp/public/js/*.js; do
+            node --check "$f"
+          done
+
+      - name: Validate JSON files
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib, sys
+          bad = []
+          for p in sorted(pathlib.Path("family_erp").rglob("*.json")):
+              try:
+                  json.loads(p.read_text(encoding="utf-8"))
+              except Exception as exc:
+                  bad.append(f"{p}: {exc}")
+          if bad:
+              print("\n".join(bad), file=sys.stderr)
+              sys.exit(1)
+          print("JSON_OK")
+          EOF
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    needs: lint-and-syntax
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: apps/family_erp
+
+      - name: Shallow clone Frappe (version-16)
+        run: git clone --depth 1 --branch version-16 https://github.com/frappe/frappe.git apps/frappe
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python test dependencies
+        run: |
+          python3 -m venv env
+          env/bin/pip install --upgrade pip
+          env/bin/pip install python-dateutil pytz werkzeug babel cryptography pdfplumber openpyxl requests jinja2 click pyyaml sqlparse orjson nh3 bleach-allowlist pypika num2words filetype croniter markupsafe
+          env/bin/pip install --no-deps --no-build-isolation -e apps/frappe || true
+
+      - name: Run DB-independent unit tests
+        run: |
+          PYTHONPATH="$PWD/apps/frappe:$PWD/apps/family_erp" \
+            env/bin/python -m unittest \
+            family_erp.api.test_automation_rules \
+            family_erp.api.test_portal_and_recurring \
+            family_erp.tasks.test_email_statements \
+            family_erp.tests.test_batches \
+            family_erp.tests.test_sbi_loan_summary \
+            family_erp.tests.test_wealth_alerts \
+            family_erp.tests.test_new_features \
+            family_erp.tests.test_improvements \
+            family_erp.tests.test_tenant_isolation \
+            family_erp.tests.test_parser_engine \
+            -v

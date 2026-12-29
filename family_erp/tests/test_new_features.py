@@ -1102,3 +1102,74 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(len(parsed), 2)
 		self.assertEqual(parsed[0]["cost_basis"], 12005.0)
 		self.assertEqual(parsed[1]["cost_basis"], 1000.0)
+
+	def test_statement_watchdog_overdue_rules(self):
+		from datetime import date
+		from family_erp.api.advisory import _classify_overdue_rules
+
+		rows = [
+			{"name": "Recent Bank", "parser_key": "auto", "last_rx": "2026-12-20"},
+			{"name": "Old Bank", "parser_key": "auto", "last_rx": "2026-10-01"},
+			{"name": "Very Old Bank", "parser_key": "auto", "last_rx": "2026-08-10"},
+			{"name": "New Holdings Rule", "parser_key": "cams_cas", "last_rx": "2026-08-01"},
+			{"name": "Never Received", "parser_key": "auto", "last_rx": None},
+		]
+		overdue = _classify_overdue_rules(rows, date(2026, 12, 29), stale_days=40)
+		self.assertEqual([x[0] for x in overdue], ["Very Old Bank", "Old Bank"])
+		self.assertEqual(overdue[0][2], 141)
+		self.assertEqual(overdue[1][2], 89)
+
+	def test_fresh_audit_regressions(self):
+		from datetime import date, datetime
+		from unittest.mock import patch
+		from family_erp.api.advisory import _evaluate_cash_position
+		from family_erp.api.portfolio_perf import _to_date, parse_cost_basis_rows, parse_mfapi_history
+		from family_erp.tasks.email_statements import _sender_matches_pattern
+		from family_erp.tasks.holdings_sync import _password_candidates, upsert_holdings_snapshot
+
+		# _to_date converts datetime -> date (prevents TypeError date <= datetime)
+		self.assertIs(type(_to_date(datetime(2026, 12, 29, 10, 30))), date)
+		self.assertEqual(_to_date(datetime(2026, 12, 29, 10, 30)), date(2026, 12, 29))
+
+		# parse_mfapi_history deduplicates repeated dates
+		mf = parse_mfapi_history({"data": [{"date": "29-12-2026", "nav": "100"}, {"date": "29-12-2026", "nav": "102"}]})
+		self.assertEqual(len(mf), 1)
+		self.assertEqual(mf[0][1], 102.0)
+
+		# parse_cost_basis_rows strips BOM & currency prefix ("Rs. 1,250.50")
+		rows = parse_cost_basis_rows("\ufeffISIN,Symbol,Buy Value\nINE044A01036,SUNPHARMA,\"Rs. 1,250.50\"")
+		self.assertEqual(len(rows), 1)
+		self.assertEqual(rows[0]["cost_basis"], 1250.5)
+
+		# Negative net free cash is NOT clamped to 0 (preserves exact shortfall)
+		neg = _evaluate_cash_position(total_bank=20000, liquid_mf_val=0, avg_monthly_exp=100000, cc_owed=50000)
+		self.assertEqual(neg["bank"], -30000.0)
+		self.assertEqual(neg["bank_shortfall"], 130000.0)
+
+		# Multi-folio aggregation & empty-holder safety
+		store = [{"id": "h1", "isin": "INF111A01001", "holder": "Bob", "units": 10.0, "current_value": 1000.0, "cost_basis": 800.0, "updated_on": "2026-12-01", "linked_account": "Inv - Bob"}]
+		with patch("family_erp.api.portal_common.locked_update_default_json", side_effect=lambda _k, fn, default=list: fn(store)):
+			upsert_holdings_snapshot(
+				"Demo Co",
+				[
+					{"isin": "INF111A01001", "name": "Fund X", "units": 5.0, "current_value": 500.0, "cost_basis": 400.0, "linked_account": "Inv - Alice"},
+					{"isin": "INF111A01001", "name": "Fund X", "units": 7.0, "current_value": 700.0, "cost_basis": 600.0, "linked_account": "Inv - Alice"},
+				],
+				holder="Alice",
+				as_on_date="2026-12-29",
+			)
+		self.assertEqual(len(store), 2)
+		alice = next(h for h in store if h["holder"] == "Alice")
+		self.assertEqual(alice["units"], 12.0)
+		self.assertEqual(alice["current_value"], 1200.0)
+		self.assertEqual(alice["cost_basis"], 1000.0)
+
+		# Full unsplit password containing comma is preserved as candidate
+		cands = _password_candidates({"pdf_password": "ab,cd"})
+		self.assertIn("ab,cd", cands)
+
+		# Wildcard sender boundary blocks evil suffix/prefix
+		self.assertFalse(_sender_matches_pattern("attacker@evil-hdfcbank.net", "*hdfcbank.net"))
+		self.assertTrue(_sender_matches_pattern("alerts@hdfcbank.net", "*hdfcbank.net"))
+		self.assertTrue(_sender_matches_pattern("alerts@sub.hdfcbank.net", "@hdfcbank.net"))
+		self.assertFalse(_sender_matches_pattern("bad@evildomain.com", "domain.com"))

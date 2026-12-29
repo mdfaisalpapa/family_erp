@@ -28,12 +28,13 @@ def _parse_fy(fy=None):
 		m = re.search(r"(\d{4})", str(fy).strip())
 		if m:
 			start_year = int(m.group(1))
-			end_year = start_year + 1
-			return (
-				f"FY {start_year}-{str(end_year)[-2:]}",
-				f"{start_year}-04-01",
-				f"{end_year}-03-31",
-			)
+			if 2000 <= start_year <= 2100:
+				end_year = start_year + 1
+				return (
+					f"FY {start_year}-{str(end_year)[-2:]}",
+					f"{start_year}-04-01",
+					f"{end_year}-03-31",
+				)
 	t = getdate(today())
 	start_year = t.year if t.month >= 4 else t.year - 1
 	end_year = start_year + 1
@@ -466,6 +467,12 @@ def save_manual_holding(holding_json):
 	if cur_val < 0 or cost < 0:
 		frappe.throw(_("Values cannot be negative."))
 
+	linked_acct = str(data.get("linked_account") or "").strip()[:140]
+	if linked_acct:
+		la_meta = frappe.db.get_value("Account", linked_acct, ["company", "is_group"], as_dict=True)
+		if not la_meta or la_meta.company != company or cint(la_meta.is_group):
+			frappe.throw(_("Linked Account must be a valid leaf account in your company."), frappe.ValidationError)
+
 	hid = str(data.get("id") or "").strip() or uuid.uuid4().hex[:10]
 	entry = {
 		"id": hid,
@@ -479,7 +486,7 @@ def save_manual_holding(holding_json):
 		"notes": str(data.get("notes") or "")[:200],
 		"scheme_code": str(data.get("scheme_code") or "")[:20],
 		"ticker": str(data.get("ticker") or "").strip().upper()[:24],
-		"linked_account": str(data.get("linked_account") or "").strip()[:140],
+		"linked_account": linked_acct,
 		"isin": str(data.get("isin") or "").strip().upper()[:20],
 		"last_nav": round(max(0.0, flt(data.get("last_nav"))), 4) if data.get("last_nav") not in (None, "") else 0.0,
 		"units": round(max(0.0, flt(data.get("units"))), 4),
