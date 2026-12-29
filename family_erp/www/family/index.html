@@ -1375,6 +1375,7 @@
           <div>
             <div style="font-size: 0.74rem; color: var(--text-muted);">Current Balance</div>
             <div id="aqd-balance" style="font-size: 1.3rem; font-weight: 800; color: var(--text-main);">-</div>
+            <div id="aqd-holdings-strip" style="display:none;margin-top:0.35rem;font-size:0.75rem;color:var(--text-muted);"></div>
           </div>
           <div id="aqd-meta" style="font-size: 0.76rem; color: var(--text-muted); text-align: right;"></div>
         </div>
@@ -7246,6 +7247,26 @@ function _hasRuleForLog(log) {
       balElInit.textContent = balText;
       balElInit.style.color = (acctInfo && Number(acctInfo.balance) < 0) ? 'var(--danger-text, #dc2626)' : 'var(--text-main)';
       document.getElementById('aqd-meta').textContent = (acctInfo && acctInfo.tx_count != null) ? (acctInfo.tx_count + ' entries') : '';
+      const hStrip = document.getElementById('aqd-holdings-strip');
+      if (hStrip) { hStrip.style.display = 'none'; hStrip.innerHTML = ''; }
+      fetch(apiUrl('get_manual_holdings'), { credentials: 'same-origin' })
+        .then(r => r.json())
+        .then(hj => {
+          if (!hStrip || !window._acctStmtState || window._acctStmtState.accountName !== accountName) return;
+          const allH = (hj && hj.message && Array.isArray(hj.message.holdings)) ? hj.message.holdings : [];
+          const linked = allH.filter(h => (h.linked_account || '') === accountName);
+          if (!linked.length) return;
+          const hTotal = linked.reduce((s, h) => s + Number(h.current_value || 0), 0);
+          const dates = linked.map(h => String(h.updated_on || '')).filter(Boolean).sort();
+          const asOn = dates.length ? dates[dates.length - 1] : '';
+          const mfCount = linked.filter(h => h.asset_class === 'Mutual Fund' && h.scheme_code).length;
+          hStrip.innerHTML = '<span style="display:inline-flex;align-items:center;gap:0.35rem;flex-wrap:wrap;padding:0.2rem 0.55rem;border-radius:999px;background:var(--bg-soft, #f1f5f9);border:1px solid var(--border-color);">'
+            + '<span>Holdings' + (asOn ? ' (' + escHtml(asOn) + ')' : '') + ': <strong style="color:var(--text-main);">' + escHtml(fmtInr(hTotal)) + '</strong> &middot; ' + linked.length + ' item' + (linked.length === 1 ? '' : 's') + (mfCount ? ' &middot; ' + mfCount + ' live MF' : '') + '</span>'
+            + '<button type="button" class="acct-link-btn" style="font-size:0.72rem;font-weight:600;color:var(--primary);" onclick="showTab(\'accounts\');setTimeout(()=>{const p=document.querySelector(\'.sub-pill[data-subtab=accounts-holdings]\');if(typeof showSubTab===\'function\')showSubTab(\'accounts\',\'accounts-holdings\',p);},40);">View &rarr;</button>'
+            + '</span>';
+          hStrip.style.display = 'block';
+        })
+        .catch(() => {});
 
       fetch(apiUrl('get_accounts_overview', targetAsOn ? { as_on_date: targetAsOn } : {}), { credentials: 'same-origin' })
         .then(r => r.json())

@@ -703,24 +703,58 @@ def _run_refresh_mf_navs(company):
 	except Exception:
 		items = []
 
-	nav_updates = {}
-	errors = []
+	needed = {}
 	for h in items:
 		hid = h.get("id")
 		code = str(h.get("scheme_code") or "").strip()
 		units = flt(h.get("units"))
-		if not hid or not code or not code.isdigit() or units <= 0:
-			continue
+		if hid and code and code.isdigit() and units > 0:
+			needed.setdefault(code, []).append((hid, h.get("name")))
+
+	nav_by_code = {}
+	errors = []
+	if needed:
+		# Batch-fetch official AMFI NAVAll.txt once (much faster and more reliable than N per-scheme HTTP calls)
 		try:
-			with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code, safe='')}/latest", timeout=4) as resp:
-				payload = json.loads(resp.read().decode("utf-8"))
-			nav_rows = payload.get("data") or []
-			if nav_rows:
-				nav = flt(nav_rows[0].get("nav"))
-				if nav > 0:
-					nav_updates[hid] = round(nav, 4)
+			req = urllib.request.Request("https://www.amfiindia.com/spages/NAVAll.txt", headers={"User-Agent": "Mozilla/5.0"})
+			with urllib.request.urlopen(req, timeout=12) as resp:
+				raw_txt = resp.read().decode("utf-8", errors="replace")
+			for line in raw_txt.splitlines():
+				if ";" not in line:
+					continue
+				parts = line.split(";")
+				if len(parts) < 5:
+					continue
+				c = parts[0].strip()
+				if c in needed:
+					nv = flt(parts[4].strip())
+					if nv > 0:
+						nav_by_code[c] = round(nv, 4)
 		except Exception as e:
-			errors.append(f"{h.get('name')}: {e}")
+			errors.append(f"AMFI feed: {e}")
+
+		# Fallback to api.mfapi.in only for scheme codes not resolved from AMFI
+		for code in needed:
+			if code in nav_by_code:
+				continue
+			try:
+				with urllib.request.urlopen(f"https://api.mfapi.in/mf/{urllib.parse.quote(code, safe='')}/latest", timeout=6) as resp:
+					payload = json.loads(resp.read().decode("utf-8"))
+				nav_rows = payload.get("data") or []
+				if nav_rows:
+					nv = flt(nav_rows[0].get("nav"))
+					if nv > 0:
+						nav_by_code[code] = round(nv, 4)
+			except Exception as e:
+				label = needed[code][0][1] if needed[code] else code
+				errors.append(f"{label}: {e}")
+
+	nav_updates = {
+		hid: nav_by_code[code]
+		for code, targets in needed.items()
+		if code in nav_by_code
+		for hid, _nm in targets
+	}
 
 	updated = 0
 	if nav_updates:
