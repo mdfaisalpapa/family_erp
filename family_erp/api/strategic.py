@@ -390,6 +390,8 @@ def get_manual_holdings():
 	linked_value = 0.0
 	unlinked_value = 0.0
 	total_cost = 0.0
+	cost_known_value = 0.0
+	cost_known_count = 0
 	for h in holdings:
 		val = flt(h.get("current_value"))
 		cost = flt(h.get("cost_basis"))
@@ -399,8 +401,13 @@ def get_manual_holdings():
 			linked_value += val
 		else:
 			unlinked_value += val
-		total_cost += cost
+		if cost > 0:
+			total_cost += cost
+			cost_known_value += val
+			cost_known_count += 1
 		by_class[cls] = round(by_class.get(cls, 0.0) + val, 2)
+
+	unrealized_gain = round(cost_known_value - total_cost, 2) if cost_known_count > 0 else 0.0
 
 	return {
 		"ok": True,
@@ -411,7 +418,8 @@ def get_manual_holdings():
 		"linked_value": round(linked_value, 2),
 		"unlinked_value": round(unlinked_value, 2),
 		"total_cost": round(total_cost, 2),
-		"unrealized_gain": round(total_value - total_cost, 2),
+		"cost_known_count": cost_known_count,
+		"unrealized_gain": unrealized_gain,
 		"allocation": sorted(
 			[{"asset_class": k, "value": v} for k, v in by_class.items()],
 			key=lambda x: -x["value"],
@@ -453,6 +461,7 @@ def save_manual_holding(holding_json):
 		"scheme_code": str(data.get("scheme_code") or "")[:20],
 		"linked_account": str(data.get("linked_account") or "").strip()[:140],
 		"isin": str(data.get("isin") or "").strip().upper()[:20],
+		"last_nav": round(max(0.0, flt(data.get("last_nav"))), 4) if data.get("last_nav") not in (None, "") else 0.0,
 		"units": round(max(0.0, flt(data.get("units"))), 4),
 	}
 	def _updater(cur):
