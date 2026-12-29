@@ -35,16 +35,9 @@ _FAIL_AMT_BILLER_RE = re.compile(
 	re.I,
 )
 
-# Built-in defaults; overridden/extended via default JSON `family_unipay_from_map::{company}`
-DEFAULT_FROM_OWNER_HINTS = {
-	"mdfaisalpapa@gmail.com": "Bank - SBI Faisal",
-	"saba.frims@gmail.com": "Bank - SBI Saba",
-	"md.ibrahim.bin.faisal@gmail.com": "Bank - SBI Ibbu",
-	"faisal": "Bank - SBI Faisal",
-	"saba": "Bank - SBI Saba",
-	"ibbu": "Bank - SBI Ibbu",
-	"ibrahim": "Bank - SBI Ibbu",
-}
+# Built-in defaults intentionally empty for multi-tenant safety.
+# Configured per group via `Family Group Member` or default JSON `family_unipay_from_map::{company}`.
+DEFAULT_FROM_OWNER_HINTS = {}
 
 # Built-in bank keyword -> substring hints matching active CC account names
 _BILLER_CARD_KEYWORDS = (
@@ -342,11 +335,13 @@ def match_unipay_from_account(available_accounts, recipient_email="", outer_subj
 		if hit:
 			return hit
 
-	# 2. Subject keyword match (e.g. "SBI Faisal UNIPAY Bulk Transactions")
+	# 2. Subject keyword match using any non-email key in the configured mapping
 	subj_low = str(outer_subject or "").lower()
-	for key in ("faisal", "saba", "ibbu", "ibrahim"):
-		if re.search(rf"\b{key}\b", subj_low) and key in mapping:
-			hit = _find_acct(mapping[key])
+	for key, target in mapping.items():
+		if "@" in key or len(key) < 3:
+			continue
+		if re.search(rf"\b{re.escape(key)}\b", subj_low):
+			hit = _find_acct(target)
 			if hit:
 				return hit
 

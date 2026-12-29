@@ -4089,12 +4089,19 @@ def create_automation_rule_from_row(
 	if act_type != "skip_transaction" and not act_val:
 		frappe.throw(_("Action account is required."))
 
-	grp = frappe.db.get_value("Family Rule Group", {"is_active": 1}, "name") or frappe.db.get_value(
-		"Family Rule Group", {}, "name"
+	from family_erp.utils.family_group import get_family_group_for_company
+
+	fg = get_family_group_for_company(company)
+	fg_name = fg.name if fg else None
+	grp_flt = {"family_group": fg_name} if fg_name else {}
+	grp = frappe.db.get_value("Family Rule Group", {**grp_flt, "is_active": 1}, "name") or frappe.db.get_value(
+		"Family Rule Group", grp_flt, "name"
 	)
 	if not grp:
 		grp_doc = frappe.new_doc("Family Rule Group")
-		grp_doc.title = "Portal Rules"
+		grp_doc.title = f"Portal Rules - {fg_name}" if fg_name else "Portal Rules"
+		if fg_name and hasattr(grp_doc, "family_group"):
+			grp_doc.family_group = fg_name
 		grp_doc.is_active = 1
 		grp_doc.flags.ignore_permissions = True
 		grp_doc.insert()

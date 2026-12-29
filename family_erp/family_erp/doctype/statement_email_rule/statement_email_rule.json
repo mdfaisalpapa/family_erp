@@ -9,6 +9,7 @@
   "enabled",
   "priority",
   "company",
+  "family_group",
   "target_account",
   "auto_import",
   "from_pattern",
@@ -53,6 +54,14 @@
    "label": "Company",
    "options": "Company",
    "reqd": 1
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "fieldname": "target_account",

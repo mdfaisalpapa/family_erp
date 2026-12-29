@@ -147,13 +147,27 @@ after_install = "family_erp.setup.install.after_install"
 # -----------
 # Permissions evaluated in scripted ways
 
-# permission_query_conditions = {
-# 	"Event": "frappe.desk.doctype.event.event.get_permission_query_conditions",
-# }
-#
-# has_permission = {
-# 	"Event": "frappe.desk.doctype.event.event.has_permission",
-# }
+permission_query_conditions = {
+	"Family Rule Group": "family_erp.setup.tenant_permissions.rule_group_query_conditions",
+	"Family Automation Rule": "family_erp.setup.tenant_permissions.automation_rule_query_conditions",
+	"Property": "family_erp.setup.tenant_permissions.property_query_conditions",
+	"Lease Agreement": "family_erp.setup.tenant_permissions.lease_agreement_query_conditions",
+	"Tenant Monthly Bill": "family_erp.setup.tenant_permissions.tenant_bill_query_conditions",
+	"TNEB Meter Reading": "family_erp.setup.tenant_permissions.tneb_reading_query_conditions",
+	"Email Statement Log": "family_erp.setup.tenant_permissions.email_statement_log_query_conditions",
+	"Statement Email Rule": "family_erp.setup.tenant_permissions.statement_email_rule_query_conditions",
+}
+
+has_permission = {
+	"Family Rule Group": "family_erp.setup.tenant_permissions.rule_has_permission",
+	"Family Automation Rule": "family_erp.setup.tenant_permissions.rule_has_permission",
+	"Property": "family_erp.setup.tenant_permissions.property_has_permission",
+	"Lease Agreement": "family_erp.setup.tenant_permissions.property_has_permission",
+	"Tenant Monthly Bill": "family_erp.setup.tenant_permissions.property_has_permission",
+	"TNEB Meter Reading": "family_erp.setup.tenant_permissions.property_has_permission",
+	"Email Statement Log": "family_erp.setup.tenant_permissions.statement_has_permission",
+	"Statement Email Rule": "family_erp.setup.tenant_permissions.statement_has_permission",
+}
 
 # Document Events
 # ---------------
@@ -177,6 +191,30 @@ doc_events = {
 	},
 	"Company": {
 		"after_insert": "family_erp.setup.permissions.sync_property_manager_permissions_for_company",
+	},
+	"Family Rule Group": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Family Automation Rule": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Property": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Lease Agreement": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Tenant Monthly Bill": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"TNEB Meter Reading": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Email Statement Log": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
+	},
+	"Statement Email Rule": {
+		"before_validate": "family_erp.setup.tenant_permissions.auto_set_family_group_on_doc",
 	},
 }
 

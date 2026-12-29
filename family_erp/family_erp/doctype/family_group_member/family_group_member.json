@@ -12,6 +12,7 @@
   "status",
   "can_head_manage",
   "pan",
+  "bo_id",
   "tax_regime",
   "joined_on"
  ],
@@ -66,6 +67,11 @@
    "fieldname": "pan",
    "fieldtype": "Data",
    "label": "PAN"
+  },
+  {
+   "fieldname": "bo_id",
+   "fieldtype": "Data",
+   "label": "CDSL / Demat BO ID"
   },
   {
    "default": "New",

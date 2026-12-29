@@ -384,7 +384,7 @@ def suggest_budget_limits(months=3):
 @frappe.whitelist()
 def get_command_palette_index():
 	"""Lightweight lookup index for Ctrl+K / Cmd+K quick navigation."""
-	from family_erp.setup.permissions import has_cross_company_property_access
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies, get_user_allowed_family_groups
 
 	company, can_write = _resolve_portal_company()
 	accounts = frappe.get_all(
@@ -394,7 +394,8 @@ def get_command_palette_index():
 		order_by="account_name asc",
 		limit_page_length=250,
 	)
-	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
+	allowed_prop_cos = get_property_accessible_companies()
+	prop_filters = {} if allowed_prop_cos is None else ({"owner_company": ["in", allowed_prop_cos]} if allowed_prop_cos else {"owner_company": company})
 	properties = frappe.get_list(
 		"Property",
 		filters=prop_filters,
@@ -402,9 +403,13 @@ def get_command_palette_index():
 		order_by="property_name asc",
 		limit_page_length=50,
 	)
+	allowed_groups = get_user_allowed_family_groups()
+	rule_filters = {"is_active": 1}
+	if allowed_groups is not None:
+		rule_filters["family_group"] = ["in", allowed_groups] if allowed_groups else "__none__"
 	rules = frappe.get_all(
 		"Family Automation Rule",
-		filters={"is_active": 1},
+		filters=rule_filters,
 		fields=["name", "title"],
 		order_by="title asc",
 		limit_page_length=150,

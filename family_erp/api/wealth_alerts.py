@@ -446,9 +446,9 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	if not has_cross_company_property_access(frappe.session.user):
+	if not has_cross_company_property_access(frappe.session.user, company=owner_company):
 		frappe.throw(_("Cross-company access is required to book inter-company dues."), frappe.PermissionError)
-	from family_erp.utils.family_group import get_group_primary_company
+	from family_erp.utils.family_group import get_family_group_for_company, get_group_companies, get_group_primary_company
 
 	settings_primary = get_group_primary_company(company)
 	if settings_primary and company != settings_primary:
@@ -461,6 +461,9 @@ def record_on_behalf_family_due(owner_company, amount, description, transaction_
 		frappe.throw(_("Select a different family owner company."))
 	if not frappe.db.exists("Company", target_owner):
 		frappe.throw(_("Company '{0}' does not exist.").format(target_owner))
+	fg = get_family_group_for_company(company)
+	if fg and target_owner not in get_group_companies(fg):
+		frappe.throw(_("Company '{0}' does not belong to your Family Group.").format(target_owner), frappe.PermissionError)
 	amt = round(flt(amount), 2)
 	if amt <= 0:
 		frappe.throw(_("Amount must be greater than zero."))

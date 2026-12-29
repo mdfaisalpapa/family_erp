@@ -7,6 +7,7 @@
  "field_order": [
   "property",
   "owner_company",
+  "family_group",
   "service_no",
   "meter_label",
   "consumer_name",
@@ -44,6 +45,14 @@
    "in_list_view": 1,
    "label": "Owner Company",
    "options": "Company"
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "fieldname": "service_no",

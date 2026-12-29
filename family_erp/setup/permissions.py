@@ -28,13 +28,13 @@ RESTRICTED_DOCTYPES = [
 ]
 
 
-def has_cross_company_property_access(user=None):
-	"""Returns True if user may access Property, Lease, Billing, and TNEB records across companies."""
-	target_user = user or frappe.session.user
-	if not target_user or target_user == "Guest":
-		return False
-	roles = set(frappe.get_roles(target_user))
-	return PROPERTY_MANAGER_ROLE in roles or "System Manager" in roles
+def has_cross_company_property_access(user=None, company=None):
+	"""Returns True if user may access Property, Lease, Billing, and TNEB records across companies
+	within their Family Group (System Manager is unrestricted).
+	"""
+	from family_erp.setup.tenant_permissions import has_group_property_access
+
+	return has_group_property_access(user=user, company=company)
 
 
 def _configure_read_role(role_name, allow_desk=False, update_desk_access=True):
@@ -238,15 +238,31 @@ def grant_cross_company_property_access(user_email, companies=None, role=PROPERT
 
 
 def sync_property_manager_permissions_for_company(doc, method=None):
-	"""Auto-grant scoped Property/Rental/TNEB User Permissions when a new Company is created."""
+	"""Auto-grant scoped Property/Rental/TNEB User Permissions to Property Managers in the same Family Group."""
 	company_name = getattr(doc, "name", None)
 	if not company_name:
 		return
-	pm_users = frappe.get_all(
-		"Has Role",
-		filters={"role": PROPERTY_MANAGER_ROLE, "parenttype": "User"},
-		pluck="parent",
-	)
+	from family_erp.utils.family_group import get_family_group_for_company
+
+	fg = get_family_group_for_company(company_name)
+	if not fg:
+		return
+	group_pm_users = {
+		mb.user
+		for mb in (fg.members or [])
+		if mb.user and mb.status == "Active" and mb.role in ("Property Manager", "Head")
+	}
+	if fg.head_user:
+		group_pm_users.add(fg.head_user)
+	pm_users = [
+		u
+		for u in frappe.get_all(
+			"Has Role",
+			filters={"role": PROPERTY_MANAGER_ROLE, "parenttype": "User"},
+			pluck="parent",
+		)
+		if u in group_pm_users
+	]
 	for user_email in set(pm_users or []):
 		if not user_email or user_email in ("Administrator", "Guest"):
 			continue

@@ -197,6 +197,28 @@ def _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt,
         from_map = json.loads(frappe.db.get_default(f"family_unipay_from_map::{inbox_company}") or "{}")
     except Exception:
         from_map = {}
+    if not isinstance(from_map, dict):
+        from_map = {}
+    # Enrich dynamically from active Family Group Members (user email & display name -> matching SBI account)
+    try:
+        fg_settings = get_group_settings_for_company(inbox_company)
+        for mb in (getattr(fg_settings, "members", None) or []):
+            if mb.status != "Active":
+                continue
+            disp = (mb.display_name or "").strip()
+            first_tok = disp.split()[0].lower() if disp else ""
+            if not first_tok:
+                continue
+            matched_bank = next(
+                (a["name"] for a in bank_accounts if "sbi" in (a.get("name") or "").lower() and first_tok in (a.get("name") or "").lower()),
+                None,
+            )
+            if matched_bank:
+                if mb.user:
+                    from_map.setdefault(mb.user.strip().lower(), matched_bank)
+                from_map.setdefault(first_tok, matched_bank)
+    except Exception:
+        pass
     try:
         biller_map = json.loads(frappe.db.get_default(f"family_unipay_biller_map::{inbox_company}") or "{}")
     except Exception:

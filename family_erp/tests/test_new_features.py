@@ -363,9 +363,14 @@ class TestNewFeatures(unittest.TestCase):
 		self.assertEqual(fail["reference_no"], "SB416335AB04F973M43A")
 
 		banks = ["Bank - SBI Faisal - FH", "Bank - SBI Saba - FH", "Bank - SBI Ibbu - FH"]
-		self.assertEqual(match_unipay_from_account(banks, recipient_email="saba.frims@gmail.com"), "Bank - SBI Saba - FH")
-		self.assertEqual(match_unipay_from_account(banks, recipient_email="md.ibrahim.bin.faisal@gmail.com"), "Bank - SBI Ibbu - FH")
-		self.assertEqual(match_unipay_from_account(banks, outer_subject="SBI Faisal UNIPAY Bulk Transactions"), "Bank - SBI Faisal - FH")
+		sample_map = {
+			"saba.frims@gmail.com": "Bank - SBI Saba",
+			"md.ibrahim.bin.faisal@gmail.com": "Bank - SBI Ibbu",
+			"faisal": "Bank - SBI Faisal",
+		}
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="saba.frims@gmail.com", custom_map=sample_map), "Bank - SBI Saba - FH")
+		self.assertEqual(match_unipay_from_account(banks, recipient_email="md.ibrahim.bin.faisal@gmail.com", custom_map=sample_map), "Bank - SBI Ibbu - FH")
+		self.assertEqual(match_unipay_from_account(banks, outer_subject="SBI Faisal UNIPAY Bulk Transactions", custom_map=sample_map), "Bank - SBI Faisal - FH")
 
 		cards = [
 			{"account": "Credit Card - Hdfc Infinia - FH", "account_name": "Credit Card - Hdfc Infinia", "statement_amount_due": 12211.0, "statement_due_remaining": 12211.0},

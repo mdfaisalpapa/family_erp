@@ -7,6 +7,7 @@
  "field_order": [
   "property_name",
   "owner_company",
+  "family_group",
   "managed_by_company",
   "tneb_payer_company",
   "cost_center",
@@ -37,6 +38,14 @@
    "label": "Owner Company",
    "options": "Company",
    "reqd": 1
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "description": "Company managing rent collection and day-to-day operations (defaults to Owner Company if blank).",

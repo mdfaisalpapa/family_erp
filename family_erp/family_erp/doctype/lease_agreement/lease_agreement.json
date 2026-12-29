@@ -9,6 +9,7 @@
   "property",
   "portion_label",
   "owner_company",
+  "family_group",
   "tenant",
   "status",
   "column_break_dates",
@@ -56,6 +57,14 @@
    "label": "Owner Company",
    "options": "Company",
    "read_only": 1
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "fieldname": "tenant",

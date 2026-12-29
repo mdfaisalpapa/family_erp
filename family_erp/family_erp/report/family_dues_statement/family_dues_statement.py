@@ -34,11 +34,15 @@ def execute(filters=None):
 
 	if not clearing_account:
 		# Fallback: check if standard Due to <primary_company> exists in that company
-		primary_name = (settings.primary_company or "Faisal Household").strip()
-		candidate = frappe.db.get_value(
-			"Account",
-			{"company": company, "account_name": f"Due to {primary_name}"},
-			"name",
+		primary_name = (settings.primary_company or "").strip()
+		candidate = (
+			frappe.db.get_value(
+				"Account",
+				{"company": company, "account_name": f"Due to {primary_name}"},
+				"name",
+			)
+			if primary_name
+			else None
 		)
 		if candidate:
 			clearing_account = candidate

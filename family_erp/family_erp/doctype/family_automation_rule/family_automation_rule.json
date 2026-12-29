@@ -7,6 +7,7 @@
  "field_order": [
   "title",
   "rule_group",
+  "family_group",
   "sort_order",
   "is_active",
   "match_all",
@@ -29,6 +30,14 @@
    "label": "Rule Group",
    "options": "Family Rule Group",
    "reqd": 1
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "default": "10",

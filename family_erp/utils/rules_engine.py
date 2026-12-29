@@ -9,9 +9,25 @@ from frappe.utils import cint, flt
 ACTIVE_RULES_CACHE_KEY = "family_erp:active_automation_rules"
 
 
-def clear_rules_cache():
-	"""Clears cached active Family Automation Rules."""
-	frappe.cache().delete_value(ACTIVE_RULES_CACHE_KEY)
+def _rules_cache_key(family_group=None):
+	return f"{ACTIVE_RULES_CACHE_KEY}::{family_group}" if family_group else ACTIVE_RULES_CACHE_KEY
+
+
+def clear_rules_cache(family_group=None):
+	"""Clears cached active Family Automation Rules (globally and for `family_group`)."""
+	cache = frappe.cache()
+	cache.delete_value(ACTIVE_RULES_CACHE_KEY)
+	if family_group:
+		cache.delete_value(_rules_cache_key(family_group))
+	else:
+		# Also clear per-group cache entries when clearing globally
+		try:
+			from family_erp.utils.family_group import get_all_active_family_groups
+
+			for fg in get_all_active_family_groups():
+				cache.delete_value(_rules_cache_key(fg.name))
+		except Exception:
+			pass
 
 
 def serialize_rule_doc(doc, group_title="", group_sort_order=0):
@@ -45,32 +61,49 @@ def serialize_rule_doc(doc, group_title="", group_sort_order=0):
 	}
 
 
-def get_active_rules():
+def get_active_rules(family_group=None, company=None):
 	"""
 	Returns active Family Automation Rules belonging to active Family Rule Groups,
+	scoped to `family_group` (resolved from `company` when provided),
 	ordered by group.sort_order ASC, rule.sort_order ASC, rule.name ASC, cached via frappe.cache().
 	"""
-	cached = frappe.cache().get_value(ACTIVE_RULES_CACHE_KEY)
+	if not family_group and company:
+		try:
+			from family_erp.utils.family_group import get_family_group_for_company
+
+			fg = get_family_group_for_company(company)
+			family_group = fg.name if fg else None
+		except Exception:
+			family_group = None
+
+	cache_key = _rules_cache_key(family_group)
+	cached = frappe.cache().get_value(cache_key)
 	if isinstance(cached, list):
 		return cached
 
+	group_filters = {"is_active": 1}
+	if family_group:
+		group_filters["family_group"] = family_group
 	groups = frappe.get_all(
 		"Family Rule Group",
-		filters={"is_active": 1},
+		filters=group_filters,
 		fields=["name", "title", "sort_order"],
 	)
 	if not groups:
-		frappe.cache().set_value(ACTIVE_RULES_CACHE_KEY, [])
+		frappe.cache().set_value(cache_key, [])
 		return []
 
 	group_map = {g.name: g for g in groups}
+	rule_filters = {"is_active": 1, "rule_group": ["in", list(group_map.keys())]}
+	if family_group:
+		rule_filters["family_group"] = family_group
 	rules = frappe.get_all(
 		"Family Automation Rule",
-		filters={"is_active": 1, "rule_group": ["in", list(group_map.keys())]},
+		filters=rule_filters,
 		fields=["name", "title", "rule_group", "sort_order", "match_all", "stop_processing"],
 	)
 	if not rules:
-		frappe.cache().set_value(ACTIVE_RULES_CACHE_KEY, [])
+		frappe.cache().set_value(cache_key, [])
 		return []
 
 	rule_names = [r.name for r in rules]
@@ -125,7 +158,7 @@ def get_active_rules():
 		)
 
 	out.sort(key=lambda x: (x["group_sort_order"], x["sort_order"], x["name"] or ""))
-	frappe.cache().set_value(ACTIVE_RULES_CACHE_KEY, out)
+	frappe.cache().set_value(cache_key, out)
 	return out
 
 
@@ -360,7 +393,7 @@ def evaluate_rules(tx_payload, company=None, rules=None):
 	if company and not mutated.get("company"):
 		mutated["company"] = company
 
-	rule_list = rules if rules is not None else get_active_rules()
+	rule_list = rules if rules is not None else get_active_rules(company=company)
 	matched_rules = []
 	skipped = False
 

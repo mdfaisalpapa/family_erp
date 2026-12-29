@@ -13,6 +13,7 @@
   "subject",
   "statement_rule",
   "company",
+  "family_group",
   "target_account",
   "attachment_file",
   "file_hash",
@@ -77,6 +78,14 @@
    "fieldtype": "Link",
    "label": "Company",
    "options": "Company"
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "fieldname": "target_account",

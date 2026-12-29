@@ -30,9 +30,25 @@ from family_erp.utils.rules_engine import (
 )
 
 
-def _load_all_serialized_rules():
+def _caller_family_group(company=None):
+	from family_erp.utils.family_group import get_family_group_for_company
+
+	comp = company or require_rules_manager()
+	fg = get_family_group_for_company(comp)
+	return fg.name if fg else None
+
+
+def _assert_doc_in_group(doc, family_group, label="Record"):
+	doc_group = getattr(doc, "family_group", None)
+	if family_group and doc_group and doc_group != family_group:
+		frappe.throw(_("You do not have permission to access this {0}.").format(label), frappe.PermissionError)
+
+
+def _load_all_serialized_rules(family_group=None):
+	filters = {"family_group": family_group} if family_group else {}
 	rules = frappe.get_all(
 		"Family Automation Rule",
+		filters=filters,
 		fields=["name", "title", "rule_group", "sort_order", "is_active", "match_all", "stop_processing"],
 	)
 	rule_names = [r.name for r in rules]
@@ -94,15 +110,19 @@ def get_automation_rules():
 	Returns all Family Rule Groups (ordered by sort_order ASC, title ASC) with their nested
 	Family Automation Rules (ordered by sort_order ASC, title ASC), triggers, and actions.
 	"""
-	require_rules_manager()
+	company = require_rules_manager()
+	fg_name = _caller_family_group(company)
+	group_filters = {"family_group": fg_name} if fg_name else {}
 
 	groups = frappe.get_all(
 		"Family Rule Group",
+		filters=group_filters,
 		fields=["name", "title", "sort_order", "is_active", "description"],
 		order_by="sort_order asc, title asc",
 	)
 	rules = frappe.get_all(
 		"Family Automation Rule",
+		filters=group_filters,
 		fields=["name", "title", "rule_group", "sort_order", "is_active", "match_all", "stop_processing"],
 		order_by="sort_order asc, title asc",
 	)
@@ -200,12 +220,13 @@ def get_automation_rules():
 @frappe.whitelist(methods=["POST"])
 def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 	"""Checks candidate rule_data against all existing Family Automation Rules for duplicates, conflicts, and mergeable rules."""
-	require_rules_manager()
+	company = require_rules_manager()
+	fg_name = _caller_family_group(company)
 	data = _parse_json_dict(rule_data)
 	if isinstance(data.get("triggers"), list):
 		data["triggers"] = [_normalize_trigger_dict(t) for t in data["triggers"] if isinstance(t, dict)]
 	excl = (exclude_name or data.get("name") or "").strip() or None
-	existing = _load_all_serialized_rules()
+	existing = _load_all_serialized_rules(family_group=fg_name)
 	conflicts = find_rule_conflicts(data, existing, exclude_name=excl)
 	conflict_names = {c.get("rule_name") for c in conflicts}
 	suggestions = [
@@ -218,7 +239,8 @@ def check_automation_rule_conflicts(rule_data=None, exclude_name=None):
 @frappe.whitelist(methods=["POST"])
 def save_automation_rule(rule_data, allow_conflicts=0):
 	"""Creates or updates a Family Automation Rule with validation and conflict detection."""
-	require_rules_manager("You do not have write permission to modify automation rules.")
+	company = require_rules_manager("You do not have write permission to modify automation rules.")
+	fg_name = _caller_family_group(company)
 
 	data = _parse_json_dict(rule_data)
 	rule_name = (data.get("name") or data.get("rule_name") or "").strip()
@@ -231,6 +253,9 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 		frappe.throw(_("Rule title is required."))
 	if not rule_group or not frappe.db.exists("Family Rule Group", rule_group):
 		frappe.throw(_("A valid Rule Group is required."))
+	rg_group = frappe.db.get_value("Family Rule Group", rule_group, "family_group")
+	if fg_name and rg_group and rg_group != fg_name:
+		frappe.throw(_("You do not have permission to add rules to that Rule Group."), frappe.PermissionError)
 	if not triggers:
 		frappe.throw(_("At least one trigger is required."))
 	if not actions:
@@ -270,7 +295,7 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 		"actions": clean_actions,
 	}
 
-	existing = _load_all_serialized_rules()
+	existing = _load_all_serialized_rules(family_group=fg_name)
 	conflicts = find_rule_conflicts(candidate, existing, exclude_name=rule_name or None)
 	conflict_names = {c.get("rule_name") for c in conflicts}
 	suggestions = []
@@ -297,11 +322,14 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 		if not frappe.db.exists("Family Automation Rule", rule_name):
 			frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 		doc = frappe.get_doc("Family Automation Rule", rule_name)
+		_assert_doc_in_group(doc, fg_name, "automation rule")
 	else:
 		doc = frappe.new_doc("Family Automation Rule")
 
 	doc.title = title
 	doc.rule_group = rule_group
+	if fg_name and hasattr(doc, "family_group"):
+		doc.family_group = fg_name
 	doc.sort_order = cint(data.get("sort_order", 10))
 	doc.is_active = cint(data.get("is_active", 1))
 	doc.match_all = cint(data.get("match_all", 1))
@@ -311,32 +339,37 @@ def save_automation_rule(rule_data, allow_conflicts=0):
 	doc.flags.ignore_permissions = True
 	doc.save() if rule_name else doc.insert()
 
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True, "rule_name": doc.name, "conflicts": conflicts}
 
 
 @frappe.whitelist(methods=["POST"])
 def delete_automation_rule(rule_name):
 	"""Deletes a Family Automation Rule and clears the rules cache."""
-	require_rules_manager("You do not have write permission to delete automation rules.")
+	company = require_rules_manager("You do not have write permission to delete automation rules.")
+	fg_name = _caller_family_group(company)
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Family Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
+	doc = frappe.get_doc("Family Automation Rule", rule_name)
+	_assert_doc_in_group(doc, fg_name, "automation rule")
 	frappe.delete_doc("Family Automation Rule", rule_name, ignore_permissions=True)
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True, "deleted": rule_name}
 
 
 def _toggle_rule_doc(doctype, docname, is_active):
-	require_rules_manager("You do not have write permission to modify automation rules.")
+	company = require_rules_manager("You do not have write permission to modify automation rules.")
+	fg_name = _caller_family_group(company)
 	if not docname or not frappe.db.exists(doctype, docname):
 		frappe.throw(_("{0} '{1}' does not exist.").format(doctype, docname), frappe.DoesNotExistError)
 
 	doc = frappe.get_doc(doctype, docname)
+	_assert_doc_in_group(doc, fg_name, doctype)
 	doc.is_active = 1 if cint(is_active) else 0
 	doc.flags.ignore_permissions = True
 	doc.save()
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True, "name": doc.name, "is_active": cint(doc.is_active)}
 
 
@@ -355,7 +388,8 @@ def toggle_rule_group(group_name, is_active):
 @frappe.whitelist(methods=["POST"])
 def save_rule_group(group_data):
 	"""Creates or updates a Family Rule Group from the portal and clears the rules cache."""
-	require_rules_manager("You do not have write permission to modify rule groups.")
+	company = require_rules_manager("You do not have write permission to modify rule groups.")
+	fg_name = _caller_family_group(company)
 
 	data = _parse_json_dict(group_data)
 	name = (data.get("name") or "").strip()
@@ -369,9 +403,12 @@ def save_rule_group(group_data):
 
 	if name and frappe.db.exists("Family Rule Group", name):
 		doc = frappe.get_doc("Family Rule Group", name)
+		_assert_doc_in_group(doc, fg_name, "rule group")
 		doc.sort_order = sort_order
 		doc.is_active = is_active
 		doc.description = description
+		if fg_name and hasattr(doc, "family_group") and not doc.family_group:
+			doc.family_group = fg_name
 		doc.flags.ignore_permissions = True
 		doc.save()
 		if title != doc.name:
@@ -384,25 +421,30 @@ def save_rule_group(group_data):
 			frappe.throw(_("A Rule Group with this title already exists."))
 		doc = frappe.new_doc("Family Rule Group")
 		doc.title = title
+		if fg_name and hasattr(doc, "family_group"):
+			doc.family_group = fg_name
 		doc.sort_order = sort_order
 		doc.is_active = is_active
 		doc.description = description
 		doc.flags.ignore_permissions = True
 		doc.insert()
 
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True, "group_name": doc.name}
 
 
 @frappe.whitelist(methods=["POST"])
 def delete_rule_group(group_name):
 	"""Deletes an empty Family Rule Group from the portal and clears the rules cache."""
-	require_rules_manager("You do not have write permission to delete rule groups.")
+	company = require_rules_manager("You do not have write permission to delete rule groups.")
+	fg_name = _caller_family_group(company)
 
 	group_name = (group_name or "").strip()
 	if not group_name or not frappe.db.exists("Family Rule Group", group_name):
 		frappe.throw(_("Rule Group '{0}' does not exist.").format(group_name), frappe.DoesNotExistError)
 
+	rg_doc = frappe.get_doc("Family Rule Group", group_name)
+	_assert_doc_in_group(rg_doc, fg_name, "rule group")
 	count = frappe.db.count("Family Automation Rule", {"rule_group": group_name})
 	if count > 0:
 		frappe.throw(
@@ -412,7 +454,7 @@ def delete_rule_group(group_name):
 		)
 
 	frappe.delete_doc("Family Rule Group", group_name, ignore_permissions=True)
-	clear_rules_cache()
+	clear_rules_cache(family_group=fg_name)
 	return {"ok": True}
 
 
@@ -425,10 +467,12 @@ def test_automation_rule(rule_name, limit=25):
 	from family_erp.api.portal import _hydrate_je_list
 
 	company = require_rules_manager()
+	fg_name = _caller_family_group(company)
 	if not rule_name or not frappe.db.exists("Family Automation Rule", rule_name):
 		frappe.throw(_("Automation Rule '{0}' does not exist.").format(rule_name), frappe.DoesNotExistError)
 
 	rule_doc = frappe.get_doc("Family Automation Rule", rule_name)
+	_assert_doc_in_group(rule_doc, fg_name, "automation rule")
 	rule_dict = serialize_rule_doc(rule_doc)
 
 	limit = min(max(cint(limit) or 25, 1), 100)

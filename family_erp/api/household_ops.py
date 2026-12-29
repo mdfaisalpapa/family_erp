@@ -299,7 +299,7 @@ def get_tenant_statement(lease_name):
 	)
 	if not lease:
 		frappe.throw(_("Lease Agreement not found."), frappe.DoesNotExistError)
-	if lease.owner_company != portal_company and not has_cross_company_property_access():
+	if lease.owner_company != portal_company and not has_cross_company_property_access(company=lease.owner_company):
 		frappe.throw(_("Not permitted."), frappe.PermissionError)
 
 	bills = frappe.get_all(
@@ -719,7 +719,10 @@ def run_health_check():
 	checks.append({"key": "future_jes", "label": "Future-Dated Submitted JEs", "value": future_cnt, "status": "ok" if future_cnt == 0 else "info", "hint": "Included in Cash Flow Forecast."})
 
 	# 2. Properties missing Cost Center / Tax ID / EB meters
-	prop_filters = {} if has_cross_company_property_access() else {"owner_company": company}
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies
+
+	allowed_prop_cos = get_property_accessible_companies()
+	prop_filters = {} if allowed_prop_cos is None else ({"owner_company": ["in", allowed_prop_cos]} if allowed_prop_cos else {"owner_company": company})
 	props = frappe.get_list("Property", filters=prop_filters, fields=["name", "cost_center", "property_tax_assessment_no"], limit_page_length=200)
 	miss_cc = sum(1 for p in props if not p.cost_center)
 	miss_tax = sum(1 for p in props if not p.property_tax_assessment_no)
@@ -736,7 +739,12 @@ def run_health_check():
 
 	primary_co = get_group_primary_company(company)
 	neg_comps = []
-	for c in (frappe.get_all("Company", pluck="name", ignore_permissions=True) if has_cross_company_property_access() else [company]):
+	check_cos = (
+		frappe.get_all("Company", pluck="name", ignore_permissions=True)
+		if allowed_prop_cos is None
+		else (allowed_prop_cos or [company])
+	)
+	for c in check_cos:
 		extra_filter = "AND acc.account_name != 'Personal Bank / Cash'" if c != primary_co else ""
 		bal = flt(frappe.db.sql(
 			f"""SELECT COALESCE(SUM(gle.debit - gle.credit), 0)
@@ -798,7 +806,10 @@ def global_deep_search(query):
 		as_dict=True,
 	)
 
-	tneb_filters = {} if has_cross_company_property_access() else {"owner_company": company}
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies
+
+	allowed_prop_cos = get_property_accessible_companies()
+	tneb_filters = {} if allowed_prop_cos is None else ({"owner_company": ["in", allowed_prop_cos]} if allowed_prop_cos else {"owner_company": company})
 	meters = frappe.get_list(
 		"TNEB Meter Reading",
 		filters={**tneb_filters, "service_no": ["like", like]},

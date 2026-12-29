@@ -7,6 +7,7 @@ derived strictly from existing family_erp data.
 """
 
 import json
+import re
 
 import frappe
 from frappe import _
@@ -267,10 +268,28 @@ def get_home_advisories(tax_regime=None):
 		if not isinstance(raw_lots, list):
 			raw_lots = []
 		holders = sorted({str(l.get("holder") or "").strip() for l in raw_lots if isinstance(l, dict) and str(l.get("holder") or "").strip()})
-		# Ensure main family Groww holders appear if they have holdings
+		# Discover additional holders dynamically from Family Group members & holding institutions
+		known_member_names = []
+		try:
+			from family_erp.utils.family_group import get_family_group_for_company
+
+			fg = get_family_group_for_company(company)
+			if fg:
+				for mb in (fg.members or []):
+					if mb.status == "Active" and (mb.display_name or "").strip():
+						first_tok = mb.display_name.strip().split()[0]
+						if first_tok and first_tok not in known_member_names:
+							known_member_names.append(first_tok)
+		except Exception:
+			pass
 		for h in holdings:
 			inst = str(h.get("institution") or "")
-			for nm in ("Faisal", "Saba", "Ibbu"):
+			m_paren = re.search(r"\(([^)]+)\)", inst)
+			if m_paren:
+				nm = m_paren.group(1).strip()
+				if nm and nm not in holders:
+					holders.append(nm)
+			for nm in known_member_names:
 				if nm.lower() in inst.lower() and nm not in holders:
 					holders.append(nm)
 		holders = sorted(set(holders))

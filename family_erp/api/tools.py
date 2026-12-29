@@ -163,15 +163,24 @@ def export_account_statement_csv(account, from_date=None, to_date=None):
 @frappe.whitelist()
 def export_tneb_csv(owner_company=None):
 	"""Download TNEB Meter Readings scoped by role & User Permissions."""
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies
+
 	portal_company, _can_write = _resolve_portal_company()
+	allowed_prop_cos = get_property_accessible_companies()
 	filters = {}
 	if has_cross_company_property_access():
 		if owner_company:
 			c_list = [c.strip() for c in str(owner_company).split(",") if c.strip()]
+			if allowed_prop_cos is not None:
+				c_list = [c for c in c_list if c in allowed_prop_cos]
 			if len(c_list) == 1:
 				filters["owner_company"] = c_list[0]
 			elif c_list:
 				filters["owner_company"] = ["in", c_list]
+			elif allowed_prop_cos is not None:
+				filters["owner_company"] = "__none__"
+		elif allowed_prop_cos is not None:
+			filters["owner_company"] = ["in", allowed_prop_cos] if allowed_prop_cos else portal_company
 	elif portal_company:
 		filters["owner_company"] = portal_company
 
@@ -204,15 +213,24 @@ def export_tneb_csv(owner_company=None):
 @frappe.whitelist()
 def export_rent_bills_csv(owner_company=None):
 	"""Download Tenant Monthly Bills scoped by role & User Permissions."""
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies
+
 	portal_company, _can_write = _resolve_portal_company()
+	allowed_prop_cos = get_property_accessible_companies()
 	filters = {}
 	if has_cross_company_property_access():
 		if owner_company:
 			c_list = [c.strip() for c in str(owner_company).split(",") if c.strip()]
+			if allowed_prop_cos is not None:
+				c_list = [c for c in c_list if c in allowed_prop_cos]
 			if len(c_list) == 1:
 				filters["owner_company"] = c_list[0]
 			elif c_list:
 				filters["owner_company"] = ["in", c_list]
+			elif allowed_prop_cos is not None:
+				filters["owner_company"] = "__none__"
+		elif allowed_prop_cos is not None:
+			filters["owner_company"] = ["in", allowed_prop_cos] if allowed_prop_cos else portal_company
 	elif portal_company:
 		filters["owner_company"] = portal_company
 
@@ -439,7 +457,7 @@ def get_tneb_anomalies(threshold_pct=40, company=None):
 	pct_limit = max(10.0, flt(threshold_pct or 40))
 	filters = {}
 	if company and company != portal_company:
-		if has_cross_company_property_access():
+		if has_cross_company_property_access(company=company):
 			filters["owner_company"] = company
 		else:
 			frappe.throw(frappe._("You do not have permission to view another company."), frappe.PermissionError)
@@ -642,7 +660,7 @@ def get_doc_history(doctype, docname):
 	doc_meta = frappe.db.get_value(doctype, docname, [company_field, "owner", "creation", "modified_by", "modified"], as_dict=True)
 	doc_company = doc_meta.get(company_field)
 	if doc_company != company:
-		if doctype in ("Property", "Lease Agreement", "Tenant Monthly Bill") and has_cross_company_property_access():
+		if doctype in ("Property", "Lease Agreement", "Tenant Monthly Bill") and has_cross_company_property_access(company=doc_company):
 			pass
 		else:
 			frappe.throw(_("Not permitted to view history for this document."), frappe.PermissionError)

@@ -48,8 +48,10 @@ def _ensure_tenant_customer(tenant_name):
 def get_leases_and_bills(company=None, property_name=None, month=None):
 	"""Return Lease Agreements and Tenant Monthly Bills scoped by role and User Permissions."""
 	from family_erp.setup.permissions import has_cross_company_property_access
+	from family_erp.setup.tenant_permissions import get_property_accessible_companies
 
 	portal_company, _can_write = _resolve_portal_company()
+	allowed_prop_cos = get_property_accessible_companies()
 	can_manage = has_cross_company_property_access()
 
 	prop_filters = {}
@@ -61,10 +63,16 @@ def get_leases_and_bills(company=None, property_name=None, month=None):
 		bill_filters["owner_company"] = portal_company
 	elif company and str(company).strip():
 		c_list = [c.strip() for c in str(company).split(",") if c.strip()]
-		if len(c_list) == 1:
-			c_flt = c_list[0]
-		else:
-			c_flt = ["in", c_list]
+		if allowed_prop_cos is not None:
+			c_list = [c for c in c_list if c in allowed_prop_cos]
+			if not c_list:
+				return {"ok": True, "properties": [], "leases": [], "bills": [], "can_manage": can_manage}
+		c_flt = c_list[0] if len(c_list) == 1 else ["in", c_list]
+		prop_filters["owner_company"] = c_flt
+		lease_filters["owner_company"] = c_flt
+		bill_filters["owner_company"] = c_flt
+	elif allowed_prop_cos is not None:
+		c_flt = allowed_prop_cos[0] if len(allowed_prop_cos) == 1 else (["in", allowed_prop_cos] if allowed_prop_cos else portal_company)
 		prop_filters["owner_company"] = c_flt
 		lease_filters["owner_company"] = c_flt
 		bill_filters["owner_company"] = c_flt
@@ -273,12 +281,17 @@ def save_lease_agreement(lease_data):
 		if not frappe.db.exists("Lease Agreement", lease_name):
 			frappe.throw(_("Lease Agreement '{0}' not found.").format(lease_name), frappe.DoesNotExistError)
 		doc = frappe.get_doc("Lease Agreement", lease_name)
+		if not has_cross_company_property_access(company=doc.owner_company):
+			frappe.throw(_("Not permitted to edit leases for another Family Group."), frappe.PermissionError)
 	else:
 		doc = frappe.new_doc("Lease Agreement")
 
 	doc.property = prop_name
 	doc.portion_label = (data.get("portion_label") or "").strip()
-	doc.owner_company = frappe.db.get_value("Property", prop_name, "owner_company")
+	target_owner_co = frappe.db.get_value("Property", prop_name, "owner_company")
+	if not has_cross_company_property_access(company=target_owner_co):
+		frappe.throw(_("Not permitted to manage leases for '{0}'.").format(target_owner_co), frappe.PermissionError)
+	doc.owner_company = target_owner_co
 	doc.tenant = tenant
 	doc.status = status
 	doc.start_date = start_date
@@ -327,9 +340,14 @@ def create_tenant_monthly_bill(bill_data, submit=1):
 		if not frappe.db.exists("Tenant Monthly Bill", bill_name):
 			frappe.throw(_("Tenant Monthly Bill '{0}' not found.").format(bill_name), frappe.DoesNotExistError)
 		doc = frappe.get_doc("Tenant Monthly Bill", bill_name)
+		if not has_cross_company_property_access(company=doc.owner_company):
+			frappe.throw(_("Not permitted to edit bills for another Family Group."), frappe.PermissionError)
 		if doc.docstatus != 0:
 			frappe.throw(_("Only draft bills can be edited."))
 	else:
+		lease_owner_co = frappe.db.get_value("Lease Agreement", lease_name, "owner_company")
+		if not has_cross_company_property_access(company=lease_owner_co):
+			frappe.throw(_("Not permitted to create bills for '{0}'.").format(lease_owner_co), frappe.PermissionError)
 		existing = frappe.db.get_value(
 			"Tenant Monthly Bill",
 			{"lease_agreement": lease_name, "billing_month": billing_month, "docstatus": ["!=", 2]},
@@ -387,6 +405,8 @@ def submit_or_cancel_tenant_bill(bill_name, action="submit"):
 		frappe.throw(_("Tenant Monthly Bill '{0}' not found.").format(clean_name), frappe.DoesNotExistError)
 
 	doc = frappe.get_doc("Tenant Monthly Bill", clean_name)
+	if not has_cross_company_property_access(company=doc.owner_company):
+		frappe.throw(_("Not permitted to update bills for another Family Group."), frappe.PermissionError)
 	act = (action or "submit").strip().lower()
 	if act == "submit":
 		if doc.docstatus != 0:
@@ -411,7 +431,7 @@ def get_tneb_share_for_lease(lease_name):
 	if not lease_name or not frappe.db.exists("Lease Agreement", lease_name):
 		frappe.throw(_("Lease Agreement not found."), frappe.DoesNotExistError)
 	lease = frappe.get_doc("Lease Agreement", lease_name)
-	if not has_cross_company_property_access():
+	if not has_cross_company_property_access(company=lease.owner_company):
 		portal_co, _ = _resolve_portal_company()
 		if lease.owner_company != portal_co:
 			frappe.throw(_("Lease Agreement belongs to another company."), frappe.PermissionError)
@@ -593,6 +613,8 @@ def mark_tenant_bill_paid(bill_name, posting_date=None, reference_no=None, recei
 		frappe.throw(_("Tenant Monthly Bill not found."), frappe.DoesNotExistError)
 
 	bill = frappe.get_doc("Tenant Monthly Bill", clean_name)
+	if not has_cross_company_property_access(company=bill.owner_company):
+		frappe.throw(_("Not permitted to mark bills paid for another Family Group."), frappe.PermissionError)
 	if bill.docstatus != 1 or not bill.sales_invoice:
 		frappe.throw(_("Only submitted bills with a linked Sales Invoice can be marked paid."))
 
@@ -770,6 +792,8 @@ def save_property_details(property_data):
 			frappe.throw(_("Property Name is required."))
 		if not owner_company or not frappe.db.exists("Company", owner_company):
 			frappe.throw(_("Please select a valid Owner Company."))
+		if not has_cross_company_property_access(company=owner_company):
+			frappe.throw(_("Not permitted to create properties for '{0}'.").format(owner_company), frappe.PermissionError)
 		if frappe.db.exists("Property", prop_name):
 			frappe.throw(_("Property '{0}' already exists.").format(prop_name))
 		doc = frappe.new_doc("Property")
@@ -940,7 +964,7 @@ def get_rent_receipt_data(bill_name):
 	if not clean or not frappe.db.exists("Tenant Monthly Bill", clean):
 		frappe.throw(_("Bill not found."), frappe.DoesNotExistError)
 	bill = frappe.get_doc("Tenant Monthly Bill", clean)
-	if not has_cross_company_property_access() and bill.owner_company != portal_company:
+	if not has_cross_company_property_access(company=bill.owner_company) and bill.owner_company != portal_company:
 		frappe.throw(_("Bill belongs to another company."), frappe.PermissionError)
 
 	si_status = (

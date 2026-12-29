@@ -9,6 +9,7 @@
   "lease_agreement",
   "property",
   "owner_company",
+  "family_group",
   "tenant",
   "column_break_dates",
   "posting_date",
@@ -62,6 +63,14 @@
    "label": "Owner Company",
    "options": "Company",
    "read_only": 1
+  },
+  {
+   "fieldname": "family_group",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Family Group",
+   "options": "Family Group",
+   "search_index": 1
   },
   {
    "fetch_from": "lease_agreement.tenant",

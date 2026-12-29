@@ -213,7 +213,7 @@ def get_tneb_readings(limit=500, month=None, company=None):
 
 	portal_company, _can_write = _resolve_portal_company()
 	filters = {}
-	if has_cross_company_property_access():
+	if has_cross_company_property_access(company=company):
 		if company:
 			filters["owner_company"] = str(company).strip()
 	elif portal_company:

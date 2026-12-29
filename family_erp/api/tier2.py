@@ -840,9 +840,24 @@ def refresh_mf_navs(run_async=0):
 _DEFAULT_FX = {"USD": 84.5, "AED": 23.0, "EUR": 91.0, "GBP": 107.0, "SGD": 63.0, "INR": 1.0}
 
 
-def _read_fx_rates_cached():
-	key = "family_erp_fx_rates_inr"
+def _fx_cache_key(company=None):
+	if company:
+		try:
+			from family_erp.utils.family_group import get_family_group_for_company
+
+			fg = get_family_group_for_company(company)
+			if fg:
+				return f"family_erp_fx_rates_inr::{fg.name}"
+		except Exception:
+			pass
+	return "family_erp_fx_rates_inr"
+
+
+def _read_fx_rates_cached(company=None):
+	key = _fx_cache_key(company)
 	raw = frappe.db.get_default(key)
+	if not raw and key != "family_erp_fx_rates_inr":
+		raw = frappe.db.get_default("family_erp_fx_rates_inr")
 	rates = dict(_DEFAULT_FX)
 	if raw:
 		try:
@@ -856,19 +871,19 @@ def _read_fx_rates_cached():
 
 @frappe.whitelist()
 def get_fx_rates(refresh=0):
-	"""Return cached INR exchange rates. Use POST refresh_fx_rates() to fetch live rates."""
-	_resolve_portal_company()
-	_key, rates = _read_fx_rates_cached()
+	"""Return cached INR exchange rates (scoped by Family Group with global fallback)."""
+	company, _cw = _resolve_portal_company()
+	_key, rates = _read_fx_rates_cached(company=company)
 	return {"ok": True, "rates": rates, "live_error": ""}
 
 
 @frappe.whitelist(methods=["POST"])
 def refresh_fx_rates():
-	"""Fetch live INR exchange rates from open.er-api.com and persist them (System Manager only)."""
-	_resolve_portal_company()
+	"""Fetch live INR exchange rates from open.er-api.com and persist them for caller's Family Group."""
+	company, _cw = _resolve_portal_company()
 	if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
 		frappe.throw(_("Only System Managers can refresh global FX rates."), frappe.PermissionError)
-	key, rates = _read_fx_rates_cached()
+	key, rates = _read_fx_rates_cached(company=company)
 	live_error = ""
 	try:
 		with urllib.request.urlopen("https://open.er-api.com/v6/latest/INR", timeout=6) as resp:
@@ -896,8 +911,8 @@ def refresh_fx_rates():
 
 @frappe.whitelist(methods=["POST"])
 def save_fx_rate(currency, rate):
-	"""Persist a manual INR exchange rate override for a currency (System Manager only)."""
-	_resolve_portal_company()
+	"""Persist a manual INR exchange rate override for caller's Family Group (System Manager only)."""
+	company, _cw = _resolve_portal_company()
 	if "System Manager" not in set(frappe.get_roles(frappe.session.user)):
 		frappe.throw(_("Only System Managers can modify global FX rates."), frappe.PermissionError)
 	cur = str(currency or "").strip().upper()
@@ -906,7 +921,7 @@ def save_fx_rate(currency, rate):
 	val = round(flt(rate), 4)
 	if val <= 0:
 		frappe.throw(_("Exchange rate must be greater than zero."))
-	key = "family_erp_fx_rates_inr"
+	key = _fx_cache_key(company)
 
 	def _update_fx(cur_data):
 		merged = dict(_DEFAULT_FX)

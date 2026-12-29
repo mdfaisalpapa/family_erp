@@ -135,13 +135,14 @@ def get_context(context):
 	context["selected_account"] = "ALL_BANK_CASH"
 	context["gl_truncated_note"] = ""
 
+	primary_name = (settings.primary_company or company).strip()
 	has_clearing_account = any(
 		m.family_company == company and m.counterparty_clearing_account
 		for m in (settings.company_mappings or [])
 	) or bool(
 		frappe.db.get_value(
 			"Account",
-			{"company": company, "account_name": "Due to Faisal Household"},
+			{"company": company, "account_name": f"Due to {primary_name}"},
 			"name",
 		)
 	)
@@ -161,7 +162,7 @@ def get_context(context):
 		context["balance_status_badge"] = "error"
 		context["statement_rows"] = []
 	else:
-		_populate_dues_statement(context, raw_data, to_date)
+		_populate_dues_statement(context, raw_data, to_date, primary_name=primary_name)
 
 	# Financial statements (for all companies)
 	_populate_balance_sheet(context, company, as_on_date)
@@ -224,7 +225,7 @@ def get_context(context):
 	context["can_manage_properties"] = has_cross_company_property_access()
 
 
-def _populate_dues_statement(context, raw_data, to_date):
+def _populate_dues_statement(context, raw_data, to_date, primary_name="Primary Household"):
 	statement_rows = []
 	net_balance = 0.0
 	total_debit = 0.0
@@ -262,19 +263,20 @@ def _populate_dues_statement(context, raw_data, to_date):
 	context["net_balance_formatted"] = fmt_inr(abs(net_balance))
 
 	# Plain-English balance status based on family_dues_statement convention:
-	# running_balance = credit - debit (clearing account is liability 'Due to Faisal Household')
-	# positive: Family member owes Faisal
-	# negative: Credit with Faisal (Faisal owes family member)
+	# running_balance = credit - debit (clearing account is liability 'Due to <Primary Company>')
+	# positive: Family member owes primary company
+	# negative: Credit with primary company
 	# zero: Settled
+	primary_label = (primary_name or "Primary Household").strip()
 	to_date_disp = fmt_date(to_date)
 	if net_balance > 0.005:
-		context["balance_status_text"] = "Net Balance Payable to Faisal"
+		context["balance_status_text"] = f"Net Balance Payable to {primary_label}"
 		context["balance_status_badge"] = "payable"
-		context["balance_subtext"] = f"As of {to_date_disp}, you have a balance due to Faisal Household."
+		context["balance_subtext"] = f"As of {to_date_disp}, you have a balance due to {primary_label}."
 	elif net_balance < -0.005:
-		context["balance_status_text"] = "Credit with Faisal"
+		context["balance_status_text"] = f"Credit with {primary_label}"
 		context["balance_status_badge"] = "credit"
-		context["balance_subtext"] = f"As of {to_date_disp}, you have an advance credit with Faisal Household."
+		context["balance_subtext"] = f"As of {to_date_disp}, you have an advance credit with {primary_label}."
 	else:
 		context["balance_status_text"] = "All Dues Settled"
 		context["balance_status_badge"] = "settled"
