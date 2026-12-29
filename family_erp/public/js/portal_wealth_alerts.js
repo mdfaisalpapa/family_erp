@@ -217,7 +217,12 @@
           <td style="white-space:nowrap;">${esc(l.date)}</td><td>${holderBadge(l.holder)}</td><td><strong>${esc(l.symbol)}</strong></td><td><span class="acct-group-badge">${esc(l.lot_type)}</span></td>
           <td class="num">${l.units}</td><td class="num">${esc(inr(l.price))}</td><td class="num">${esc(inr(l.amount))}</td>
           ${canW ? `<td class="num"><button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.35rem;font-size:0.68rem;" onclick="deleteInvestmentLotUI('${escJs(l.id)}')">&times;</button></td>` : ''}
-        </tr>`).join('')}</tbody></table></div>` : '<div style="font-size:0.78rem;color:var(--text-muted);">No buy/sell/dividend lots match this filter.</div>'}`;
+        </tr>`).join('')}</tbody></table></div>
+      <div class="stmt-rows-mobile-cards">${lots.map((l) => `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.65rem;font-size:0.77rem;display:grid;gap:0.2rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;"><strong>${esc(l.symbol)}</strong><span class="acct-group-badge">${esc(l.lot_type)}</span></div>
+        <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;font-size:0.71rem;color:var(--text-muted);"><span>${esc(l.date)}</span>${holderBadge(l.holder)}<span>${l.units} units @ ${esc(inr(l.price))}</span></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(inr(l.amount))}</strong>${canW ? `<button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.42rem;font-size:0.68rem;" onclick="deleteInvestmentLotUI('${escJs(l.id)}')">Del</button>` : ''}</div>
+      </div>`).join('')}</div>` : '<div style="font-size:0.78rem;color:var(--text-muted);">No buy/sell/dividend lots match this filter.</div>'}`;
     } catch (_) {
       wrap.innerHTML = 'Error loading portfolio analytics.';
     }
