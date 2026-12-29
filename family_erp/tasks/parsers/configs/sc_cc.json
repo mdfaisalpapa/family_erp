@@ -1,0 +1,50 @@
+{
+  "key": "sc_cc",
+  "label": "Standard Chartered Credit Card",
+  "mode": "line_regex",
+  "regex_flags": ["IGNORECASE"],
+  "try_rule_date_format": false,
+  "date_formats": ["%d%m%y"],
+  "table_start_all_of": [["DATE DESCRIPTION", "AMOUNT (INR)"]],
+  "stop_prefixes": [
+    "REWARDS POINTS SUMMARY",
+    "TOTAL PAYMENT DUE",
+    "DISCLAIMER",
+    "MOST IMPORTANT TERMS"
+  ],
+  "stop_resets_table": true,
+  "card_no_regex": "(\\d{6}[X*]{4,}(\\d{4}))\\b",
+  "card_no_keywords": [
+    "MASTERCARD",
+    "VISA",
+    "SUPER VALUE",
+    "ULTIMATE",
+    "PLATINUM",
+    "SMART",
+    "REWARDS"
+  ],
+  "line_patterns": [
+    {
+      "regex": "^(?P<date>\\d{6})\\s+(?P<body>.+?)(?:\\s+(?P<ref>[0-9]{15,}))?(?:\\s+(?P<rewards>-?\\d+(?:\\.\\d+)?)\\s+(?P<code>\\d{3}))?\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>CR))?$"
+    },
+    {
+      "regex": "^(?P<date>\\d{6})\\s+(?P<ref>[0-9A-Z]+)\\s*-\\s*(?P<body>.+?)(?:\\s+(?P<rewards>-?\\d+(?:\\.\\d+)?)\\s+(?P<code>\\d{3}))?\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>CR))?$",
+      "prepend_ref_to_body": true
+    }
+  ],
+  "continuation_mode": "next_line",
+  "continuation_skip_contains": [
+    "REWARDS INTERNATIONAL",
+    "DATE DESCRIPTION",
+    "EARNED AMOUNT",
+    "PAGE ",
+    "STATEMENT DATE",
+    "CREDIT LIMIT",
+    "STANDARD CHARTERED",
+    "CARD NUMBER",
+    "CUSTOMER CARE"
+  ],
+  "credit_tokens": ["CR"],
+  "credit_body_contains": ["BILL DESK PAYMENT"],
+  "credit_body_exclude": ["FEE", "CHARGE", "REVERSAL", "GST"]
+}

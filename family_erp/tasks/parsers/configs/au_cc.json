@@ -1,0 +1,23 @@
+{
+  "key": "au_cc",
+  "label": "AU Bank Credit Card",
+  "mode": "multiline_block",
+  "section_start": "Your Transactions",
+  "try_rule_date_format": true,
+  "date_formats": ["%d %b %y"],
+  "date_template": "{day} {mon} {yr}",
+  "block_regexes": [
+    null,
+    {
+      "regex": "^(?P<day>\\d{2})\\s+(?P<sign>[+-])?(?:₹|Rs\\.?|INR)?\\s*(?P<amt>[0-9,]+\\.\\d{2})$"
+    },
+    {
+      "regex": "^(?P<mon>[A-Za-z]{3})\\s+(?P<yr>\\d{2})\\s+(?P<dc>Dr|Cr)(?:\\s+.*)?$",
+      "flags": ["IGNORECASE"]
+    }
+  ],
+  "stop_prefixes": ["subscribe for amazing", "reward points"],
+  "stop_regex": "^page\\s+\\d+\\s+of\\s+\\d+",
+  "credit_tokens": ["CR"],
+  "credit_sign_tokens": ["+"]
+}

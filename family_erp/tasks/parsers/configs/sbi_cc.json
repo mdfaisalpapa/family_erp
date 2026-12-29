@@ -1,0 +1,10 @@
+{
+  "key": "sbi_cc",
+  "label": "SBI Credit Card",
+  "mode": "line_regex",
+  "try_rule_date_format": true,
+  "date_formats": ["%d %b %y"],
+  "line_regex": "^(?P<date>\\d{2}\\s+[A-Za-z]{3}\\s+\\d{2})\\s+(?P<body>.+?)\\s+(?P<amt>[0-9,]+\\.\\d{2})\\s+(?P<dc>[CD])(?:\\s+.*)?$",
+  "credit_tokens": ["C"],
+  "ref_regex": "\\b([0-9A-Z]{16,})\\b"
+}

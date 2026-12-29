@@ -1,0 +1,25 @@
+{
+  "key": "kotak_cc",
+  "label": "Kotak Credit Card",
+  "mode": "line_regex",
+  "regex_flags": ["IGNORECASE"],
+  "try_rule_date_format": true,
+  "date_formats": ["%d-%b-%Y"],
+  "page_skip_prefixes": ["MOST IMPORTANT TERMS"],
+  "credit_section_prefixes": ["PAYMENTS AND OTHER CREDITS"],
+  "debit_section_prefixes": [
+    "PURCHASES MADE IN THIS CYCLE",
+    "OTHER FEES",
+    "EMI ",
+    "CASH ADVANCE",
+    "DOMESTIC TRANSACTION",
+    "INTERNATIONAL TRANSACTION",
+    "FINANCE CHARGE",
+    "RETAIL TRANSACTION",
+    "TRANSACTIONS MADE"
+  ],
+  "stop_prefixes": ["NEED QUICK ACCESS?", "MOST IMPORTANT TERMS"],
+  "line_regex": "^(?P<date>\\d{2}-[A-Za-z]{3}-\\d{4})\\s+(?P<body>.+?)\\s+(?P<amt>[0-9,]+\\.\\d{2})(?:\\s+(?P<cr>Cr))?$",
+  "credit_tokens": ["CR"],
+  "ref_regex": "\\b([0-9A-Z]{16,})\\b"
+}

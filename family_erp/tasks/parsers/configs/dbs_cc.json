@@ -1,0 +1,28 @@
+{
+  "key": "dbs_cc",
+  "label": "DBS Credit Card",
+  "mode": "line_regex",
+  "regex_flags": ["IGNORECASE"],
+  "try_rule_date_format": false,
+  "date_formats": ["%d-%m-%Y"],
+  "table_start_any": ["DOMESTIC TRANSACTIONS", "INTERNATIONAL TRANSACTIONS"],
+  "table_start_all_of": [["DATE TRANSACTION ID", "AMOUNT IN INR"]],
+  "stop_prefixes": [
+    "DOWNLOAD NOW",
+    "NEVER SHARE YOUR CARD",
+    "IN CASE OF A NO COST",
+    "OUR 24*7 CUSTOMER CARE"
+  ],
+  "stop_resets_table": false,
+  "stop_only_in_table": true,
+  "line_regex": "^(?P<date>\\d{2}-\\d{2}-\\d{4})\\s+(?:(?P<ref>(?=[0-9A-Z\\-/]*\\d)[0-9A-Z\\-/]{4,})\\s+)?(?P<body>.+?)\\s+(?P<amt>[0-9,]+\\.\\d{2})\\s+(?P<dc>Cr|Dr)(?:\\s+.*)?$",
+  "continuation_mode": "append_until_next",
+  "continuation_skip_prefixes": [
+    "PAGE ",
+    "DATE TRANSACTION ID",
+    "STATEMENT DATE",
+    "DBS BANK",
+    "CREDIT LIMIT"
+  ],
+  "credit_tokens": ["CR"]
+}

@@ -24,6 +24,7 @@ PYTHONPATH="$BENCH_DIR/apps/frappe:$BENCH_DIR/apps/erpnext:$APP_DIR:${PYTHONPATH
   family_erp.tests.test_new_features \
   family_erp.tests.test_improvements \
   family_erp.tests.test_tenant_isolation \
+  family_erp.tests.test_parser_engine \
   -v
 
 echo "==> All checks and unit tests passed."
