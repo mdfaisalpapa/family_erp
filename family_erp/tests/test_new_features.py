@@ -525,10 +525,32 @@ class TestNewFeatures(unittest.TestCase):
 
 	def test_groww_parser_and_linked_holdings_no_double_count(self):
 		import io
+		from types import SimpleNamespace
 		import openpyxl
 		from unittest.mock import MagicMock, patch
-		from family_erp.tasks.parsers.groww import is_groww_statement_message, parse_groww_capital_gains_xlsx
+		from family_erp.tasks.parsers.groww import (
+			is_groww_statement_message,
+			parse_groww_capital_gains_xlsx,
+			parse_groww_tchs_pdf,
+		)
 		from family_erp.api import strategic
+
+		# Wrapped 12-char ISIN across lines (observed in Saba's HDFC SDF statement)
+		fake_page = MagicMock()
+		fake_page.extract_text.return_value = (
+			"BO ID: 1208870097209321\nPAN number: BNUPS4765C\n"
+			"HOLDINGS BALANCE\nAs on 31-10-2026\n"
+			"INF179K01YM HDFC SDF D-GROW 8468.61 8468.61 0.00 0.00 0.00 0.00 0.00 0.00 35.28 298772.60\n"
+			"7\n298772.60\nTotal\n"
+		)
+		fake_pdf = MagicMock()
+		fake_pdf.__enter__.return_value = SimpleNamespace(pages=[fake_page])
+		with patch("pdfplumber.open", return_value=fake_pdf):
+			tchs = parse_groww_tchs_pdf(b"%PDF-mock")
+		self.assertEqual(len(tchs["holdings"]), 1)
+		self.assertEqual(tchs["holdings"][0]["isin"], "INF179K01YM7")
+		self.assertEqual(tchs["holdings"][0]["asset_class"], "Mutual Fund")
+		self.assertEqual(tchs["holdings"][0]["current_value"], 298772.6)
 
 		self.assertTrue(is_groww_statement_message(subject="Groww Bulk Statements"))
 		self.assertTrue(is_groww_statement_message(attachments=[{"filename": "tchs_1208870053397810_NOVEMBER.pdf"}]))

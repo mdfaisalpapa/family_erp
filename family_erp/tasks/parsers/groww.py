@@ -17,7 +17,7 @@ _TRADING_ID_RE = re.compile(r"Trading\s+Id\s*:\s*(\d+)", re.IGNORECASE)
 _PAN_RE = re.compile(r"PAN\s+(?:number)?\s*:\s*([A-Z]{5}\d{4}[A-Z])", re.IGNORECASE)
 _NAME_RE = re.compile(r"Name\s*:\s*([^\n]+?)(?:\s+Email\s+Id\s*:|\n|$)", re.IGNORECASE)
 _HOLDING_ROW_RE = re.compile(
-	r"^(IN[EF][A-Z0-9]{9})\s+(.+?)\s+"
+	r"^(IN[EF][A-Z0-9]{7,9})\s+(.+?)\s+"
 	r"([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+"
 	r"([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+([\d,]+\.\d+)\s+"
 	r"([\d,]+\.\d+)\s+([\d,]+\.\d+)$"
@@ -141,6 +141,9 @@ def parse_groww_tchs_pdf(raw_bytes, password=""):
 					"rate": rate,
 					"current_value": val,
 				})
+			elif holdings and len(holdings[-1]["isin"]) < 12 and re.fullmatch(r"[A-Za-z0-9]{1,2}", ln):
+				# pdfplumber occasionally wraps the final 1-2 chars of a 12-char ISIN onto the next line
+				holdings[-1]["isin"] = (holdings[-1]["isin"] + ln.upper())[:12]
 			elif up == "TOTAL":
 				continue
 			elif re.fullmatch(r"[\d,]+\.\d{2}", ln) and holdings and total_value == 0.0:
