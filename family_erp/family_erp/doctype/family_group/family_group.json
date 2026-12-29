@@ -1,0 +1,153 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "field:group_name",
+ "creation": "2026-12-29 07:50:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "group_name",
+  "slug",
+  "is_active",
+  "column_break_1",
+  "primary_company",
+  "head_user",
+  "invite_section",
+  "invite_enabled",
+  "invite_code",
+  "email_section",
+  "statement_email_account",
+  "mappings_section",
+  "company_mappings",
+  "members",
+  "statement_forwarders"
+ ],
+ "fields": [
+  {
+   "fieldname": "group_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Group Name",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "description": "URL/email-safe identifier (e.g. for <slug>@in.yourapp.com)",
+   "fieldname": "slug",
+   "fieldtype": "Data",
+   "label": "Slug",
+   "unique": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Is Active"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "primary_company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Primary (Head) Company",
+   "options": "Company",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "head_user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Head User",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "invite_section",
+   "fieldtype": "Section Break",
+   "label": "Invitations"
+  },
+  {
+   "default": "1",
+   "fieldname": "invite_enabled",
+   "fieldtype": "Check",
+   "label": "Invite Code Enabled"
+  },
+  {
+   "fieldname": "invite_code",
+   "fieldtype": "Data",
+   "label": "Invite Code",
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "email_section",
+   "fieldtype": "Section Break",
+   "label": "Statement Inbox"
+  },
+  {
+   "fieldname": "statement_email_account",
+   "fieldtype": "Link",
+   "label": "Statement Email Account",
+   "options": "Email Account"
+  },
+  {
+   "fieldname": "mappings_section",
+   "fieldtype": "Section Break",
+   "label": "Members & Company Mappings"
+  },
+  {
+   "fieldname": "company_mappings",
+   "fieldtype": "Table",
+   "label": "Family Company Mappings",
+   "options": "Family Company Mapping"
+  },
+  {
+   "fieldname": "members",
+   "fieldtype": "Table",
+   "label": "Group Members",
+   "options": "Family Group Member"
+  },
+  {
+   "fieldname": "statement_forwarders",
+   "fieldtype": "Table",
+   "label": "Statement Forwarders",
+   "options": "Statement Forwarder"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-29 07:50:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Family Group",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Family Portal User"
+  },
+  {
+   "read": 1,
+   "role": "Family Viewer"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

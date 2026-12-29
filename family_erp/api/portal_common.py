@@ -76,10 +76,13 @@ def resolve_portal_company():
 	if is_system_manager and not user_allowed_companies:
 		company = form_dict.get("company")
 		if not company:
-			settings = frappe.get_single("Family Accounting Settings")
-			company = settings.primary_company
-			if not company and settings.company_mappings:
-				company = settings.company_mappings[0].family_company
+			from family_erp.utils.family_group import get_group_primary_company
+
+			company = get_group_primary_company()
+			if not company:
+				settings = frappe.get_single("Family Accounting Settings")
+				if settings.company_mappings:
+					company = settings.company_mappings[0].family_company
 			if not company:
 				company = "Faisal Household"
 	else:
@@ -88,6 +91,14 @@ def resolve_portal_company():
 		req_company = form_dict.get("company")
 		if req_company and req_company in user_allowed_companies:
 			company = req_company
+		elif req_company:
+			# Allow a Family Group Head to switch into consenting member companies within their own group
+			from family_erp.utils.family_group import get_head_manageable_companies
+
+			if req_company in get_head_manageable_companies(user):
+				company = req_company
+			else:
+				company = user_allowed_companies[0]
 		else:
 			company = user_allowed_companies[0]
 
@@ -124,14 +135,15 @@ def require_system_manager(msg=None):
 
 
 def require_rules_manager(msg=None):
-	"""Allows System Manager OR a write-enabled Family Portal User on the primary household company.
+	"""Allows System Manager OR a write-enabled Family Portal User on their Family Group's primary company.
 	Blocks Guest, read-only Family Viewer, and non-primary family company users from global rules."""
 	company, can_write = resolve_portal_company()
 	roles = set(frappe.get_roles(frappe.session.user))
 	if "System Manager" in roles:
 		return company
-	settings = frappe.get_single("Family Accounting Settings")
-	primary_company = settings.primary_company or ""
+	from family_erp.utils.family_group import get_group_primary_company
+
+	primary_company = get_group_primary_company(company=company)
 	if can_write and primary_company and company == primary_company:
 		return company
 	frappe.throw(

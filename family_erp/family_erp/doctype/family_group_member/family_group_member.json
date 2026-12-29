@@ -1,0 +1,94 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 07:50:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "user",
+  "company",
+  "display_name",
+  "role",
+  "status",
+  "can_head_manage",
+  "pan",
+  "tax_regime",
+  "joined_on"
+ ],
+ "fields": [
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "User",
+   "options": "User"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1
+  },
+  {
+   "fieldname": "display_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Display Name"
+  },
+  {
+   "default": "Member Viewer",
+   "fieldname": "role",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Role",
+   "options": "Head\nMember Editor\nMember Viewer\nProperty Manager",
+   "reqd": 1
+  },
+  {
+   "default": "Active",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Status",
+   "options": "Active\nInvited\nRevoked",
+   "reqd": 1
+  },
+  {
+   "default": "1",
+   "description": "Member consent allowing the Group Head to view and post transactions on this company's behalf",
+   "fieldname": "can_head_manage",
+   "fieldtype": "Check",
+   "label": "Allow Head to Manage"
+  },
+  {
+   "fieldname": "pan",
+   "fieldtype": "Data",
+   "label": "PAN"
+  },
+  {
+   "default": "New",
+   "fieldname": "tax_regime",
+   "fieldtype": "Select",
+   "label": "Tax Regime",
+   "options": "New\nOld"
+  },
+  {
+   "fieldname": "joined_on",
+   "fieldtype": "Date",
+   "label": "Joined On"
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-29 07:50:00.000000",
+ "modified_by": "Administrator",
+ "module": "Family ERP",
+ "name": "Family Group Member",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "ASC",
+ "states": []
+}

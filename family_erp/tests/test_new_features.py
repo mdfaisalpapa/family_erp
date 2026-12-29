@@ -609,3 +609,35 @@ class TestNewFeatures(unittest.TestCase):
 
 		rec_old = _compute_regime_advice({"total_income": 2500000, "total_deductions_eligible": 900000})
 		self.assertEqual(rec_old["recommended"], "Old")
+
+	def test_family_group_helpers(self):
+		from types import SimpleNamespace
+		from unittest.mock import patch
+		from family_erp.utils import family_group as fg_mod
+
+		fake_fg = SimpleNamespace(
+			name="Faisal Household",
+			primary_company="Faisal Household",
+			head_user="head@example.com",
+			is_active=1,
+			company_mappings=[
+				SimpleNamespace(family_company="Member A"),
+				SimpleNamespace(family_company="Member B"),
+			],
+			members=[
+				SimpleNamespace(user="head@example.com", company="Faisal Household", role="Head", status="Active", can_head_manage=1),
+				SimpleNamespace(user="a@example.com", company="Member A", role="Member Editor", status="Active", can_head_manage=1),
+				SimpleNamespace(user="b@example.com", company="Member B", role="Member Editor", status="Active", can_head_manage=0),
+			],
+		)
+		self.assertTrue(fg_mod.is_group_head("head@example.com", fake_fg))
+		self.assertFalse(fg_mod.is_group_head("a@example.com", fake_fg))
+		self.assertEqual(fg_mod.get_group_companies(fake_fg), ["Faisal Household", "Member A", "Member B"])
+		with (
+			patch.object(fg_mod, "_group_doctype_ready", return_value=True),
+			patch.object(fg_mod, "get_family_groups_for_user", return_value=["Faisal Household"]),
+			patch.object(fg_mod, "frappe") as mock_frappe,
+		):
+			mock_frappe.get_doc.return_value = fake_fg
+			# Member B revoked can_head_manage consent, so Head cannot manage Member B
+			self.assertEqual(fg_mod.get_head_manageable_companies("head@example.com"), ["Faisal Household", "Member A"])
