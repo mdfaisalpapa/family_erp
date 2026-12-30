@@ -718,6 +718,8 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 			acc.name AS account,
 			acc.account_name,
 			acc.root_type,
+			acc.parent_account,
+			COALESCE(pacc.account_name, '') AS parent_label,
 			ROUND(
 				SUM(
 					CASE
@@ -729,12 +731,13 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 			) AS amount
 		FROM `tabGL Entry` gle
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
+		LEFT JOIN `tabAccount` pacc ON acc.parent_account = pacc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
 			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
 			AND gle.posting_date <= %(today_str)s
-		GROUP BY acc.name, acc.account_name, acc.root_type
+		GROUP BY acc.name, acc.account_name, acc.root_type, acc.parent_account, pacc.account_name
 		HAVING amount > 0.01
 		ORDER BY amount DESC, acc.account_name ASC
 		''',
@@ -2752,9 +2755,15 @@ def _format_category_rows(rows_subset, abbr_suffix=""):
 		raw_label = (r.get("account_name") or r.get("account") or "").strip()
 		if abbr_suffix and raw_label.endswith(abbr_suffix):
 			raw_label = raw_label[: -len(abbr_suffix)].strip()
+		parent_acct = (r.get("parent_account") or "").strip()
+		parent_lbl = (r.get("parent_label") or "").strip()
+		if abbr_suffix and parent_lbl.endswith(abbr_suffix):
+			parent_lbl = parent_lbl[: -len(abbr_suffix)].strip()
 		out.append({
 			"account": r.account,
 			"label": raw_label,
+			"parent_account": parent_acct,
+			"parent_label": parent_lbl or raw_label,
 			"amount": amt,
 			"pct": round((amt / total) * 100, 1) if total > 0 else 0.0,
 		})
@@ -2781,6 +2790,8 @@ def _compute_monthly_categories(company, today_str, abbr_suffix=""):
 			acc.root_type,
 			gle.account AS account,
 			acc.account_name,
+			acc.parent_account,
+			COALESCE(pacc.account_name, '') AS parent_label,
 			ROUND(
 				SUM(
 					CASE
@@ -2792,12 +2803,13 @@ def _compute_monthly_categories(company, today_str, abbr_suffix=""):
 			) AS amount
 		FROM `tabGL Entry` gle
 		INNER JOIN `tabAccount` acc ON gle.account = acc.name
+		LEFT JOIN `tabAccount` pacc ON acc.parent_account = pacc.name
 		WHERE gle.company = %(company)s
 			AND gle.is_cancelled = 0
 			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
 			AND gle.posting_date BETWEEN %(trend_start)s AND %(today)s
-		GROUP BY DATE_FORMAT(gle.posting_date, '%%Y-%%m'), acc.root_type, gle.account, acc.account_name
+		GROUP BY DATE_FORMAT(gle.posting_date, '%%Y-%%m'), acc.root_type, gle.account, acc.account_name, acc.parent_account, pacc.account_name
 		HAVING amount > 0
 		ORDER BY ym ASC, acc.root_type ASC, amount DESC, acc.account_name ASC
 		''',

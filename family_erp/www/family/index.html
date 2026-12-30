@@ -776,9 +776,15 @@
           </div>
         </div>
         <div class="chart-collapse-body" id="ie-pie-charts-body">
-          <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
-            <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="ie" data-pie-tab="income" onclick="switchPieChartTab('ie', 'income')">Income</button>
-            <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="ie" data-pie-tab="expense" onclick="switchPieChartTab('ie', 'expense')">Expenditure</button>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.5rem;">
+            <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
+              <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="ie" data-pie-tab="income" onclick="switchPieChartTab('ie', 'income')">Income</button>
+              <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="ie" data-pie-tab="expense" onclick="switchPieChartTab('ie', 'expense')">Expenditure</button>
+            </div>
+            <div style="display:flex;gap:0.35rem;align-items:center;" aria-label="Category grouping mode">
+              <button type="button" class="pill-btn active" data-pie-group-mode="account" style="padding:0.2rem 0.6rem;font-size:0.74rem;" onclick="setIePieGroupMode('account')">By Account</button>
+              <button type="button" class="pill-btn" data-pie-group-mode="group" style="padding:0.2rem 0.6rem;font-size:0.74rem;" onclick="setIePieGroupMode('group')">By Group</button>
+            </div>
           </div>
           <div class="ie-pie-panel" data-pie-scope="ie" data-pie-panel="income">
             <div id="ie-income-pie">
@@ -6107,7 +6113,7 @@ function _hasRuleForLog(log) {
           (mc[kind] || []).forEach(r => {
             if (!r.account) return;
             if (!aggMap[kind][r.account]) {
-              aggMap[kind][r.account] = { account: r.account, label: r.label || r.account, amount: 0, pct: 0 };
+              aggMap[kind][r.account] = { account: r.account, label: r.label || r.account, parent_account: r.parent_account || '', parent_label: r.parent_label || r.label || r.account, amount: 0, pct: 0 };
             }
             aggMap[kind][r.account].amount += Number(r.amount || 0);
           });
@@ -6119,6 +6125,8 @@ function _hasRuleForLog(log) {
         return list.map(r => ({
           account: r.account,
           label: r.label,
+          parent_account: r.parent_account || '',
+          parent_label: r.parent_label || r.label,
           amount: Math.round(r.amount * 100) / 100,
           pct: Math.round((r.amount / tot) * 1000) / 10
         }));
@@ -6450,26 +6458,74 @@ function _hasRuleForLog(log) {
         return;
       }
 
-      const total = items.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+      let sourceItems = items.slice();
+      const useGroupMode = (typeof iePieGroupMode !== 'undefined' && iePieGroupMode === 'group' && txType === 'Expense');
+      if (useGroupMode) {
+        const gMap = {};
+        sourceItems.forEach(r => {
+          const gKey = r.parent_label || r.label || r.account;
+          if (!gMap[gKey]) {
+            gMap[gKey] = {
+              account: '',
+              others_accounts: [],
+              label: gKey,
+              amount: 0,
+              pct: 0,
+              is_others: true
+            };
+          }
+          gMap[gKey].amount += Number(r.amount) || 0;
+          if (r.account && !gMap[gKey].others_accounts.includes(r.account)) {
+            gMap[gKey].others_accounts.push(r.account);
+          }
+        });
+        const gTot = Object.values(gMap).reduce((s, g) => s + g.amount, 0) || 1;
+        sourceItems = Object.values(gMap)
+          .filter(g => g.amount > 0)
+          .sort((a, b) => b.amount - a.amount)
+          .map(g => ({
+            ...g,
+            label: g.label + ' (' + g.others_accounts.length + ')',
+            amount: Math.round(g.amount * 100) / 100,
+            pct: Math.round((g.amount / gTot) * 1000) / 10
+          }));
+      }
+
+      const total = sourceItems.reduce((s, r) => s + (Number(r.amount) || 0), 0);
       if (total <= 0) {
         el.innerHTML = '<div style="color:var(--text-muted);font-size:0.84rem;">No data available.</div>';
         return;
       }
 
-      let slices = items.slice();
-      if (slices.length > 8) {
-        const head = slices.slice(0, 7);
-        const tail = slices.slice(7);
-        const tailAmt = tail.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-        head.push({
-          account: '',
-          others_accounts: tail.map(r => r.account).filter(Boolean),
-          label: 'Others (' + tail.length + ')',
-          amount: Math.round(tailAmt * 100) / 100,
-          pct: Math.round((tailAmt / total) * 1000) / 10,
-          is_others: true
+      let slices = sourceItems.slice();
+      if (!useGroupMode && slices.length > 8) {
+        const MIN_PCT = 2.0;
+        const MAX_SLICES = 12;
+        const head = [];
+        const tail = [];
+        slices.forEach(s => {
+          const pct = (Number(s.amount) || 0) / total * 100;
+          if ((head.length < 7 || pct >= MIN_PCT) && head.length < MAX_SLICES) {
+            head.push(s);
+          } else {
+            tail.push(s);
+          }
         });
-        slices = head;
+        if (tail.length === 1) {
+          head.push(tail[0]);
+          slices = head;
+        } else if (tail.length > 1) {
+          const tailAmt = tail.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+          head.push({
+            account: '',
+            others_accounts: tail.map(r => r.account).filter(Boolean),
+            label: 'Others (' + tail.length + ')',
+            amount: Math.round(tailAmt * 100) / 100,
+            pct: Math.round((tailAmt / total) * 1000) / 10,
+            is_others: true
+          });
+          slices = head;
+        }
       }
 
       const cx = 90, cy = 90, R = 76, r = 46;
@@ -6581,7 +6637,28 @@ function _hasRuleForLog(log) {
       window.dispatchEvent(new Event('resize'));
     }
 
+    let iePieGroupMode = (function () {
+      try { return localStorage.getItem('family_erp_ie_pie_group_mode') === 'account' ? 'account' : 'group'; } catch (e) { return 'group'; }
+    })();
+    function _syncIePieGroupModeUI() {
+      document.querySelectorAll('[data-pie-group-mode]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.pieGroupMode === iePieGroupMode);
+      });
+    }
+    function setIePieGroupMode(mode) {
+      iePieGroupMode = mode === 'group' ? 'group' : 'account';
+      try { localStorage.setItem('family_erp_ie_pie_group_mode', iePieGroupMode); } catch (e) {}
+      _syncIePieGroupModeUI();
+      if (typeof _lastIePieArgs !== 'undefined' && _lastIePieArgs) {
+        renderIeCategoryPies(_lastIePieArgs.inc, _lastIePieArgs.exp, _lastIePieArgs.lbl, _lastIePieArgs.mo);
+      } else {
+        renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
+      }
+    }
+    let _lastIePieArgs = null;
     function renderIeCategoryPies(incomeCats, expenseCats, periodLabel, activeMonth) {
+      _lastIePieArgs = { inc: incomeCats, exp: expenseCats, lbl: periodLabel, mo: activeMonth };
+      _syncIePieGroupModeUI();
       activePieMonth = activeMonth || '';
       const displayPeriod = periodLabel || 'All Period';
       ['ie-pie-period-badge', 'tx-pie-period-badge'].forEach(id => {
