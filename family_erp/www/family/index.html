@@ -6515,11 +6515,12 @@ function _hasRuleForLog(log) {
       if (!useGroupMode && !isExpandedSubPie && slices.length > 8) {
         const MIN_PCT = 2.0;
         const MAX_SLICES = 12;
+        const PINNED_LABELS = new Set(['Ibbu Pocket Money']);
         const head = [];
         const tail = [];
         slices.forEach(s => {
           const pct = (Number(s.amount) || 0) / total * 100;
-          if ((head.length < 7 || pct >= MIN_PCT) && head.length < MAX_SLICES) {
+          if (PINNED_LABELS.has(s.label) || ((head.length < 7 || pct >= MIN_PCT) && head.length < MAX_SLICES)) {
             head.push(s);
           } else {
             tail.push(s);
