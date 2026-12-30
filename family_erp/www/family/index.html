@@ -26,7 +26,7 @@
     })();
   </script>
   <link rel="stylesheet" href="/assets/frappe/css/frappe-web.css">
-  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=27">
+  <link rel="stylesheet" href="/assets/family_erp/css/portal.css?v=28">
 </head>
 <body>
   <div id="portal-offline-banner" class="offline-banner" role="status" aria-live="polite" style="display:none;">You're offline &mdash; showing cached view. Changes require a connection.</div>
@@ -11771,6 +11771,7 @@ function _hasRuleForLog(log) {
       if (at === 'match_credit_card_due') return { text: 'Match CC Due' + (av ? ' (±₹' + av + ')' : ''), cls: 'action' };
       if (at === 'set_destination_account') return { text: 'To -> ' + av, cls: 'action' };
       if (at === 'set_source_account') return { text: 'From -> ' + av, cls: 'action' };
+      if (at === 'set_source_or_destination_account') return { text: 'From/To -> ' + av, cls: 'action' };
       if (at === 'add_tag') return { text: '+Tag: ' + av, cls: 'action' };
       if (at === 'remove_all_tags') return { text: 'Clear Tags', cls: 'action' };
       if (at === 'set_description') return { text: 'Desc = ' + av, cls: 'action' };
@@ -12204,6 +12205,7 @@ function _hasRuleForLog(log) {
     const RULE_ACTION_TYPES = [
       { value: 'set_destination_account', label: 'Set Destination Account' },
       { value: 'set_source_account', label: 'Set Source Account' },
+      { value: 'set_source_or_destination_account', label: 'Set Source or Destination Account' },
       { value: 'convert_transfer', label: 'Convert to Transfer' },
       { value: 'match_credit_card_due', label: 'Match Credit Card Due (Auto-Transfer)' },
       { value: 'add_tag', label: 'Add Tag' },
@@ -12334,7 +12336,7 @@ function _hasRuleForLog(log) {
               ? /skip|dedup/i
               : (primaryAct === 'convert_transfer'
                 ? /transfer/i
-                : ((primaryAct === 'set_destination_account' || primaryAct === 'set_source_account') ? /categor|account/i : null));
+                : ((primaryAct === 'set_destination_account' || primaryAct === 'set_source_account' || primaryAct === 'set_source_or_destination_account') ? /categor|account/i : null));
             const matched = pattern && rulesGroupsCache.find(g => pattern.test(g.title || g.name || ''));
             chosenGroup = matched ? matched.name : rulesGroupsCache[0].name;
           } else {
@@ -12677,7 +12679,7 @@ function _hasRuleForLog(log) {
     }
 
     function _actionValueListAttr(at) {
-      if (at === 'set_destination_account' || at === 'set_source_account' || at === 'convert_transfer') return 'rule-accounts-datalist';
+      if (at === 'set_destination_account' || at === 'set_source_account' || at === 'set_source_or_destination_account' || at === 'convert_transfer') return 'rule-accounts-datalist';
       return '';
     }
 
@@ -13493,6 +13495,81 @@ function _hasRuleForLog(log) {
         el.innerHTML = '<p style="color:red;">Failed to load TNEB readings.</p>';
       }
     }
+
+    // Make all portal modals draggable by their header so users can inspect underlying rows.
+    (function initDraggableModals() {
+      let dragState = null;
+
+      document.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || window.innerWidth <= 768) return;
+        const header = e.target.closest('.modal-header');
+        if (!header) return;
+        if (e.target.closest('button, a, input, select, textarea, label')) return;
+        const dialog = header.closest('.modal-dialog');
+        if (!dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        const curX = parseFloat(dialog.dataset.dragX || '0') || 0;
+        const curY = parseFloat(dialog.dataset.dragY || '0') || 0;
+        dragState = {
+          dialog,
+          startX: e.clientX,
+          startY: e.clientY,
+          originX: curX,
+          originY: curY,
+          minDX: -(rect.right - 80),
+          maxDX: window.innerWidth - rect.left - 80,
+          minDY: -(rect.top - 8),
+          maxDY: window.innerHeight - rect.top - 48,
+        };
+        dialog.classList.add('is-dragging');
+        e.preventDefault();
+      });
+
+      document.addEventListener('pointermove', (e) => {
+        if (!dragState) return;
+        const dx = Math.min(dragState.maxDX, Math.max(dragState.minDX, e.clientX - dragState.startX));
+        const dy = Math.min(dragState.maxDY, Math.max(dragState.minDY, e.clientY - dragState.startY));
+        const x = dragState.originX + dx;
+        const y = dragState.originY + dy;
+        dragState.dialog.dataset.dragX = String(x);
+        dragState.dialog.dataset.dragY = String(y);
+        dragState.dialog.style.transform = `translate(${x}px, ${y}px)`;
+      });
+
+      const endDrag = () => {
+        if (!dragState) return;
+        dragState.dialog.classList.remove('is-dragging');
+        dragState = null;
+      };
+      document.addEventListener('pointerup', endDrag);
+      document.addEventListener('pointercancel', endDrag);
+
+      // Double-click modal header to re-center
+      document.addEventListener('dblclick', (e) => {
+        const header = e.target.closest('.modal-header');
+        if (!header || e.target.closest('button, a, input, select, textarea')) return;
+        const dialog = header.closest('.modal-dialog');
+        if (!dialog) return;
+        dialog.dataset.dragX = '0';
+        dialog.dataset.dragY = '0';
+        dialog.style.transform = '';
+      });
+
+      // Reset position whenever a modal backdrop closes
+      const obs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          if (m.type === 'attributes' && m.attributeName === 'class' && m.target.classList && m.target.classList.contains('modal-backdrop') && !m.target.classList.contains('open')) {
+            const dlg = m.target.querySelector('.modal-dialog');
+            if (dlg && (dlg.dataset.dragX || dlg.dataset.dragY)) {
+              dlg.dataset.dragX = '0';
+              dlg.dataset.dragY = '0';
+              dlg.style.transform = '';
+            }
+          }
+        }
+      });
+      obs.observe(document.body, { attributes: true, attributeFilter: ['class'], subtree: true });
+    })();
   </script>
   <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
   <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>

@@ -1453,7 +1453,7 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.55);
+  background: rgba(15, 23, 42, 0.22);
   z-index: 1000;
   align-items: center;
   justify-content: center;
@@ -1470,12 +1470,23 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
   padding: 1.35rem;
   box-shadow: 0 20px 25px -5px rgba(0,0,0,0.18);
 }
+.modal-dialog.is-dragging {
+  will-change: transform;
+  box-shadow: 0 25px 50px -12px rgba(0,0,0,0.32);
+}
 .modal-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 1rem;
+  cursor: grab;
+  user-select: none;
 }
+.modal-header:active { cursor: grabbing; }
+.modal-header button,
+.modal-header a,
+.modal-header input,
+.modal-header select { cursor: pointer; }
 .form-field {
   margin-bottom: 0.85rem;
 }

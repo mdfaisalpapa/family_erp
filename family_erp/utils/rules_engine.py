@@ -331,6 +331,35 @@ def _apply_rule_actions(rule, payload):
 			payload["source_account"] = a_val
 		elif a_type == "set_destination_account":
 			payload["destination_account"] = a_val
+		elif a_type == "set_source_or_destination_account":
+			if a_val:
+				cur_src = str(payload.get("source_account") or "").strip()
+				cur_dst = str(payload.get("destination_account") or "").strip()
+				cur_src_l = cur_src.lower()
+				cur_dst_l = cur_dst.lower()
+				matched_acct_vals = set()
+				for tr in rule.get("triggers") or []:
+					tt = (tr.get("trigger_type") or "").strip()
+					if tt in _ACCOUNT_TRIGGER_TYPES and not cint(tr.get("negated")):
+						raw_tv = "" if tr.get("trigger_value") is None else str(tr.get("trigger_value"))
+						for tok in raw_tv.split("|"):
+							clean_tok = tok.strip().lower()
+							if clean_tok:
+								matched_acct_vals.add(clean_tok)
+				if cur_src_l and cur_src_l in matched_acct_vals:
+					payload["source_account"] = a_val
+				elif cur_dst_l and cur_dst_l in matched_acct_vals:
+					payload["destination_account"] = a_val
+				elif "uncategorized" in cur_src_l:
+					payload["source_account"] = a_val
+				elif "uncategorized" in cur_dst_l:
+					payload["destination_account"] = a_val
+				else:
+					orig_type = str(payload.get("transaction_type") or "").strip().lower()
+					if orig_type in ("income", "deposit"):
+						payload["source_account"] = a_val
+					else:
+						payload["destination_account"] = a_val
 		elif a_type == "convert_transfer":
 			orig_type = str(payload.get("transaction_type") or "").strip().lower()
 			payload["transaction_type"] = "Transfer"
@@ -443,6 +472,7 @@ _ACCOUNT_TRIGGER_TYPES = {"source_account_is", "destination_account_is", "source
 _CONFLICT_ACTION_TYPES = {
 	"set_destination_account",
 	"set_source_account",
+	"set_source_or_destination_account",
 	"convert_transfer",
 	"match_credit_card_due",
 	"set_description",
@@ -667,8 +697,9 @@ def _actions_conflict(r1, r2):
 	if ("skip_transaction" in map1) != ("skip_transaction" in map2) and (map1 and map2):
 		return True
 
-	if ("convert_transfer" in map1 and ("set_destination_account" in map2 or "set_source_account" in map2)) or (
-		"convert_transfer" in map2 and ("set_destination_account" in map1 or "set_source_account" in map1)
+	_set_acct_actions = ("set_destination_account", "set_source_account", "set_source_or_destination_account")
+	if ("convert_transfer" in map1 and any(k in map2 for k in _set_acct_actions)) or (
+		"convert_transfer" in map2 and any(k in map1 for k in _set_acct_actions)
 	):
 		return True
 
