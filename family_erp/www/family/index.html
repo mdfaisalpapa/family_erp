@@ -6012,6 +6012,10 @@ function _hasRuleForLog(log) {
         renderMonthlyTrend(data.monthly_trend || []);
         if (!monthlyTrendCache.length) {
           renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
+        } else if (window._pendingRestoredIePeriod && window._pendingRestoredIePeriod !== 'all') {
+          const restoredPeriod = window._pendingRestoredIePeriod;
+          window._pendingRestoredIePeriod = '';
+          applyIeDrilldownPeriod(restoredPeriod);
         }
         renderWeeklyBars(data.weekly_expenses || []);
         renderCalendar(month, data.calendar_days || []);
@@ -6753,6 +6757,8 @@ function _hasRuleForLog(log) {
     function saveTxFilterState() {
       try {
         const co = (typeof PORTAL_COMPANY !== 'undefined' && PORTAL_COMPANY) ? PORTAL_COMPANY : 'default';
+        const periodSel = document.getElementById('ie-drilldown-period-select');
+        const titleEl = document.getElementById('ie-drilldown-tx-title');
         const payload = {
           txTypeFilter: txTypeFilter || '',
           txTypeFilters: Array.isArray(txTypeFilters) ? txTypeFilters : [],
@@ -6765,7 +6771,11 @@ function _hasRuleForLog(log) {
           from_date: document.getElementById('tx-from-date')?.value || '',
           to_date: document.getElementById('tx-to-date')?.value || '',
           search: document.getElementById('tx-search')?.value || '',
-          txSearchMode: txSearchMode || 'or'
+          txSearchMode: txSearchMode || 'or',
+          iePeriod: periodSel ? periodSel.value : 'all',
+          iePieMonth: (typeof activePieMonth !== 'undefined' && activePieMonth) ? activePieMonth : '',
+          ieDrilldownTitle: titleEl ? titleEl.textContent : '',
+          ieTagBreakdownCtx: (typeof _tagBreakdownContext !== 'undefined' && _tagBreakdownContext) ? _tagBreakdownContext : null
         };
         localStorage.setItem(`${TX_FILTER_STORAGE_KEY}::${co}`, JSON.stringify(payload));
       } catch (e) {}
@@ -6784,6 +6794,14 @@ function _hasRuleForLog(log) {
         txSelectedTags = Array.isArray(st.txSelectedTags) ? st.txSelectedTags : [];
         if (typeof txTagMode !== 'undefined') txTagMode = (st.txTagMode === 'and') ? 'and' : 'or';
         window._txNeedsReviewOnly = Boolean(st.needsReviewOnly);
+        const nrBtn = document.getElementById('tx-needs-review-btn');
+        if (nrBtn) {
+          nrBtn.classList.toggle('btn-primary', window._txNeedsReviewOnly);
+          nrBtn.classList.toggle('btn-outline', !window._txNeedsReviewOnly);
+          nrBtn.textContent = window._txNeedsReviewOnly ? 'Needs Review ✓' : 'Needs Review';
+        }
+        const markAllBtn = document.getElementById('tx-mark-all-reviewed-btn');
+        if (markAllBtn) markAllBtn.style.display = window._txNeedsReviewOnly ? 'inline-flex' : 'none';
         const fEl = document.getElementById('tx-from-date');
         const tEl = document.getElementById('tx-to-date');
         const sEl = document.getElementById('tx-search');
@@ -6791,6 +6809,17 @@ function _hasRuleForLog(log) {
         if (tEl && typeof st.to_date === 'string') tEl.value = st.to_date;
         if (sEl && typeof st.search === 'string') sEl.value = st.search;
         txSearchMode = (st.txSearchMode === 'and') ? 'and' : 'or';
+        const periodSel = document.getElementById('ie-drilldown-period-select');
+        if (periodSel && typeof st.iePeriod === 'string' && st.iePeriod) {
+          periodSel.value = st.iePeriod;
+        }
+        if (typeof st.iePieMonth === 'string') activePieMonth = st.iePieMonth;
+        const titleEl = document.getElementById('ie-drilldown-tx-title');
+        if (titleEl && typeof st.ieDrilldownTitle === 'string' && st.ieDrilldownTitle) {
+          titleEl.textContent = st.ieDrilldownTitle;
+        }
+        window._pendingRestoredIePeriod = (typeof st.iePeriod === 'string' && st.iePeriod) ? st.iePeriod : '';
+        window._pendingRestoredTagCtx = (st.ieTagBreakdownCtx && typeof st.ieTagBreakdownCtx === 'object') ? st.ieTagBreakdownCtx : null;
         _syncTxSearchModeBtn();
         _syncTxTypePillsUI();
         _syncTxAcctFilterUI();
@@ -6871,8 +6900,21 @@ function _hasRuleForLog(log) {
       return curPeriod;
     }
 
+    function _resetNeedsReviewForDrilldown() {
+      window._txNeedsReviewOnly = false;
+      const nrBtn = document.getElementById('tx-needs-review-btn');
+      if (nrBtn) {
+        nrBtn.classList.remove('btn-primary');
+        nrBtn.classList.add('btn-outline');
+        nrBtn.textContent = 'Needs Review';
+      }
+      const markAllBtn = document.getElementById('tx-mark-all-reviewed-btn');
+      if (markAllBtn) markAllBtn.style.display = 'none';
+    }
+
     function drillDownCategoryTransactions(accountName, label, txType, monthStr) {
       if (!accountName) return;
+      _resetNeedsReviewForDrilldown();
       txAccountFilter = accountName;
       txAccountsFilter = [];
       txAccountLabel = label || accountName;
@@ -6897,6 +6939,7 @@ function _hasRuleForLog(log) {
     function drillDownOthersTransactions(accountsList, label, txType, monthStr) {
       const accts = Array.isArray(accountsList) ? accountsList.filter(Boolean) : [];
       if (!accts.length) return;
+      _resetNeedsReviewForDrilldown();
       txAccountFilter = '';
       txAccountsFilter = accts;
       txAccountLabel = label || ('Others (' + accts.length + ')');
@@ -6962,8 +7005,29 @@ function _hasRuleForLog(log) {
     function drillDownCategoryTagCombo(tagsList, tagLabel) {
       const list = Array.isArray(tagsList) ? tagsList.filter(Boolean) : [];
       if (!list.length) return;
+      _resetNeedsReviewForDrilldown();
+      const searchEl = document.getElementById('tx-search');
+      if (searchEl) searchEl.value = '';
       txSelectedTags = list;
       txTagMode = list.length > 1 ? 'and' : 'or';
+      if (_tagBreakdownContext) {
+        const ctx = _tagBreakdownContext;
+        if (ctx.account) {
+          txAccountFilter = ctx.account;
+          txAccountsFilter = [];
+          txAccountLabel = ctx.label || ctx.account;
+        } else if (Array.isArray(ctx.accountsList) && ctx.accountsList.length) {
+          txAccountFilter = '';
+          txAccountsFilter = ctx.accountsList.slice();
+          txAccountLabel = ctx.label || ('Others (' + ctx.accountsList.length + ')');
+        }
+        if (ctx.txType) {
+          txTypeFilter = ctx.txType;
+          txTypeFilters = [ctx.txType];
+        }
+        _syncTxTypePillsUI();
+        _syncTxAcctFilterUI();
+      }
       if (typeof _syncTxTagFilterUI === 'function') _syncTxTagFilterUI();
       const clearBtn = document.getElementById('ie-tag-clear-btn');
       if (clearBtn) clearBtn.style.display = 'inline-flex';
@@ -13163,6 +13227,11 @@ function _hasRuleForLog(log) {
       loadBudgets();
       restoreTxFilterState();
       loadTransactions(false);
+      if (window._pendingRestoredTagCtx) {
+        const ctx = window._pendingRestoredTagCtx;
+        window._pendingRestoredTagCtx = null;
+        loadCategoryTagBreakdown(ctx.account || '', ctx.accountsList || [], ctx.label || ctx.account || 'Category', ctx.txType || 'Expense', ctx.monthStr || '');
+      }
       syncBsToggleAllLabel();
       syncIeToggleAllLabel();
       _checkLedgerVersion(true);

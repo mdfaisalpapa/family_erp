@@ -138,22 +138,50 @@
         if (od && (!oldestOrderDate || od < oldestOrderDate)) oldestOrderDate = od;
       }
 
-      const itemLinks = Array.from(
-        card.querySelectorAll("a[href*='/dp/'], a[href*='/gp/product/'], .yohtmlc-product-title")
-      )
-        .map((a) => (a.innerText || "").trim())
-        .filter(Boolean);
-      const items = [...new Set(itemLinks)].join("; ").slice(0, 120);
-      const shipEl = card.querySelector(".yohtmlc-recipient, [data-a-popover*='ship'], [data-a-popover]");
-      const shipMatch = text.match(/Ship\s*to\s*[:\n]\s*([^\n]+)/i);
+      const extractItemsFromEl = (el) => {
+        if (!el) return [];
+        const links = Array.from(
+          el.querySelectorAll(
+            "a[href*='/dp/'], a[href*='/gp/product/'], .yohtmlc-product-title, [class*='product-title'], [class*='item-title']"
+          )
+        )
+          .map((a) => (a.innerText || "").trim())
+          .filter((t) => t && t.length > 2);
+        if (links.length) return [...new Set(links)];
+        const imgAlts = Array.from(el.querySelectorAll("img[alt]"))
+          .map((img) => (img.getAttribute("alt") || "").trim())
+          .filter((t) => t.length > 8 && !/^(amazon|order|image|product image|logo|prime|badge|return|track)/i.test(t));
+        return [...new Set(imgAlts)];
+      };
+
+      let searchRoot = card;
+      let itemLinks = extractItemsFromEl(searchRoot);
+      // If fallback grabbed only the order header div, walk up up to 3 levels to find the full card
+      for (let up = 0; !itemLinks.length && up < 3 && searchRoot.parentElement; up++) {
+        const parent = searchRoot.parentElement;
+        const pText = (parent.innerText || "").trim();
+        if (pText.length > 5000) break;
+        const parentIds = pText.match(/\b\d{3}-\d{7}-\d{7}\b/g) || [];
+        if (new Set(parentIds).size > 1) break;
+        searchRoot = parent;
+        itemLinks = extractItemsFromEl(searchRoot);
+      }
+
+      const items = itemLinks.join("; ").slice(0, 120);
+      const shipSourceText = (searchRoot.innerText || text).trim();
+      const shipEl = searchRoot.querySelector(".yohtmlc-recipient, [data-a-popover*='ship'], [data-a-popover]");
+      const shipMatch = shipSourceText.match(/Ship\s*to\s*[:\n]\s*([^\n]+)/i);
       const popoverAttr = (shipEl && shipEl.getAttribute("data-a-popover")) || "";
       const baseShip = ((shipEl && shipEl.innerText) || (shipMatch && shipMatch[1]) || "").trim();
-      const pinMatch = (popoverAttr + " " + baseShip + " " + text).match(/\b([1-9]\d{5})\b/);
+      const pinMatch = (popoverAttr + " " + baseShip + " " + shipSourceText).match(/\b([1-9]\d{5})\b/);
       const ship_to = pinMatch ? `SHIP TO:${pinMatch[1]}` : baseShip.replace(/^SHIP\s*TO\s*/i, "").trim().slice(0, 60);
 
+      const prev = ordersMap[idMatch] || {};
+      const prevItems = (prev.items || "").trim();
+      const finalItems = items || (prevItems && prevItems !== "Amazon Order" ? prevItems : "Amazon Order");
       ordersMap[idMatch] = {
-        items: items || "Amazon Order",
-        ship_to,
+        items: finalItems,
+        ship_to: ship_to || prev.ship_to || "",
         updated_at: localTodayIso(),
       };
       added++;
