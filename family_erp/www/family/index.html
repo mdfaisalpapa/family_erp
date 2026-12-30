@@ -780,6 +780,7 @@
             <div class="ie-pie-tabs" role="tablist" aria-label="Category breakdown type">
               <button type="button" class="ie-pie-tab-btn active" role="tab" aria-selected="true" data-pie-scope="ie" data-pie-tab="income" onclick="switchPieChartTab('ie', 'income')">Income</button>
               <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="ie" data-pie-tab="expense" onclick="switchPieChartTab('ie', 'expense')">Expenditure</button>
+              <button type="button" class="ie-pie-tab-btn" role="tab" aria-selected="false" data-pie-scope="ie" data-pie-tab="taxes" onclick="switchPieChartTab('ie', 'taxes')">Taxes &amp; Interest</button>
             </div>
             <div style="display:flex;gap:0.35rem;align-items:center;" aria-label="Category grouping mode">
               <button type="button" class="pill-btn active" data-pie-group-mode="account" style="padding:0.2rem 0.6rem;font-size:0.74rem;" onclick="setIePieGroupMode('account')">By Account</button>
@@ -794,6 +795,11 @@
           <div class="ie-pie-panel" data-pie-scope="ie" data-pie-panel="expense" hidden>
             <div id="ie-expense-pie">
               <div style="color: var(--text-muted); font-size: 0.84rem;">Loading expenditure breakdown...</div>
+            </div>
+          </div>
+          <div class="ie-pie-panel" data-pie-scope="ie" data-pie-panel="taxes" hidden>
+            <div id="ie-taxes-pie">
+              <div style="color: var(--text-muted); font-size: 0.84rem;">Loading taxes &amp; interest breakdown...</div>
             </div>
           </div>
         </div>
@@ -6459,7 +6465,7 @@ function _hasRuleForLog(log) {
       }
 
       let sourceItems = items.slice();
-      const useGroupMode = (typeof iePieGroupMode !== 'undefined' && iePieGroupMode === 'group' && txType === 'Expense');
+      const useGroupMode = (typeof iePieGroupMode !== 'undefined' && iePieGroupMode === 'group' && txType === 'Expense' && containerId !== 'ie-taxes-pie');
       if (useGroupMode) {
         const gMap = {};
         sourceItems.forEach(r => {
@@ -6613,12 +6619,15 @@ function _hasRuleForLog(log) {
       document.querySelectorAll('.ie-pie-panel[data-pie-scope="' + scope + '"]').forEach(panel => {
         panel.hidden = panel.dataset.piePanel !== tabKey;
       });
-      if (scope === 'ie' && !skipReload && (tabKey === 'income' || tabKey === 'expense')) {
+      if (scope === 'ie' && !skipReload && (tabKey === 'income' || tabKey === 'expense' || tabKey === 'taxes')) {
         const wantType = tabKey === 'income' ? 'Income' : 'Expense';
-        const wantLabel = tabKey === 'income' ? 'Income' : 'Expenditure';
+        const wantLabel = tabKey === 'income' ? 'Income' : (tabKey === 'taxes' ? 'Taxes & Interest' : 'Expenditure');
+        const taxAccts = (tabKey === 'taxes' && _lastIePieArgs && Array.isArray(_lastIePieArgs.exp))
+          ? _lastIePieArgs.exp.filter(r => IE_TAX_INTEREST_LABELS.has(r.label)).map(r => r.account).filter(Boolean)
+          : [];
         txAccountFilter = '';
-        txAccountsFilter = [];
-        txAccountLabel = '';
+        txAccountsFilter = tabKey === 'taxes' ? taxAccts : [];
+        txAccountLabel = tabKey === 'taxes' ? 'Taxes & Interest' : '';
         txSelectedTags = [];
         txTypeFilter = wantType;
         txTypeFilters = [wantType];
@@ -6655,6 +6664,7 @@ function _hasRuleForLog(log) {
         renderIeCategoryPies(overallIncomeCats, overallExpenseCats, 'All Period', '');
       }
     }
+    const IE_TAX_INTEREST_LABELS = new Set(['Income Tax', 'Interest Expense', 'Taxes']);
     let _lastIePieArgs = null;
     function renderIeCategoryPies(incomeCats, expenseCats, periodLabel, activeMonth) {
       _lastIePieArgs = { inc: incomeCats, exp: expenseCats, lbl: periodLabel, mo: activeMonth };
@@ -6673,10 +6683,15 @@ function _hasRuleForLog(log) {
         }
       });
 
+      const allExp = Array.isArray(expenseCats) ? expenseCats : [];
+      const livingExpenseCats = allExp.filter(r => !IE_TAX_INTEREST_LABELS.has(r.label));
+      const taxInterestCats = allExp.filter(r => IE_TAX_INTEREST_LABELS.has(r.label));
+
       _renderSinglePie('ie-income-pie', incomeCats, 'Income', IE_INC_COLORS, activePieMonth);
       _renderSinglePie('tx-income-pie', incomeCats, 'Income', IE_INC_COLORS, activePieMonth);
-      _renderSinglePie('ie-expense-pie', expenseCats, 'Expense', IE_EXP_COLORS, activePieMonth);
-      _renderSinglePie('tx-expense-pie', expenseCats, 'Expense', IE_EXP_COLORS, activePieMonth);
+      _renderSinglePie('ie-expense-pie', livingExpenseCats, 'Expense', IE_EXP_COLORS, activePieMonth);
+      _renderSinglePie('tx-expense-pie', livingExpenseCats, 'Expense', IE_EXP_COLORS, activePieMonth);
+      _renderSinglePie('ie-taxes-pie', taxInterestCats, 'Expense', IE_EXP_COLORS, activePieMonth);
     }
 
     function resetPiePeriodToAll() {
