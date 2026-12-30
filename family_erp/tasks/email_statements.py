@@ -2234,12 +2234,24 @@ def run_hybrid_auto_import(company, log_name=None, dry_run=False, force=False):
                     frappe.db.rollback(save_point=sp)
                     stats["held_needs_category"] += 1
                     continue
+                actually_uncat = False
                 if is_uncat:
-                    row.db_set("suggested_account", row.suggested_account, update_modified=False)
                     je_name = _resolve_je_for_ref(ref_doctype, ref_name)
                     if je_name:
-                        DocTags("Journal Entry").add(je_name, "Needs Categorization")
-                imp_note = "Auto-imported (Needs Categorization)" if is_uncat else "Auto-imported"
+                        je_accts = frappe.get_all(
+                            "Journal Entry Account",
+                            filters={"parent": je_name},
+                            pluck="account",
+                        )
+                        actually_uncat = any(
+                            "uncategorized" in (a or "").lower() or "general expense" in (a or "").lower()
+                            for a in je_accts
+                        )
+                        if actually_uncat:
+                            DocTags("Journal Entry").add(je_name, "Needs Categorization")
+                    if actually_uncat:
+                        row.db_set("suggested_account", row.suggested_account, update_modified=False)
+                imp_note = "Auto-imported (Needs Categorization)" if actually_uncat else "Auto-imported"
                 row.db_set(
                     {
                         "stage_status": "Imported",
@@ -2249,7 +2261,7 @@ def run_hybrid_auto_import(company, log_name=None, dry_run=False, force=False):
                     update_modified=False,
                 )
                 changed_any = True
-                if is_uncat:
+                if actually_uncat:
                     stats["imported_uncategorized"] += 1
                 else:
                     stats["imported_direct"] += 1
