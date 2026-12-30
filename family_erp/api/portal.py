@@ -709,7 +709,7 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 	for cat in top_categories:
 		cat["amount"] = flt(cat["amount"], 2)
 
-	# 5b. Full Income & Expenditure category breakdown for interactive pie charts
+	# 5b. Full Income & Expenditure category breakdown for interactive pie charts ("All Period")
 	company_abbr = frappe.db.get_value("Company", company, "abbr") or ""
 	abbr_suffix = f" - {company_abbr}" if company_abbr else ""
 	cat_rows = frappe.db.sql(
@@ -733,13 +733,12 @@ def get_dashboard_data(from_date=None, to_date=None, month=None):
 			AND gle.is_cancelled = 0
 			AND gle.voucher_type != 'Period Closing Voucher'
 			AND acc.root_type IN ('Income', 'Expense')
-			AND gle.posting_date BETWEEN %(from_date)s AND %(to_date)s
 			AND gle.posting_date <= %(today_str)s
 		GROUP BY acc.name, acc.account_name, acc.root_type
 		HAVING amount > 0.01
 		ORDER BY amount DESC, acc.account_name ASC
 		''',
-		{"company": company, "from_date": from_date, "to_date": to_date, "today_str": today_str},
+		{"company": company, "today_str": today_str},
 		as_dict=True,
 	)
 
