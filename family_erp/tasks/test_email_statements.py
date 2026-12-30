@@ -524,6 +524,30 @@ class TestEmailStatements(unittest.TestCase):
         from family_erp.tasks.parsers.tx_alerts import _parse_alert_date
         self.assertEqual(_parse_alert_date("Order 99/99/2026 debited on 19/12/2026", fallback="2026-01-01"), "2026-12-19")
 
+    def test_has_possible_je_match_scopes_account_and_remark_refs(self):
+        from family_erp.tasks.email_statements import _has_possible_je_match
+
+        fake_db = MagicMock()
+        # Different ref embedded in user_remark -> NOT a duplicate
+        fake_db.sql.return_value = [frappe._dict({
+            "name": "ACC-JV-1",
+            "cheque_no": "",
+            "user_remark": "Cheque No.:633827772300 UPI/DR/633840018954/VINDHYA C",
+        })]
+        with patch("family_erp.tasks.email_statements.frappe.db", fake_db):
+            self.assertFalse(
+                _has_possible_je_match("Faisal Household", "2026-12-03", 50.0, "133674713489", target_account="Credit Card - HDFC TATA Neu - FH")
+            )
+            sql_called, params_called = fake_db.sql.call_args[0]
+            self.assertIn("tabJournal Entry Account", sql_called)
+            self.assertIn("Credit Card - HDFC TATA Neu - FH", params_called)
+
+        # Matching ref embedded in user_remark -> IS a duplicate
+        with patch("family_erp.tasks.email_statements.frappe.db", fake_db):
+            self.assertTrue(
+                _has_possible_je_match("Faisal Household", "2026-12-03", 50.0, "633840018954", target_account="Credit Card - HDFC TATA Neu - FH")
+            )
+
     def test_hdfc_debit_card_reversal_alert_narration(self):
         from family_erp.tasks.parsers.tx_alerts import parse_tx_alert_email
         body = (

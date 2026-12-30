@@ -566,8 +566,76 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
     return False
 
 
+def _auto_import_matched_alert_log(log_name):
+    """Auto-import Pending rows from a newly polled alert log that matched a rule and pass dup check."""
+    if not log_name or not frappe.db.exists("Email Statement Log", log_name):
+        return 0
+    log_doc = frappe.get_doc("Email Statement Log", log_name)
+    if log_doc.status not in ("Parsed", "Partial"):
+        return 0
+    imported = 0
+    changed_any = False
+    for idx, row in enumerate(log_doc.staged_rows or [], start=1):
+        if row.stage_status != "Pending":
+            continue
+        tgt = (row.target_account or log_doc.target_account or "").strip()
+        cat = (row.suggested_account or "").strip()
+        notes = row.notes or ""
+        if not tgt or not cat:
+            continue
+        if "uncategorized" in cat.lower() or "general expense" in cat.lower():
+            continue
+        if "Rule:" not in notes:
+            continue
+        if _has_possible_je_match(
+            log_doc.company,
+            row.tx_date,
+            row.amount,
+            getattr(row, "reference_no", ""),
+            target_account=tgt,
+        ):
+            continue
+        sp = f"auto_alert_imp_{idx}"
+        try:
+            frappe.db.savepoint(sp)
+            ref_doctype, ref_name = _create_ledger_entry_for_row(log_doc, row)
+            if ref_doctype in ("Skipped", "Unmatched"):
+                frappe.db.rollback(save_point=sp)
+                continue
+            row.db_set(
+                {
+                    "stage_status": "Imported",
+                    "imported_reference": f"{ref_doctype}: {ref_name}",
+                    "notes": _merge_row_note(row.notes, "Auto-imported")[:500],
+                },
+                update_modified=False,
+            )
+            imported += 1
+            changed_any = True
+        except Exception as exc:
+            frappe.db.rollback(save_point=sp)
+            frappe.log_error(
+                title=f"Alert auto-import failed: {log_name}",
+                message=f"{exc}\n{frappe.get_traceback()}",
+            )
+    if changed_any:
+        log_doc.reload()
+        total = len(log_doc.staged_rows or [])
+        imp_cnt = sum(1 for r in log_doc.staged_rows if r.stage_status == "Imported")
+        skip_cnt = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Skipped", "Duplicate"))
+        pend_cnt = sum(1 for r in log_doc.staged_rows if r.stage_status in ("Pending", "Error"))
+        new_status = "Imported" if (total and pend_cnt == 0 and imp_cnt > 0) else ("Partial" if imp_cnt > 0 else log_doc.status)
+        frappe.db.set_value(
+            "Email Statement Log",
+            log_doc.name,
+            {"status": new_status, "rows_imported": imp_cnt, "rows_skipped": skip_cnt},
+            update_modified=False,
+        )
+    return imported
+
+
 def poll_and_import_alerts(company=None):
-    """Hourly lightweight poller for attachment-free alert emails (GyFTR, tx alerts, balance alerts)."""
+    """Daily poller for attachment-free alert emails (GyFTR, tx alerts, balance alerts)."""
     inboxes = _resolve_company_inboxes(company=company)
     if not inboxes:
         return 0
@@ -610,11 +678,16 @@ def poll_and_import_alerts(company=None):
                 if rules and _match_rule(rules, msg):
                     continue
                 subj_txt = (msg.get("subject") or "").strip()
+                handled = False
                 if _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    handled = True
+                elif _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                    handled = True
+                if handled:
                     processed += 1
-                    continue
-                if _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
-                    processed += 1
+                    new_log = frappe.db.get_value("Email Statement Log", {"message_id": mid}, "name")
+                    if new_log:
+                        _auto_import_matched_alert_log(new_log)
             except Exception as exc:
                 frappe.db.rollback(save_point=sp_name)
                 frappe.log_error(
@@ -2017,9 +2090,29 @@ def _ensure_uncategorized_account(company, root_type):
     return acc.name
 
 
-def _has_possible_je_match(company, tx_date, amount, reference_no=""):
+_JE_REMARK_REF_RE = re.compile(
+    r"(?:UPI/(?:DR|CR)/|Cheque\s*No\.?\s*:?\s*|Ref(?:\s*No\.?|#)?\s*:?\s*)((?=[A-Z0-9]*\d)[A-Z0-9]{8,24})\b",
+    re.I,
+)
+
+
+def _extract_je_refs(cheque_no="", user_remark=""):
+    refs = set()
+    cno = (cheque_no or "").strip().lower()
+    if cno:
+        refs.add(cno)
+    for m in _JE_REMARK_REF_RE.finditer(user_remark or ""):
+        refs.add(m.group(1).strip().lower())
+    return refs
+
+
+def _has_possible_je_match(company, tx_date, amount, reference_no="", target_account=""):
     """Check if an existing submitted JE in company matches amount (±₹0.50) within ±2 days.
-    When both the staged row and the existing JE carry distinct non-empty references, treat them as distinct."""
+
+    Scopes to `target_account` when provided, and treats entries as distinct when both the
+    staged row and the existing JE carry non-empty references (from `cheque_no` or `user_remark`)
+    with no overlap.
+    """
     from frappe.utils import add_days
 
     if not tx_date or flt(amount) <= 0:
@@ -2028,19 +2121,31 @@ def _has_possible_je_match(company, tx_date, amount, reference_no=""):
     d_to = str(add_days(getdate(tx_date), 2))
     amt = flt(amount)
     row_ref = (reference_no or "").strip().lower()
+    acct = (target_account or "").strip()
+
+    acct_sql = ""
+    params = [company, d_from, d_to, amt]
+    if acct:
+        acct_sql = """AND EXISTS (
+            SELECT 1 FROM `tabJournal Entry Account` jea
+            WHERE jea.parent = je.name AND jea.account = %s
+        )"""
+        params.append(acct)
+
     hits = frappe.db.sql(
-        """SELECT je.name, COALESCE(je.cheque_no, '') AS cheque_no
+        f"""SELECT je.name, COALESCE(je.cheque_no, '') AS cheque_no, COALESCE(je.user_remark, '') AS user_remark
            FROM `tabJournal Entry` je
            WHERE je.company = %s AND je.docstatus = 1
              AND je.posting_date BETWEEN %s AND %s
              AND ABS(je.total_debit - %s) < 0.50
+             {acct_sql}
            LIMIT 20""",
-        (company, d_from, d_to, amt),
+        tuple(params),
         as_dict=True,
     )
     for h in hits:
-        je_ref = (h.cheque_no or "").strip().lower()
-        if row_ref and je_ref and row_ref != je_ref:
+        je_refs = _extract_je_refs(h.get("cheque_no"), h.get("user_remark"))
+        if row_ref and je_refs and row_ref not in je_refs:
             continue
         return True
     return False
@@ -2201,7 +2306,7 @@ def run_hybrid_auto_import(company, log_name=None, dry_run=False, force=False):
             if tx == "Transfer" and hold_transfers:
                 stats["held_transfer"] += 1
                 continue
-            if hold_possible and _has_possible_je_match(company, row.tx_date, row.amount, getattr(row, "reference_no", "")):
+            if hold_possible and _has_possible_je_match(company, row.tx_date, row.amount, getattr(row, "reference_no", ""), target_account=tgt):
                 stats["held_possible_match"] += 1
                 continue
 
