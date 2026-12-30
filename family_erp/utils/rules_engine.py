@@ -779,15 +779,49 @@ def _merge_pipe_values(existing_val, new_val):
 	return " | ".join(merged)
 
 
+_MERGE_STOPWORDS = {
+	"bank", "card", "credit", "debit", "funds", "from", "with", "your", "this",
+	"that", "payment", "transfer", "alert", "purchase", "expense", "income",
+	"refund", "india", "limited", "private", "chennai", "mumbai", "bangalore",
+	"hdfc", "icici", "axis", "sbi", "kotak", "canara", "union", "aubank",
+	"validhdfc", "okhdfcbank", "okaxis", "okicici", "oksbi", "paytm", "ybl", "ibl",
+	"upi", "neft", "imps", "rtgs", "nach", "pos", "atm", "txn", "ref", "info",
+}
+
+
+def _extract_merge_tokens(text):
+	out = set()
+	for tok in re.findall(r"[a-z0-9]{3,}", str(text or "").lower()):
+		if tok.isdigit() or tok in _MERGE_STOPWORDS:
+			continue
+		if len(tok) >= 4 or tok in {"brk", "ncl", "tneb", "lic", "sip", "nps", "ppf", "emi", "gpay"}:
+			out.add(tok)
+	return out
+
+
+def _trigger_account_set(trigs):
+	accts = set()
+	for t in (trigs or []):
+		if cint(t.get("negated")):
+			continue
+		tt = (t.get("trigger_type") or "").strip()
+		if tt in _ACCOUNT_TRIGGER_TYPES:
+			for part in str(t.get("trigger_value") or "").split("|"):
+				c = part.strip().lower()
+				if c:
+					accts.add(c)
+	return accts
+
+
 def find_mergeable_rules(candidate_rule, existing_rules, exclude_name=None):
 	"""
-	Finds existing rules with the exact same actions where adding a '|' value
-	to description_contains, source_account_is, or destination_account_is would suffice
-	instead of creating a brand-new rule.
+	Finds existing rules where adding a '|' value would suffice instead of creating
+	a brand-new rule:
+	  1. Exact-action matches (same actions & other triggers)
+	  2. Proactive similarity matches (shared meaningful description tokens and/or account)
+	     so the Rule Editor suggests extending existing rules even before an action is picked.
 	"""
 	cand_actions = _norm_actions_key(candidate_rule)
-	if not cand_actions or not cint(candidate_rule.get("match_all", 1)):
-		return []
 	cand_trigs = candidate_rule.get("triggers") or []
 	if not cand_trigs or any(cint(t.get("negated")) for t in cand_trigs):
 		return []
@@ -811,51 +845,106 @@ def find_mergeable_rules(candidate_rule, existing_rules, exclude_name=None):
 		return vals[0] if len(vals) == 1 and vals[0] else None
 
 	suggestions = []
-	for ex in (existing_rules or []):
-		ex_name = ex.get("name")
-		if exclude_name and ex_name == exclude_name:
-			continue
-		if not cint(ex.get("is_active", 1)) or not cint(ex.get("match_all", 1)):
-			continue
-		if _norm_actions_key(ex) != cand_actions:
-			continue
-		ex_trigs = ex.get("triggers") or []
-		if not ex_trigs or any(cint(t.get("negated")) for t in ex_trigs):
-			continue
+	suggested_names = set()
 
-		for field_type, label in (
-			("description_contains", "Description Contains"),
-			("source_account_is", "Source Account Is"),
-			("destination_account_is", "Destination Account Is"),
-			("source_or_destination_account_is", "Source or Destination Account Is"),
-		):
-			cand_v = _single_val(cand_trigs, field_type)
-			ex_v = _single_val(ex_trigs, field_type)
-			if not cand_v or not ex_v:
+	# Pass 1: exact same actions (original strict merge suggestion)
+	if cand_actions and cint(candidate_rule.get("match_all", 1)):
+		for ex in (existing_rules or []):
+			ex_name = ex.get("name")
+			if exclude_name and ex_name == exclude_name:
 				continue
-			if _sig(cand_trigs, field_type) != _sig(ex_trigs, field_type):
+			if not cint(ex.get("is_active", 1)) or not cint(ex.get("match_all", 1)):
 				continue
-			merged = _merge_pipe_values(ex_v, cand_v)
-			if merged.lower() == ex_v.lower():
-				# Existing rule already contains the exact token(s)
-				reason = f"Already covered by {label} (same actions)"
-			else:
-				reason = f"Same actions — extend {label} with '|' instead of creating a new rule"
-			suggestions.append(
-				{
-					"rule_name": ex_name,
-					"title": ex.get("title") or "",
-					"rule_group": ex.get("rule_group") or "",
-					"is_active": cint(ex.get("is_active", 1)),
-					"kind": "merge_suggestion",
-					"merge_field": field_type,
-					"existing_value": ex_v,
-					"suggested_value": merged,
-					"reason": reason,
-					"actions_summary": _actions_summary(ex),
-				}
-			)
-			break
+			if _norm_actions_key(ex) != cand_actions:
+				continue
+			ex_trigs = ex.get("triggers") or []
+			if not ex_trigs or any(cint(t.get("negated")) for t in ex_trigs):
+				continue
+
+			for field_type, label in (
+				("description_contains", "Description Contains"),
+				("source_account_is", "Source Account Is"),
+				("destination_account_is", "Destination Account Is"),
+				("source_or_destination_account_is", "Source or Destination Account Is"),
+			):
+				cand_v = _single_val(cand_trigs, field_type)
+				ex_v = _single_val(ex_trigs, field_type)
+				if not cand_v or not ex_v:
+					continue
+				if _sig(cand_trigs, field_type) != _sig(ex_trigs, field_type):
+					continue
+				merged = _merge_pipe_values(ex_v, cand_v)
+				if merged.lower() == ex_v.lower():
+					reason = f"Already covered by {label} (same actions)"
+				else:
+					reason = f"Same actions — extend {label} with '|' instead of creating a new rule"
+				suggestions.append(
+					{
+						"rule_name": ex_name,
+						"title": ex.get("title") or "",
+						"rule_group": ex.get("rule_group") or "",
+						"is_active": cint(ex.get("is_active", 1)),
+						"kind": "merge_suggestion",
+						"merge_field": field_type,
+						"existing_value": ex_v,
+						"suggested_value": merged,
+						"reason": reason,
+						"actions_summary": _actions_summary(ex),
+					}
+				)
+				suggested_names.add(ex_name)
+				break
+
+	# Pass 2: proactive similarity match on description tokens + optional account overlap
+	cand_desc = _single_val(cand_trigs, "description_contains")
+	if cand_desc:
+		cand_tokens = _extract_merge_tokens(cand_desc)
+		cand_accts = _trigger_account_set(cand_trigs)
+		fuzzy = []
+		if cand_tokens:
+			for ex in (existing_rules or []):
+				ex_name = ex.get("name")
+				if (exclude_name and ex_name == exclude_name) or ex_name in suggested_names:
+					continue
+				if not cint(ex.get("is_active", 1)):
+					continue
+				ex_trigs = ex.get("triggers") or []
+				ex_desc = _single_val(ex_trigs, "description_contains")
+				if not ex_desc:
+					continue
+				ex_tokens = _extract_merge_tokens(ex_desc)
+				shared = sorted(cand_tokens & ex_tokens)
+				if not shared:
+					continue
+				ex_accts = _trigger_account_set(ex_trigs)
+				acct_overlap = bool(cand_accts and ex_accts and (cand_accts & ex_accts))
+				if not acct_overlap and len(shared) < 2:
+					continue
+				merged = _merge_pipe_values(ex_desc, cand_desc)
+				token_preview = ", ".join(shared[:4])
+				reason = (
+					f"Similar rule on same account ({token_preview}) — add to existing instead?"
+					if acct_overlap
+					else f"Similar description ({token_preview}) — add to existing instead?"
+				)
+				fuzzy.append((
+					(1 if acct_overlap else 0, len(shared)),
+					{
+						"rule_name": ex_name,
+						"title": ex.get("title") or "",
+						"rule_group": ex.get("rule_group") or "",
+						"is_active": cint(ex.get("is_active", 1)),
+						"kind": "merge_suggestion",
+						"merge_field": "description_contains",
+						"existing_value": ex_desc,
+						"suggested_value": merged,
+						"reason": reason,
+						"actions_summary": _actions_summary(ex),
+					},
+				))
+		fuzzy.sort(key=lambda x: x[0], reverse=True)
+		suggestions.extend(item for _, item in fuzzy[:3])
+
 	return suggestions
 
 
