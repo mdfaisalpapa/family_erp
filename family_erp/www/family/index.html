@@ -6503,8 +6503,16 @@ function _hasRuleForLog(log) {
         return;
       }
 
+      // Always recompute pct against the displayed pie total so slices sum to 100%
+      sourceItems = sourceItems.map(r => ({
+        ...r,
+        pct: Math.round(((Number(r.amount) || 0) / total) * 1000) / 10
+      }));
+
       let slices = sourceItems.slice();
-      if (!useGroupMode && slices.length > 8) {
+      const isExpandedSubPie = Boolean(el._isSubPie);
+      let othersTailItems = [];
+      if (!useGroupMode && !isExpandedSubPie && slices.length > 8) {
         const MIN_PCT = 2.0;
         const MAX_SLICES = 12;
         const head = [];
@@ -6521,18 +6529,22 @@ function _hasRuleForLog(log) {
           head.push(tail[0]);
           slices = head;
         } else if (tail.length > 1) {
+          othersTailItems = tail;
           const tailAmt = tail.reduce((s, r) => s + (Number(r.amount) || 0), 0);
           head.push({
             account: '',
             others_accounts: tail.map(r => r.account).filter(Boolean),
-            label: 'Others (' + tail.length + ')',
+            label: 'Other ' + tail.length + ' accounts ›',
             amount: Math.round(tailAmt * 100) / 100,
             pct: Math.round((tailAmt / total) * 1000) / 10,
-            is_others: true
+            is_others: true,
+            is_expandable_folder: true
           });
           slices = head;
         }
       }
+      el._othersTailItems = othersTailItems;
+      el._pieArgs = { items, txType, palette, activeMonth };
 
       const cx = 90, cy = 90, R = 76, r = 46;
       const polar = (rad, ang) => [cx + rad * Math.cos(ang), cy + rad * Math.sin(ang)];
@@ -6571,14 +6583,16 @@ function _hasRuleForLog(log) {
           ].join(' ');
 
           const col = palette[idx % palette.length];
-          const clickAttr = s.is_others
-            ? ' onclick="drillDownOthersTransactions(JSON.parse(this.dataset.accounts || \'[]\'), this.dataset.label, this.dataset.txType, this.dataset.month)"'
-            : ' onclick="drillDownCategoryTransactions(this.dataset.account, this.dataset.label, this.dataset.txType, this.dataset.month)"';
+          const clickAttr = s.is_expandable_folder
+            ? ' onclick="expandPieOthers(this.dataset.cid)"'
+            : (s.is_others
+              ? ' onclick="drillDownOthersTransactions(JSON.parse(this.dataset.accounts || \'[]\'), this.dataset.label, this.dataset.txType, this.dataset.month)"'
+              : ' onclick="drillDownCategoryTransactions(this.dataset.account, this.dataset.label, this.dataset.txType, this.dataset.month)"');
           const accountsAttr = s.is_others
             ? ' data-accounts="' + escHtml(JSON.stringify(s.others_accounts || [])) + '"'
             : '';
           svgShapes += '<path class="pie-slice-btn" d="' + d + '" fill="' + col + '" stroke="#ffffff" stroke-width="1.5" ' +
-            'data-account="' + escHtml(s.account || '') + '"' + accountsAttr + ' data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '"' + clickAttr + '>' +
+            'data-cid="' + escHtml(containerId) + '" data-account="' + escHtml(s.account || '') + '"' + accountsAttr + ' data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '"' + clickAttr + '>' +
             '<title>' + escHtml(s.label + ': ' + fmtInr(s.amount) + ' (' + s.pct + '%)') + '</title></path>';
         });
       }
@@ -6590,8 +6604,18 @@ function _hasRuleForLog(log) {
         '<text x="' + cx + '" y="' + (cy + 13) + '" text-anchor="middle" font-size="13" font-weight="800" fill="#0f172a" font-family="system-ui,sans-serif">' + escHtml(fmtCompactInr(total)) + '</text>' +
       '</svg>';
 
-      const legendHtml = '<div class="ie-pie-legend">' + slices.map((s, idx) => {
+      const backBanner = isExpandedSubPie
+        ? '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.45rem;font-size:0.78rem;color:var(--text-muted);"><span>Showing remaining ' + slices.length + ' accounts</span><button type="button" class="btn btn-outline" style="padding:0.18rem 0.55rem;font-size:0.74rem;" data-cid="' + escHtml(containerId) + '" onclick="collapsePieOthers(this.dataset.cid)">← Back</button></div>'
+        : '';
+
+      const legendHtml = '<div class="ie-pie-legend">' + backBanner + slices.map((s, idx) => {
         const col = palette[idx % palette.length];
+        if (s.is_expandable_folder) {
+          return '<button type="button" class="ie-pie-legend-item is-others" data-cid="' + escHtml(containerId) + '" onclick="expandPieOthers(this.dataset.cid)">' +
+            '<span class="ie-pie-lbl"><span class="trend-dot" style="background:' + col + ';flex-shrink:0;"></span><span class="ie-pie-lbl-text">' + escHtml(s.label) + '</span></span>' +
+            '<span class="ie-pie-amt">' + escHtml(fmtInr(s.amount)) + ' (' + s.pct + '%)</span>' +
+          '</button>';
+        }
         if (s.is_others) {
           return '<button type="button" class="ie-pie-legend-item is-others" data-accounts="' + escHtml(JSON.stringify(s.others_accounts || [])) + '" data-label="' + escHtml(s.label) + '" data-tx-type="' + escHtml(txType) + '" data-month="' + escHtml(activeMonth || '') + '" ' +
             'onclick="drillDownOthersTransactions(JSON.parse(this.dataset.accounts || \'[]\'), this.dataset.label, this.dataset.txType, this.dataset.month)">' +
@@ -6607,6 +6631,25 @@ function _hasRuleForLog(log) {
       }).join('') + '</div>';
 
       el.innerHTML = '<div class="ie-pie-wrap">' + svgHtml + legendHtml + '</div>';
+    }
+
+    function expandPieOthers(containerId) {
+      const el = document.getElementById(containerId);
+      if (!el || !el._othersTailItems || !el._othersTailItems.length || !el._pieArgs) return;
+      const tail = el._othersTailItems;
+      const a = el._pieArgs;
+      el._parentPieArgs = a;
+      el._isSubPie = true;
+      _renderSinglePie(containerId, tail, a.txType, a.palette, a.activeMonth);
+    }
+
+    function collapsePieOthers(containerId) {
+      const el = document.getElementById(containerId);
+      if (!el || !el._parentPieArgs) return;
+      const a = el._parentPieArgs;
+      el._isSubPie = false;
+      el._parentPieArgs = null;
+      _renderSinglePie(containerId, a.items, a.txType, a.palette, a.activeMonth);
     }
 
     function switchPieChartTab(scope, tabKey, skipReload) {
