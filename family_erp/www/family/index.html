@@ -8882,6 +8882,15 @@ function _hasRuleForLog(log) {
 
     function _getSplitDefaultSides(mode) {
       const type = _getSplitCfg(mode).getType();
+      if (mode === 'edit' && typeof currentDetailVoucher !== 'undefined' && currentDetailVoucher) {
+        const tx = txCacheByVoucher[currentDetailVoucher];
+        if (tx && tx.is_split && Array.isArray(tx.splits) && tx.splits.length > 0) {
+          const allDr = tx.splits.every(s => (s.dr_cr || '').trim() === 'Dr');
+          const allCr = tx.splits.every(s => (s.dr_cr || '').trim() === 'Cr');
+          if (allDr) return { mainSide: 'Cr', defaultSide: 'Dr' };
+          if (allCr) return { mainSide: 'Dr', defaultSide: 'Cr' };
+        }
+      }
       const mainSide = (type === 'Income') ? 'Dr' : 'Cr';
       return { mainSide, defaultSide: (mainSide === 'Dr') ? 'Cr' : 'Dr' };
     }
@@ -8907,10 +8916,18 @@ function _hasRuleForLog(log) {
         if (toFieldWrap) toFieldWrap.style.display = '';
         if (toInput) toInput.required = false;
       } else if (type === 'Income') {
-        if (fromGroup) fromGroup.style.display = enabled ? 'none' : '';
-        if (toGroup) toGroup.style.display = 'block';
-        if (toFieldWrap) toFieldWrap.style.display = '';
-        if (toInput) toInput.required = true;
+        const { mainSide } = _getSplitDefaultSides(mode);
+        if (enabled && mainSide === 'Cr') {
+          if (fromGroup) fromGroup.style.display = '';
+          if (toGroup) toGroup.style.display = 'block';
+          if (toFieldWrap) toFieldWrap.style.display = 'none';
+          if (toInput) toInput.required = false;
+        } else {
+          if (fromGroup) fromGroup.style.display = enabled ? 'none' : '';
+          if (toGroup) toGroup.style.display = 'block';
+          if (toFieldWrap) toFieldWrap.style.display = '';
+          if (toInput) toInput.required = true;
+        }
       } else {
         if (fromGroup) fromGroup.style.display = '';
         if (toGroup) toGroup.style.display = 'block';

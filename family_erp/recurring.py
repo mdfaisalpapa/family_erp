@@ -150,8 +150,111 @@ def execute_recurring_rule(rule, posting_date=None):
 	return "Journal Entry", je.name
 
 
+def _is_clearing_account(account_name):
+	return "clearing" in (account_name or "").lower()
+
+
+def _clearing_account_for_rule(rule):
+	if getattr(rule, "tx_type", None) == "Family":
+		return None
+	if _is_clearing_account(getattr(rule, "to_account", None)):
+		return rule.to_account
+	if _is_clearing_account(getattr(rule, "from_account", None)):
+		return rule.from_account
+	return None
+
+
+def _build_clearing_batch_accounts(rules, clearing_account):
+	"""Return (is_balanced, je_accounts) collapsing balanced clearing-account rules into direct multi-line JE rows."""
+	if len(rules) < 2:
+		return False, []
+	in_total = 0.0
+	out_total = 0.0
+	accounts = []
+	for rule in rules:
+		amt = flt(rule.amount)
+		if amt <= 0 or getattr(rule, "tx_type", None) == "Family":
+			return False, []
+		if _is_clearing_account(rule.to_account) and _is_clearing_account(rule.from_account):
+			return False, []
+		desc = (rule.description or rule.rule_name or "").strip()
+		if rule.to_account == clearing_account:
+			in_total += amt
+			accounts.append({
+				"account": rule.from_account,
+				"debit_in_account_currency": 0,
+				"credit_in_account_currency": amt,
+				"user_remark": desc or rule.rule_name,
+			})
+		elif rule.from_account == clearing_account:
+			out_total += amt
+			accounts.append({
+				"account": rule.to_account,
+				"debit_in_account_currency": amt,
+				"credit_in_account_currency": 0,
+				"user_remark": desc or rule.rule_name,
+			})
+		else:
+			return False, []
+	if in_total <= 0 or abs(in_total - out_total) >= 0.01:
+		return False, []
+	return True, accounts
+
+
+def _execute_clearing_batch(rules, clearing_account, posting_date):
+	"""Posts a balanced group of clearing-account recurring rules as a single multi-line Journal Entry."""
+	ok, accounts = _build_clearing_batch_accounts(rules, clearing_account)
+	if not ok:
+		raise ValueError(f"Clearing batch for {clearing_account} on {posting_date} is not balanced.")
+	post_date = str(getdate(posting_date))
+	je = frappe.new_doc("Journal Entry")
+	je.voucher_type = "Journal Entry"
+	je.company = rules[0].company
+	je.posting_date = post_date
+	label = clearing_account.split(" - ")[0].strip()
+	je.user_remark = f"{label} batch ({len(rules)} recurring rules): " + ", ".join(
+		(r.rule_name or r.name) for r in rules
+	)
+	for row in accounts:
+		je.append("accounts", row)
+	je.flags.ignore_permissions = True
+	je.insert()
+	je.submit()
+	merged_tags = ",".join(
+		t.strip() for r in rules for t in str(r.tags or "").split(",") if t.strip()
+	)
+	if merged_tags:
+		_apply_tags(je.name, merged_tags)
+	return "Journal Entry", je.name
+
+
+def _advance_rule_after_run(rule, created_doctype, created_name):
+	anchor_day = getdate(rule.start_date).day if rule.start_date else None
+	next_date = advance_run_date(
+		rule.next_run_date,
+		rule.frequency,
+		interval=rule.repeat_interval,
+		day_of_month=rule.day_of_month,
+		anchor_day=anchor_day,
+	)
+	rule.last_run_date = rule.next_run_date
+	rule.next_run_date = next_date
+	rule.last_created_doctype = created_doctype
+	rule.last_created_docname = created_name
+	rule.repetitions_done = cint(rule.repetitions_done) + 1
+	if _should_deactivate(rule, next_date):
+		rule.is_active = 0
+	rule.save(ignore_permissions=True)
+	frappe.cache.delete_value(f"family_recurring_fail_count::{rule.name}")
+
+
 def run_daily_recurring_transactions(target_date=None):
-	"""Scheduler entry point: executes active Family Recurring Rules due on or before target_date."""
+	"""Scheduler entry point: executes active Family Recurring Rules due on or before target_date.
+
+	Multiple rules due on the same date for the same company that route through a shared clearing
+	account (e.g. 'Salary Clearing - FH') and balance to zero are merged into a single multi-line
+	Journal Entry instead of posting separate entries.
+	"""
 	import json
 
 	run_date = getdate(target_date or today())
@@ -162,6 +265,7 @@ def run_daily_recurring_transactions(target_date=None):
 		order_by="next_run_date asc, creation asc",
 	)
 
+	ready_rules = []
 	for name in due_rules:
 		locked = frappe.db.sql(
 			"""SELECT name, is_active, next_run_date, last_run_date, last_created_doctype, last_created_docname
@@ -203,13 +307,6 @@ def run_daily_recurring_transactions(target_date=None):
 				message=frappe.get_traceback(),
 			)
 			frappe.db.rollback()
-			continue
-
-			rule.next_run_date = next_date
-			if _should_deactivate(rule, next_date):
-				rule.is_active = 0
-			rule.save(ignore_permissions=True)
-			frappe.db.commit()
 			continue
 
 		if rule.name in fo_set:
@@ -258,25 +355,42 @@ def run_daily_recurring_transactions(target_date=None):
 			frappe.db.commit()
 			continue
 
+		ready_rules.append(rule)
+
+	# Group balanced clearing-account rules by (company, next_run_date, clearing_account)
+	clearing_groups = {}
+	single_rules = []
+	for rule in ready_rules:
+		clr_acct = _clearing_account_for_rule(rule)
+		if clr_acct:
+			key = (rule.company, str(getdate(rule.next_run_date)), clr_acct)
+			clearing_groups.setdefault(key, []).append(rule)
+		else:
+			single_rules.append(rule)
+
+	for (company, post_date, clr_acct), grp in clearing_groups.items():
+		balanced, _ = _build_clearing_batch_accounts(grp, clr_acct)
+		if not balanced:
+			single_rules.extend(grp)
+			continue
+		try:
+			created_doctype, created_name = _execute_clearing_batch(grp, clr_acct, post_date)
+			for rule in grp:
+				_advance_rule_after_run(rule, created_doctype, created_name)
+			frappe.db.commit()
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(
+				title=f"Clearing batch failed ({clr_acct}, {post_date})",
+				message=frappe.get_traceback(),
+			)
+
+	for rule in single_rules:
+		name = rule.name
 		fail_key = f"family_recurring_fail_count::{name}"
 		try:
 			created_doctype, created_name = execute_recurring_rule(rule, posting_date=rule.next_run_date)
-			next_date = advance_run_date(
-				rule.next_run_date,
-				rule.frequency,
-				interval=rule.repeat_interval,
-				day_of_month=rule.day_of_month,
-				anchor_day=anchor_day,
-			)
-			rule.last_run_date = rule.next_run_date
-			rule.next_run_date = next_date
-			rule.last_created_doctype = created_doctype
-			rule.last_created_docname = created_name
-			rule.repetitions_done = cint(rule.repetitions_done) + 1
-			if _should_deactivate(rule, next_date):
-				rule.is_active = 0
-			rule.save(ignore_permissions=True)
-			frappe.cache.delete_value(fail_key)
+			_advance_rule_after_run(rule, created_doctype, created_name)
 			frappe.db.commit()
 		except Exception:
 			frappe.db.rollback()

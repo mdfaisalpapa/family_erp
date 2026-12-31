@@ -4,17 +4,34 @@
   "mode": "running_balance",
   "try_rule_date_format": true,
   "default_rule_date_format": "DD/MM/YYYY",
-  "date_formats": ["%d/%m/%Y"],
-  "table_start_all_of": [["TXN DATE", "WITHDRAWALS", "CLOSING BALANCE"]],
-  "stop_prefixes": ["SUMMARY", "*** END OF STATEMENT"],
+  "date_formats": ["%d/%m/%Y", "%d/%m/%y"],
+  "table_start_all_of": [
+    ["TXN DATE", "WITHDRAWALS", "CLOSING BALANCE"],
+    ["DATE", "NARRATION", "VALUEDT", "CLOSINGBALANCE"],
+    ["DATE", "NARRATION", "VALUE DT", "CLOSING BALANCE"],
+    ["STATEMENTFROM", "TO :"],
+    ["STATEMENT FROM", "TO :"]
+  ],
+  "page_reset_prefixes": ["PAGENO.:", "PAGE NO.:"],
+  "stop_prefixes": [
+    "SUMMARY",
+    "STATEMENTSUMMARY",
+    "STATEMENT SUMMARY",
+    "*** END OF STATEMENT",
+    "GENERATEDON:",
+    "GENERATED ON:",
+    "HDFCBANKLIMITED",
+    "HDFC BANK LIMITED"
+  ],
   "stop_resets_table": true,
   "header_skip_prefixes": ["PAGE ", "ACCOUNT NO"],
-  "header_skip_contains": ["STATEMENT OF ACCOUNT"],
+  "header_skip_contains": ["STATEMENT OF ACCOUNT", "STATEMENTOFACCOUNT", "VALUEDT", "CLOSINGBALANCE"],
   "pending_narration_before": false,
   "signed_balance_dc": false,
   "reverse_if_descending": false,
   "extract_value_date_on_flush": true,
   "apply_section_filter": false,
+  "summary_opening_balance_regex": "STATEMENT\\s*SUMMARY[\\s\\S]{0,120}?OPENING\\s*BALANCE[\\s\\S]{0,120}?\\n\\s*([\\d,]+\\.\\d{2})",
   "line_patterns": [
     {
       "kind": "wd_dep",
@@ -23,6 +40,10 @@
     {
       "kind": "single",
       "regex": "^(?P<date>\\d{2}/\\d{2}/\\d{4})\\s+(?P<body>.+?)\\s+(?P<amt>[\\d,]+\\.\\d{2})\\s+(?P<bal>[\\d,]+\\.\\d{2})$"
+    },
+    {
+      "kind": "single",
+      "regex": "^(?P<date>\\d{2}/\\d{2}/\\d{2})\\s+(?P<body>.+?)\\s+(?P<ref>[0-9A-Za-z]+)\\s+(?P<vdate>\\d{2}/\\d{2}/\\d{2})\\s+(?P<amt>[\\d,]+\\.\\d{2})\\s+(?P<bal>[\\d,]+\\.\\d{2})$"
     }
   ],
   "ref_regexes": [{"regex": "\\bRef\\s+([0-9A-Za-z-]+)\\b", "flags": ["IGNORECASE"]}],

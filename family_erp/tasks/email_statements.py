@@ -770,20 +770,57 @@ def poll_and_import_statements(company=None):
                     if _handle_alert_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
                         continue
+                if sender_trusted:
+                    matched_atts = _pick_matching_attachments(msg.get("attachments") or [], matched)
+                else:
+                    matched_atts = []
+
+                if len(matched_atts) > 1 and matched:
+                    for att in matched_atts:
+                        att_name = os.path.basename(str(att.get("filename") or "")).strip()
+                        sub_mid = f"{mid}::{att_name}"
+                        if frappe.db.exists("Email Statement Log", {"message_id": sub_mid}):
+                            continue
+                        sub_target = _resolve_target_account_for_filename(matched["company"], att_name, matched)
+                        fdoc = _save_private_attachment(att_name, att["content"])
+                        log_doc = frappe.get_doc({
+                            "doctype": "Email Statement Log",
+                            "message_id": sub_mid,
+                            "received_on": msg.get("received_on"),
+                            "from_address": (msg.get("from_address") or "").strip(),
+                            "subject": f"{subj_txt} - {att_name}" if subj_txt else att_name,
+                            "statement_rule": matched["name"],
+                            "company": matched["company"],
+                            "target_account": sub_target,
+                            "attachment_file": fdoc.file_url,
+                            "file_hash": hashlib.sha256(att["content"]).hexdigest(),
+                            "status": "Fetched",
+                            "error_log": "",
+                        })
+                        log_doc.insert(ignore_permissions=True)
+                        parse_statement_log(log_doc.name)
+                        processed += 1
+                    continue
+
+                att = matched_atts[0] if matched_atts else None
+                tgt_account = (
+                    _resolve_target_account_for_filename(matched["company"], att.get("filename"), matched)
+                    if (matched and att)
+                    else (matched["target_account"] if matched else None)
+                )
                 log_doc = frappe.get_doc({
                     "doctype": "Email Statement Log",
                     "message_id": mid,
                     "received_on": msg.get("received_on"),
                     "from_address": (msg.get("from_address") or "").strip(),
-                    "subject": (msg.get("subject") or "").strip(),
+                    "subject": subj_txt,
                     "statement_rule": matched["name"] if matched else None,
                     "company": matched["company"] if matched else eff_company,
-                    "target_account": matched["target_account"] if matched else None,
+                    "target_account": tgt_account,
                     "status": "Fetched" if matched else "Unmatched",
                     "error_log": "" if sender_trusted else "Sender not trusted",
                 })
 
-                att = _pick_matching_attachment(msg.get("attachments") or [], matched) if sender_trusted else None
                 if sender_trusted and att:
                     fdoc = _save_private_attachment(att["filename"], att["content"])
                     log_doc.attachment_file = fdoc.file_url
@@ -2605,22 +2642,35 @@ def _match_rule(rules, msg):
     return None
 
 
-def _pick_matching_attachment(attachments, rule):
+def _pick_matching_attachments(attachments, rule):
     if not attachments:
-        return None
+        return []
     if not rule or not rule.get("filename_pattern"):
         stmt_exts = (".pdf", ".csv", ".xlsx", ".xls")
-        for att in attachments:
-            fn = (att.get("filename") or "").lower()
-            if fn.endswith(stmt_exts):
-                return att
-        return attachments[0]
+        out = [att for att in attachments if (att.get("filename") or "").lower().endswith(stmt_exts)]
+        return out if out else [attachments[0]]
     pats = [p.strip().lower() for p in rule["filename_pattern"].split(",") if p.strip()]
-    for att in attachments:
-        fn = (att.get("filename") or "").lower()
-        if any(fnmatch.fnmatchcase(fn, p) for p in pats):
-            return att
-    return None
+    return [
+        att for att in attachments
+        if any(fnmatch.fnmatchcase((att.get("filename") or "").lower(), p) for p in pats)
+    ]
+
+
+def _pick_matching_attachment(attachments, rule):
+    matches = _pick_matching_attachments(attachments, rule)
+    return matches[0] if matches else None
+
+
+def _resolve_target_account_for_filename(company, filename, rule):
+    """Resolve target account from a masked suffix in the attachment filename using rule mappings / Account lookup."""
+    fn = str(filename or "")
+    m = re.search(r"[X*]{4,}(\d{4,6})(?=\D|$)", fn, flags=re.IGNORECASE)
+    if m:
+        suf = m.group(1)[-4:]
+        resolved = _resolve_account_by_suffix(company, suf, rules=[rule] if rule else None)
+        if resolved:
+            return resolved
+    return rule.get("target_account") if isinstance(rule, dict) else getattr(rule, "target_account", None)
 
 
 def _save_private_attachment(filename, content):
@@ -3307,13 +3357,22 @@ def _is_hdfc_bank_statement(pages_text, pkey="auto"):
     if pkey != "auto":
         return False
     joined = "\n".join((pages_text or [])[:2]).upper()
-    return (
+    compact = re.sub(r"\s+", "", joined)
+    is_combined = (
         ("HDFC" in joined or "SAVINGS ACCOUNT DETAILS" in joined)
         and "TXN DATE" in joined
         and "WITHDRAWALS" in joined
         and "DEPOSITS" in joined
         and "CLOSING BALANCE" in joined
     )
+    is_netbanking = (
+        "HDFC" in compact
+        and "NARRATION" in compact
+        and "VALUEDT" in compact
+        and "CLOSINGBALANCE" in compact
+        and ("WITHDRAWALAMT" in compact or "DEPOSITAMT" in compact)
+    )
+    return is_combined or is_netbanking
 
 
 def _is_canara_bank_statement(pages_text, pkey="auto"):

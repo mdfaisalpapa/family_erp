@@ -850,6 +850,7 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 	opening_bal_prefix = (config.get("opening_balance_prefix") or "").upper()
 
 	table_start_all = [tuple(str(x).upper() for x in grp) for grp in (config.get("table_start_all_of") or [])]
+	page_reset_prefixes = tuple(str(p).upper() for p in (config.get("page_reset_prefixes") or []))
 	stop_prefixes = tuple(str(p).upper() for p in (config.get("stop_prefixes") or []))
 	stop_contains = tuple(str(p).upper() for p in (config.get("stop_contains") or []))
 	stop_resets_table = bool(config.get("stop_resets_table", False))
@@ -877,8 +878,13 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 	pending_narr = []
 	current_item = None
 	prev_bal = None
+	summary_ob_regex = config.get("summary_opening_balance_regex")
+	if summary_ob_regex:
+		m_sob = _compile_regex(summary_ob_regex, ["IGNORECASE"]).search("\n".join(pages_text or []))
+		if m_sob:
+			prev_bal = _parse_signed_bal(m_sob.group(1), m_sob.group(2) if m_sob.lastindex and m_sob.lastindex >= 2 else None)
 	segments = []
-	current_seg = {"opening_bal": None, "rows": []}
+	current_seg = {"opening_bal": prev_bal, "rows": []}
 
 	def _flush_item():
 		nonlocal current_item
@@ -905,8 +911,8 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 		_flush_item()
 		if current_seg["rows"]:
 			segments.append(current_seg)
-		current_seg = {"opening_bal": None, "rows": []}
-		prev_bal = None
+			current_seg = {"opening_bal": None, "rows": []}
+			prev_bal = None
 
 	for page_txt in (pages_text or []):
 		if not page_txt or not page_txt.strip():
@@ -915,8 +921,8 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 		if detected:
 			if detected not in detected_suffixes:
 				detected_suffixes.append(detected)
-			if mappings:
-				if detected != current_suffix:
+			if mappings and detected in mappings:
+				if current_suffix is not None and detected != current_suffix:
 					_flush_seg()
 					pending_narr = []
 					in_table = False
@@ -943,6 +949,11 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 				in_table = True
 				continue
 			if not in_table:
+				continue
+			if page_reset_prefixes and up.startswith(page_reset_prefixes):
+				_flush_item()
+				pending_narr = []
+				in_table = False
 				continue
 			if (stop_prefixes and any(up.startswith(p) for p in stop_prefixes)) or (stop_contains and any(c in up for c in stop_contains)):
 				_flush_item()
@@ -1003,14 +1014,16 @@ def _run_running_balance(pages_text, rule, mappings, config, meta, helpers, allo
 				body_part = (gd.get("body") or "").strip()
 				narr = " ".join(pending_narr + ([body_part] if body_part else [])) if pending_before else body_part
 				pending_narr = []
+				ref_part = (gd.get("ref") or "").strip()
+				vdate_part = _parse_date(gd.get("vdate"), config, rule, parse_date_val, default_rule_fmt=default_rule_fmt) if gd.get("vdate") else (tx_dt if pending_before else None)
 				current_item = _build_item(
 					tx_dt,
 					tx_type,
 					amt,
 					narr,
-					"",
+					ref_part,
 					override,
-					value_date=tx_dt if pending_before else None,
+					value_date=vdate_part,
 					balance_after=bal,
 				)
 			else:
