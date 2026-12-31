@@ -8609,12 +8609,59 @@ function _hasRuleForLog(log) {
       renderSelectedTagPills(inputId);
     }
 
-    function renderEditTagChips() {
-      const el = document.getElementById('txd-edit-tag-chips');
+    const _tagPickerState = {};
+
+    function _renderCompactTagPicker(containerId, clickFnName, stateKey, defaultLimit = 8) {
+      const el = document.getElementById(containerId);
       if (!el) return;
-      el.innerHTML = tagsCache.map(t =>
-        '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="appendEditTag(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
+      const st = _tagPickerState[stateKey] || (_tagPickerState[stateKey] = { q: '', expanded: false });
+      const prevFocused = document.activeElement && document.activeElement.id === containerId + '-search';
+      const selPos = prevFocused ? document.activeElement.selectionStart : null;
+      const q = (st.q || '').trim().toLowerCase();
+      const filtered = q
+        ? tagsCache.filter(t => String(t.tag_name || '').toLowerCase().includes(q))
+        : tagsCache;
+      const showAll = Boolean(q || st.expanded || filtered.length <= defaultLimit);
+      const visible = showAll ? filtered : filtered.slice(0, defaultLimit);
+      const hiddenCount = filtered.length - visible.length;
+      const safeId = escHtml(containerId);
+      const safeKey = escHtml(stateKey);
+      const safeFn = escHtml(clickFnName);
+      const searchHtml = '<input id="' + safeId + '-search" type="search" value="' + escHtml(st.q || '') + '"'
+        + ' placeholder="Search ' + tagsCache.length + ' tags..."'
+        + ' style="flex:1 1 140px;max-width:200px;padding:0.2rem 0.5rem;font-size:0.74rem;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-card,#fff);color:var(--text-primary,#111);"'
+        + ' oninput="_onTagPickerSearch(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\',this.value)">';
+      const chipsHtml = visible.map(t =>
+        '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="' + clickFnName + '(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
       ).join('');
+      const toggleHtml = (!q && filtered.length > defaultLimit)
+        ? '<button type="button" class="chip-btn" style="font-weight:700;" onclick="_toggleTagPickerExpand(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\')">'
+          + (st.expanded ? 'Show less' : 'Show all (' + hiddenCount + ' more)') + '</button>'
+        : '';
+      el.innerHTML = searchHtml + chipsHtml + toggleHtml;
+      if (prevFocused) {
+        const inp = document.getElementById(containerId + '-search');
+        if (inp) {
+          inp.focus();
+          if (selPos != null) inp.setSelectionRange(selPos, selPos);
+        }
+      }
+    }
+
+    function _onTagPickerSearch(containerId, clickFnName, stateKey, val) {
+      const st = _tagPickerState[stateKey] || (_tagPickerState[stateKey] = { q: '', expanded: false });
+      st.q = val || '';
+      _renderCompactTagPicker(containerId, clickFnName, stateKey);
+    }
+
+    function _toggleTagPickerExpand(containerId, clickFnName, stateKey) {
+      const st = _tagPickerState[stateKey] || (_tagPickerState[stateKey] = { q: '', expanded: false });
+      st.expanded = !st.expanded;
+      _renderCompactTagPicker(containerId, clickFnName, stateKey);
+    }
+
+    function renderEditTagChips() {
+      _renderCompactTagPicker('txd-edit-tag-chips', 'appendEditTag', 'edit');
       renderSelectedTagPills('txd-edit-tags', 'txd-edit-selected-tags');
     }
 
@@ -10495,11 +10542,7 @@ function _hasRuleForLog(log) {
     }
 
     function renderModalTagChips() {
-      const el = document.getElementById('modal-tag-chips');
-      if (!el) return;
-      el.innerHTML = tagsCache.map(t =>
-        '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="appendModalTag(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
-      ).join('');
+      _renderCompactTagPicker('modal-tag-chips', 'appendModalTag', 'new');
       renderSelectedTagPills('tx-tags-input', 'tx-selected-tags');
     }
 
