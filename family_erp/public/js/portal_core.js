@@ -125,9 +125,26 @@
     return '';
   }
 
+  function _normalizeCacheUrl(url) {
+    try {
+      var base = (typeof root.location !== 'undefined' && root.location.origin) ? root.location.origin : 'http://localhost';
+      var u = new URL(String(url || ''), base);
+      var pairs = [];
+      u.searchParams.forEach(function (v, k) { pairs.push([k, v]); });
+      pairs.sort(function (a, b) {
+        if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
+        return a[1] < b[1] ? -1 : (a[1] > b[1] ? 1 : 0);
+      });
+      var qs = pairs.map(function (p) { return encodeURIComponent(p[0]) + '=' + encodeURIComponent(p[1]); }).join('&');
+      return qs ? (u.pathname + '?' + qs) : u.pathname;
+    } catch (_) {
+      return String(url || '');
+    }
+  }
+
   function _cacheKey(url, companyOverride) {
     var comp = companyOverride || _getCurrentCompany() || '_';
-    return _getCurrentUser() + '::' + comp + '::' + String(url || '');
+    return _getCurrentUser() + '::' + comp + '::' + _normalizeCacheUrl(url);
   }
 
   function _isCacheableGet(httpMethod, method, url, opts) {
@@ -958,6 +975,17 @@
               navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
             }
           } catch (_) {}
+        } else if (cacheable && resp && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+          var gwCached = await _cacheGet(key);
+          if (gwCached && gwCached.json !== undefined) {
+            var gwTStr = _formatCacheTime(gwCached.ts);
+            _setOfflinePill('offline', gwTStr ? ('Cached · ' + gwTStr) : 'Showing cached data');
+            _updateHeaderSyncIndicator('offline', gwTStr ? ('Cached ' + gwTStr) : 'Cached');
+            return new Response(JSON.stringify(gwCached.json), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', 'X-Family-Cache': '1' }
+            });
+          }
         } else if (cacheable && resp && resp.ok) {
           _lastSyncedAt = Date.now();
           _updateHeaderSyncIndicator('online');
