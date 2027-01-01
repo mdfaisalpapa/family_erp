@@ -24,9 +24,10 @@ _PAID_RE = re.compile(
 	re.I,
 )
 _MULTI_VOUCHER_RE = re.compile(
-	r"([A-Za-z0-9 &.+/\-'()]{1,120}?)\s+Code\s+\S+\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
+	r"([A-Za-z0-9 &.+/\-'()]{1,120}?)\s+Code\s+(\S+)\s+Value\s+(?:Rs\.?|₹|INR)?\s*([\d,]+(?:\.\d{1,2})?)"
 	r"(?:\s+(PIN|Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?"
-	r"(?:\s+(Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?",
+	r"(?:\s+(Reference\s*ID|Voucher\s*ID|GCID)\s+([A-Za-z0-9]{6,32}))?"
+	r"(?:\s+Valid\s*Till\s+(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}))?",
 	re.I,
 )
 
@@ -65,14 +66,17 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 	# 1. Real GyFTR multi-voucher format
 	multi_hits = _MULTI_VOUCHER_RE.findall(plain_body)
 	vouchers = []
-	for raw_brand, raw_val, first_label, first_ref, alt_label, alt_ref in multi_hits:
+	for raw_brand, raw_code, raw_val, first_label, first_ref, alt_label, alt_ref, raw_valid_till in multi_hits:
 		amt = _to_float(raw_val)
 		if amt <= 0:
 			continue
 		brand = _clean_brand(raw_brand)
+		voucher_code = (raw_code or "").strip()
 		first_label_up = (first_label or "").strip().upper()
 		first_ref_clean = (first_ref or "").strip()
 		alt_ref_clean = (alt_ref or "").strip()
+		valid_till = (raw_valid_till or "").strip()
+		voucher_pin = first_ref_clean if first_label_up == "PIN" else ""
 		if alt_ref_clean:
 			ref_id = alt_ref_clean
 		elif first_ref_clean:
@@ -84,18 +88,29 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 		else:
 			ref_id = ""
 		voucher_ref = ref_id or outer_order_id
+		detail_parts = []
+		if voucher_code:
+			detail_parts.append(f"Code: {voucher_code}")
+		if voucher_pin:
+			detail_parts.append(f"PIN: {voucher_pin}")
+		if valid_till:
+			detail_parts.append(f"Valid Till: {valid_till}")
+		detail_tag = f" [{' | '.join(detail_parts)}]" if detail_parts else ""
 		vouchers.append({
 			"tx_date": str(tx_date or "").strip(),
 			"tx_type": "Expense",
 			"order_id": outer_order_id,
 			"voucher_ref_id": ref_id,
 			"reference_no": voucher_ref,
+			"voucher_code": voucher_code,
+			"voucher_pin": voucher_pin,
+			"valid_till": valid_till,
 			"brand": brand,
 			"face_value": amt,
 			"discount": 0.0,
 			"amount": amt,
 			"amount_paid": amt,
-			"narration": f"GyFTR {brand} (Face ₹{amt:g})",
+			"narration": f"GyFTR {brand} (Face ₹{amt:g}){detail_tag}",
 		})
 	if vouchers:
 		disc_m = _DISCOUNT_RE.search(text)
@@ -128,7 +143,21 @@ def parse_gyftr_email_vouchers(subject="", body="", tx_date=""):
 				v["amount"] = v_paid
 				v["amount_paid"] = v_paid
 				if v_disc > 0:
-					v["narration"] = f"GyFTR {v['brand']} (Face ₹{v['face_value']:.2f}".rstrip("0").rstrip(".") + f", Disc ₹{v_disc:.2f}".rstrip("0").rstrip(".") + ")"
+					suffix = f" [Code: {v['voucher_code']}" if v.get("voucher_code") else ""
+					if suffix:
+						if v.get("voucher_pin"):
+							suffix += f" | PIN: {v['voucher_pin']}"
+						if v.get("valid_till"):
+							suffix += f" | Valid Till: {v['valid_till']}"
+						suffix += "]"
+					elif v.get("voucher_pin") or v.get("valid_till"):
+						parts = []
+						if v.get("voucher_pin"):
+							parts.append(f"PIN: {v['voucher_pin']}")
+						if v.get("valid_till"):
+							parts.append(f"Valid Till: {v['valid_till']}")
+						suffix = f" [{' | '.join(parts)}]"
+					v["narration"] = f"GyFTR {v['brand']} (Face ₹{v['face_value']:.2f}".rstrip("0").rstrip(".") + f", Disc ₹{v_disc:.2f}".rstrip("0").rstrip(".") + f"){suffix}"
 		return vouchers
 
 	# 2. Fallback: single-voucher order confirmation summary
