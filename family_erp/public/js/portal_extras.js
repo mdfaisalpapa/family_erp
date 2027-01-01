@@ -1099,8 +1099,27 @@
       </div>`;
       document.body.appendChild(modal);
     }
-    const rules = (typeof stmtRulesCache !== 'undefined' ? stmtRulesCache : []);
-    document.getElementById('us-rule').innerHTML = rules.map((r) => `<option value="${esc(r.name)}">${esc(r.rule_name)} (${esc(r.target_account)})</option>`).join('');
+    const selEl = document.getElementById('us-rule');
+    const renderRulesOpts = (list) => {
+      if (!selEl) return;
+      selEl.innerHTML = list.length
+        ? list.map((r) => `<option value="${esc(r.name)}">${esc(r.rule_name)} (${esc(r.target_account)})</option>`).join('')
+        : '<option value="">No statement rules found</option>';
+    };
+    const rules = (typeof stmtRulesCache !== 'undefined' && Array.isArray(stmtRulesCache) ? stmtRulesCache : []);
+    if (rules.length) {
+      renderRulesOpts(rules);
+    } else if (selEl) {
+      selEl.innerHTML = '<option value="">Loading rules...</option>';
+      fetch(_apiUrl('/api/method/family_erp.api.portal.get_statement_rules'), { credentials: 'same-origin' })
+        .then((r) => r.json())
+        .then((j) => {
+          const fetched = (j && j.message && Array.isArray(j.message.rules)) ? j.message.rules : [];
+          if (typeof stmtRulesCache !== 'undefined') stmtRulesCache = fetched;
+          renderRulesOpts(fetched);
+        })
+        .catch(() => renderRulesOpts([]));
+    }
     document.getElementById('us-file').value = '';
     const dl = document.getElementById('us-drop-label');
     if (dl) dl.innerHTML = 'Drag &amp; drop PDF / CSV / XLSX here, or <strong>click to browse</strong>';
