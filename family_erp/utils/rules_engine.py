@@ -949,9 +949,14 @@ def find_mergeable_rules(candidate_rule, existing_rules, exclude_name=None):
 
 
 def compute_all_rule_conflicts(rules):
-	"""Returns {rule_name: [conflict_dicts]} for all rules in the provided list."""
+	"""Returns {rule_name: [conflict_dicts]} for active rules only (ignores disabled rules)."""
+	all_rules = list(rules or [])
+	active_rules = [r for r in all_rules if int(r.get("is_active", 1) or 0) == 1]
 	out = {}
-	for r in (rules or []):
+	for r in all_rules:
 		r_name = r.get("name")
-		out[r_name] = find_rule_conflicts(r, rules, exclude_name=r_name)
+		if int(r.get("is_active", 1) or 0) != 1:
+			out[r_name] = []
+		else:
+			out[r_name] = find_rule_conflicts(r, active_rules, exclude_name=r_name)
 	return out
