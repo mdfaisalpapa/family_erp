@@ -1863,6 +1863,17 @@ def _extract_voucher_detail_tag(text):
     return m.group(0).strip() if m else ""
 
 
+def _append_voucher_tag_or_hint(narration, gmatch=None):
+    narr = (narration or "").strip()
+    vtag = (gmatch or {}).get("voucher_tag") or ""
+    if vtag:
+        return narr if vtag in narr else f"{narr} {vtag}".strip()
+    hint = "[Check Amazon Orders for Gift Card]"
+    if "Code:" not in narr and hint not in narr and re.search(r"added.*(?:gift\s*card|voucher)", narr, re.I):
+        return f"{narr} {hint}".strip()
+    return narr
+
+
 def _resolve_gyftr_voucher_addition(ref_no, company, narration="", exclude_log=None):
     """Match an Amazon voucher/gift-card-added Income row by its 16-digit reference_no against GyFTR logs/JEs.
 
@@ -2053,11 +2064,11 @@ def _reparse_existing_staged_rows(log_doc):
                 row.stage_status = "Pending"
                 row.tx_type = gmatch["tx_type"]
                 row.suggested_account = gmatch["suggested_account"]
-                vtag = gmatch.get("voucher_tag") or ""
-                if vtag and vtag not in (row.narration or ""):
-                    row.narration = f"{(row.narration or '').strip()} {vtag}".strip()
+                row.narration = _append_voucher_tag_or_hint(row.narration, gmatch)
                 row.notes = _merge_row_note(row.notes, " | ".join(x for x in (gmatch["note"], soft_dup) if x))
                 continue
+            elif orig_tx_type == "Income":
+                row.narration = _append_voucher_tag_or_hint(row.narration, None)
 
         # Prioritize Property TNEB / Municipal Tax auto-linking before catch-all rules
         if tx_type == "Expense":
@@ -2220,11 +2231,11 @@ def parse_statement_log(log_name):
                         stage_status = "Pending"
                         tx_type = gmatch["tx_type"]
                         suggested = gmatch["suggested_account"] or suggested
-                        vtag = gmatch.get("voucher_tag") or ""
-                        if vtag and vtag not in (item.get("narration") or ""):
-                            item["narration"] = f"{(item.get('narration') or '').strip()} {vtag}".strip()
+                        item["narration"] = _append_voucher_tag_or_hint(item.get("narration"), gmatch)
                         notes = _merge_row_note(notes, gmatch["note"])
                     else:
+                        if orig_tx_type == "Income":
+                            item["narration"] = _append_voucher_tag_or_hint(item.get("narration"), None)
                         payload = {
                             "transaction_type": tx_type,
                             "description": desc,
