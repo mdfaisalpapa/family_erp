@@ -1855,10 +1855,18 @@ def _append_property_to_narration(narration, util_match):
     return f"{narr} {tag}".strip()
 
 
+_VOUCHER_DETAIL_TAG_RE = re.compile(r"\[(?:Code|PIN|Valid Till):[^\]]+\]")
+
+
+def _extract_voucher_detail_tag(text):
+    m = _VOUCHER_DETAIL_TAG_RE.search(text or "")
+    return m.group(0).strip() if m else ""
+
+
 def _resolve_gyftr_voucher_addition(ref_no, company, narration="", exclude_log=None):
     """Match an Amazon voucher/gift-card-added Income row by its 16-digit reference_no against GyFTR logs/JEs.
 
-    Returns dict {tx_type, suggested_account, note} or None.
+    Returns dict {tx_type, suggested_account, note, voucher_tag} or None.
     """
     clean_ref = (ref_no or "").strip()
     if not clean_ref or not re.match(r"^\d{10,24}$", clean_ref):
@@ -1904,18 +1912,21 @@ def _resolve_gyftr_voucher_addition(ref_no, company, narration="", exclude_log=N
             "tx_type": "Transfer",
             "suggested_account": voucher_acct,
             "note": f"GyFTR match: {src} (Ref: {clean_ref})",
+            "voucher_tag": _extract_voucher_detail_tag(staged_hit[0].narration),
         }
 
     je_hit = frappe.db.get_value(
         "Journal Entry",
         {"company": company, "docstatus": 1, "cheque_no": clean_ref},
-        "name",
+        ["name", "user_remark"],
+        as_dict=True,
     )
     if je_hit:
         return {
             "tx_type": "Transfer",
             "suggested_account": voucher_acct,
-            "note": f"GyFTR ledger match: {je_hit} (Ref: {clean_ref})",
+            "note": f"GyFTR ledger match: {je_hit.name} (Ref: {clean_ref})",
+            "voucher_tag": _extract_voucher_detail_tag(je_hit.user_remark),
         }
     return None
 
@@ -2042,6 +2053,9 @@ def _reparse_existing_staged_rows(log_doc):
                 row.stage_status = "Pending"
                 row.tx_type = gmatch["tx_type"]
                 row.suggested_account = gmatch["suggested_account"]
+                vtag = gmatch.get("voucher_tag") or ""
+                if vtag and vtag not in (row.narration or ""):
+                    row.narration = f"{(row.narration or '').strip()} {vtag}".strip()
                 row.notes = _merge_row_note(row.notes, " | ".join(x for x in (gmatch["note"], soft_dup) if x))
                 continue
 
@@ -2206,6 +2220,9 @@ def parse_statement_log(log_name):
                         stage_status = "Pending"
                         tx_type = gmatch["tx_type"]
                         suggested = gmatch["suggested_account"] or suggested
+                        vtag = gmatch.get("voucher_tag") or ""
+                        if vtag and vtag not in (item.get("narration") or ""):
+                            item["narration"] = f"{(item.get('narration') or '').strip()} {vtag}".strip()
                         notes = _merge_row_note(notes, gmatch["note"])
                     else:
                         payload = {
