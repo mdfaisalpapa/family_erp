@@ -592,7 +592,11 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
     """
     import json
 
-    if msg.get("attachments"):
+    has_statement_att = any(
+        os.path.splitext(str((a or {}).get("filename") or ""))[1].lower() in ALLOWED_STATEMENT_EXTS
+        for a in (msg.get("attachments") or [])
+    )
+    if has_statement_att:
         return False
 
     body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
@@ -1101,9 +1105,11 @@ def poll_and_import_statements(company=None):
                 })
 
                 if sender_trusted and att:
-                    fdoc = _save_private_attachment(att["filename"], att["content"])
-                    log_doc.attachment_file = fdoc.file_url
-                    log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
+                    att_ext = os.path.splitext(str(att.get("filename") or ""))[1].lower()
+                    if att_ext in ALLOWED_STATEMENT_EXTS:
+                        fdoc = _save_private_attachment(att["filename"], att["content"])
+                        log_doc.attachment_file = fdoc.file_url
+                        log_doc.file_hash = hashlib.sha256(att["content"]).hexdigest()
 
                 log_doc.insert(ignore_permissions=True)
                 if matched and log_doc.attachment_file:
