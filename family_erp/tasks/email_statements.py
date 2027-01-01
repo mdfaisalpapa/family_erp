@@ -1049,9 +1049,15 @@ def poll_and_import_statements(company=None):
                 if sender_trusted and (not matched):
                     if _handle_sbi_unipay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
+                        new_log = frappe.db.get_value("Email Statement Log", {"message_id": mid}, "name")
+                        if new_log:
+                            _auto_import_matched_alert_log(new_log)
                         continue
                     if _handle_alert_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
+                        new_log = frappe.db.get_value("Email Statement Log", {"message_id": mid}, "name")
+                        if new_log:
+                            _auto_import_matched_alert_log(new_log)
                         continue
                 if sender_trusted:
                     matched_atts = _pick_matching_attachments(msg.get("attachments") or [], matched)
