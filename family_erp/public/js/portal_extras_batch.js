@@ -342,6 +342,7 @@
       if (r.ok && !j.exc) {
         if (badgeEl) badgeEl.textContent = isFo ? 'Forecast Only' : 'Auto-Post';
         toast(isFo ? 'Marked Forecast-Only (no auto-post)' : 'Re-enabled Auto-Post', 'success');
+        if (typeof window.loadRecurringRules === 'function') window.loadRecurringRules();
       } else {
         if (chkEl) chkEl.checked = !isFo;
         toast('Failed to update rule mode', 'error');

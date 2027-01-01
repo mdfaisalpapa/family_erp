@@ -1615,12 +1615,19 @@
           </div>
         </div>
         <div class="settings-panel automation-panel" data-automation-panel="recurring" hidden>
-          <div class="panel-header" style="margin-bottom: 0.75rem;">
+          <div class="panel-header" style="margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.5rem;">
             <h3 class="panel-title">Recurring Transaction Rules</h3>
-            {% if can_write %}
-            <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="if(window.openForecastOnlyModal) openForecastOnlyModal()">Forecast-Only</button>
-            <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="toggleRecurringForm()">+ New Rule</button>
-            {% endif %}
+            <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+              <div id="rec-mode-filter" style="display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;font-size:0.75rem;">
+                <button type="button" class="btn" data-rec-filter="all" style="padding:0.28rem 0.6rem;border-radius:0;border:none;font-size:0.75rem;background:var(--primary);color:#fff;" onclick="setRecurringModeFilter('all')">All</button>
+                <button type="button" class="btn btn-outline" data-rec-filter="execute" style="padding:0.28rem 0.6rem;border-radius:0;border:none;border-left:1px solid var(--border);font-size:0.75rem;" onclick="setRecurringModeFilter('execute')">Auto-Post</button>
+                <button type="button" class="btn btn-outline" data-rec-filter="forecast" style="padding:0.28rem 0.6rem;border-radius:0;border:none;border-left:1px solid var(--border);font-size:0.75rem;" onclick="setRecurringModeFilter('forecast')">Forecast-Only</button>
+              </div>
+              {% if can_write %}
+              <button type="button" class="btn btn-outline" style="padding: 0.35rem 0.7rem; font-size: 0.78rem;" onclick="if(window.openForecastOnlyModal) openForecastOnlyModal()">Manage Forecast</button>
+              <button type="button" class="btn btn-primary" style="padding: 0.35rem 0.75rem; font-size: 0.8rem;" onclick="toggleRecurringForm()">+ New Rule</button>
+              {% endif %}
+            </div>
           </div>
           {% if can_write %}
           <form id="recurring-rule-form" onsubmit="submitRecurringRuleForm(event)" style="display: none; background: var(--bg-soft, #f8fafc); border: 1px solid var(--border); border-radius: 10px; padding: 0.85rem; margin-bottom: 0.9rem;">
@@ -4886,13 +4893,37 @@ function _hasRuleForLog(log) {
       _fillAllCompanyAccountOptions(toSel, toSel.value || '');
     }
 
+    let recurringForecastOnlySet = new Set();
+    let recurringModeFilter = 'all';
+
+    function setRecurringModeFilter(mode) {
+      recurringModeFilter = (mode === 'execute' || mode === 'forecast') ? mode : 'all';
+      const wrap = document.getElementById('rec-mode-filter');
+      if (wrap) {
+        wrap.querySelectorAll('[data-rec-filter]').forEach(btn => {
+          const active = btn.dataset.recFilter === recurringModeFilter;
+          btn.style.background = active ? 'var(--primary)' : '';
+          btn.style.color = active ? '#fff' : '';
+          btn.classList.toggle('btn-outline', !active);
+        });
+      }
+      renderRecurringRules();
+    }
+
     async function loadRecurringRules() {
       const listEl = document.getElementById('recurring-rules-list');
       if (!listEl) return;
       try {
-        const res = await fetch(apiUrl('list_recurring_rules'), { credentials: 'same-origin' });
+        const [res, fRes] = await Promise.all([
+          fetch(apiUrl('list_recurring_rules'), { credentials: 'same-origin' }),
+          fetch(apiUrl('get_forecast_only_rules'), { credentials: 'same-origin' }).catch(() => null),
+        ]);
         const json = await res.json();
         recurringRulesCache = (json.message && json.message.items) ? json.message.items : [];
+        if (fRes && fRes.ok) {
+          const fj = await fRes.json().catch(() => ({}));
+          recurringForecastOnlySet = new Set((fj.message && fj.message.rules) || []);
+        }
         recurringLoadedOnce = true;
         renderRecurringRules();
       } catch (e) {
@@ -4903,11 +4934,35 @@ function _hasRuleForLog(log) {
     function renderRecurringRules() {
       const listEl = document.getElementById('recurring-rules-list');
       if (!listEl) return;
-      if (!recurringRulesCache.length) {
-        listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">No recurring rules configured yet.</div>';
+      const foCount = recurringRulesCache.filter(r => recurringForecastOnlySet.has(r.name)).length;
+      const execCount = recurringRulesCache.length - foCount;
+      const fWrap = document.getElementById('rec-mode-filter');
+      if (fWrap) {
+        const bAll = fWrap.querySelector('[data-rec-filter="all"]');
+        const bExec = fWrap.querySelector('[data-rec-filter="execute"]');
+        const bFo = fWrap.querySelector('[data-rec-filter="forecast"]');
+        if (bAll) bAll.textContent = 'All (' + recurringRulesCache.length + ')';
+        if (bExec) bExec.textContent = 'Auto-Post (' + execCount + ')';
+        if (bFo) bFo.textContent = 'Forecast-Only (' + foCount + ')';
+      }
+      const visibleRules = recurringRulesCache.filter(r => {
+        const isFo = recurringForecastOnlySet.has(r.name);
+        if (recurringModeFilter === 'execute') return !isFo;
+        if (recurringModeFilter === 'forecast') return isFo;
+        return true;
+      });
+      if (!visibleRules.length) {
+        const msg = recurringRulesCache.length
+          ? 'No recurring rules match this filter.'
+          : 'No recurring rules configured yet.';
+        listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;">' + msg + '</div>';
         return;
       }
-      listEl.innerHTML = recurringRulesCache.map(r => {
+      listEl.innerHTML = visibleRules.map(r => {
+        const isFo = recurringForecastOnlySet.has(r.name);
+        const modeBadge = isFo
+          ? '<span class="tx-badge" style="background:rgba(100,116,139,0.2);color:var(--text-muted);">Forecast-Only</span>'
+          : '<span class="tx-badge" style="background:rgba(16,185,129,0.16);color:#10b981;">Auto-Post</span>';
         const statusBadge = r.is_active
           ? '<span class="tx-badge status-pill-ok">Active</span>'
           : '<span class="tx-badge">Paused</span>';
@@ -4938,7 +4993,7 @@ function _hasRuleForLog(log) {
 
         return '<div class="acct-row" style="flex-wrap:wrap; gap:0.5rem;">' +
           '<div style="flex:1 1 240px; min-width:0;">' +
-            '<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>' + escHtml(r.rule_name) + '</strong> ' + txBadgeHtml(r.tx_type) + ' ' + statusBadge + '</div>' +
+            '<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;"><strong>' + escHtml(r.rule_name) + '</strong> ' + txBadgeHtml(r.tx_type) + ' ' + statusBadge + ' ' + modeBadge + '</div>' +
             '<div style="font-size:0.74rem;color:var(--text-muted);margin-top:0.15rem;">' + _acctLinkHtml(r.from_account, r.from_account, true) + ' &rarr; ' + (r.to_account ? _acctLinkHtml(r.to_account, r.to_account, true) : escHtml(r.family_company || '-')) + '</div>' +
             '<div style="font-size:0.73rem;color:var(--text-muted);margin-top:0.1rem;">' + metaParts.map(escHtml).join(' &bull; ') + '</div>' +
           '</div>' +
@@ -13846,7 +13901,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_tier1.js?v=18"></script>
   <script src="/assets/family_erp/js/portal_tier2.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_tier3.js?v=4"></script>
-  <script src="/assets/family_erp/js/portal_extras_batch.js?v=8"></script>
+  <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
   <script src="/assets/family_erp/js/portal_advisory.js?v=8"></script>
