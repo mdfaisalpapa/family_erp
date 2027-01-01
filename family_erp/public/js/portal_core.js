@@ -496,15 +496,70 @@
     return out;
   }
 
+  function _sha256FallbackHex(ascii) {
+    // Compact pure-JS SHA-256 for non-HTTPS local dev origins (e.g. http://family.local:8000)
+    // where browsers disable crypto.subtle.
+    var utf8 = unescape(encodeURIComponent(String(ascii)));
+    function rr(n, x) { return (x >>> n) | (x << (32 - n)); }
+    var pow = Math.pow, maxW = pow(2, 32), i, j, res = '';
+    var words = [], bitLen = utf8.length * 8;
+    var hash = [], k = [], pCnt = 0, isComp = {};
+    for (var cand = 2; pCnt < 64; cand++) {
+      if (!isComp[cand]) {
+        for (i = 0; i < 313; i += cand) isComp[i] = cand;
+        hash[pCnt] = (pow(cand, 0.5) * maxW) | 0;
+        k[pCnt++] = (pow(cand, 1 / 3) * maxW) | 0;
+      }
+    }
+    utf8 += '\x80';
+    while ((utf8.length % 64) - 56) utf8 += '\x00';
+    for (i = 0; i < utf8.length; i++) {
+      j = utf8.charCodeAt(i);
+      words[i >> 2] |= j << ((3 - i) % 4) * 8;
+    }
+    words[words.length] = (bitLen / maxW) | 0;
+    words[words.length] = bitLen;
+    for (j = 0; j < words.length;) {
+      var w = words.slice(j, j += 16);
+      var oldH = hash.slice(0);
+      hash = hash.slice(0, 8);
+      for (i = 0; i < 64; i++) {
+        var w15 = w[i - 15], w2 = w[i - 2];
+        var a = hash[0], e = hash[4];
+        var t1 = hash[7] + (rr(6, e) ^ rr(11, e) ^ rr(25, e)) + ((e & hash[5]) ^ ((~e) & hash[6])) + k[i] +
+          (w[i] = (i < 16) ? w[i] : (w[i - 16] + (rr(7, w15) ^ rr(18, w15) ^ (w15 >>> 3)) + w[i - 7] + (rr(17, w2) ^ rr(19, w2) ^ (w2 >>> 10))) | 0);
+        var t2 = (rr(2, a) ^ rr(13, a) ^ rr(22, a)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+        hash = [(t1 + t2) | 0].concat(hash);
+        hash[4] = (hash[4] + t1) | 0;
+      }
+      for (i = 0; i < 8; i++) hash[i] = (hash[i] + oldH[i]) | 0;
+    }
+    for (i = 0; i < 8; i++) {
+      for (j = 3; j + 1; j--) {
+        var b = (hash[i] >> (j * 8)) & 255;
+        res += (b < 16 ? '0' : '') + b.toString(16);
+      }
+    }
+    return res;
+  }
+
   async function _hashPin(pin, saltB64) {
-    var data = new TextEncoder().encode(String(saltB64) + ':' + String(pin));
-    var buf = await root.crypto.subtle.digest('SHA-256', data);
-    return _bytesToB64(new Uint8Array(buf));
+    var raw = String(saltB64) + ':' + String(pin);
+    if (root.crypto && root.crypto.subtle) {
+      var data = new TextEncoder().encode(raw);
+      var buf = await root.crypto.subtle.digest('SHA-256', data);
+      return _bytesToB64(new Uint8Array(buf));
+    }
+    return 'js:' + _sha256FallbackHex(raw);
   }
 
   function _randomBytes(n) {
     var arr = new Uint8Array(n);
-    root.crypto.getRandomValues(arr);
+    if (root.crypto && typeof root.crypto.getRandomValues === 'function') {
+      root.crypto.getRandomValues(arr);
+    } else {
+      for (var i = 0; i < n; i++) arr[i] = Math.floor(Math.random() * 256);
+    }
     return arr;
   }
 
@@ -512,9 +567,6 @@
     var clean = String(pin || '').trim();
     if (!/^\d{4,6}$/.test(clean)) {
       throw new Error('PIN must be 4 to 6 digits.');
-    }
-    if (!root.crypto || !root.crypto.subtle) {
-      throw new Error('Web Crypto API is required (use HTTPS or localhost).');
     }
     var saltB64 = _bytesToB64(_randomBytes(16));
     var hashB64 = await _hashPin(clean, saltB64);
@@ -530,7 +582,7 @@
 
   async function verifyPin(pin) {
     var cfg = _loadLockConfig();
-    if (!cfg || !root.crypto || !root.crypto.subtle) return false;
+    if (!cfg) return false;
     var hashB64 = await _hashPin(String(pin || '').trim(), cfg.pinSalt);
     return hashB64 === cfg.pinHash;
   }
