@@ -260,6 +260,37 @@
     }
   }
 
+  var _lastSyncedAt = Date.now();
+  var _STALE_AFTER_MS = 30 * 60 * 1000;
+
+  function _updateHeaderSyncIndicator(mode, customLabel) {
+    if (typeof document === 'undefined') return;
+    var dot = document.getElementById('fp-sync-dot');
+    var lbl = document.getElementById('fp-sync-label');
+    if (!dot || !lbl) return;
+    if (mode === 'offline' || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+      dot.style.background = '#f59e0b';
+      lbl.textContent = customLabel || 'Offline';
+      return;
+    }
+    var age = Date.now() - _lastSyncedAt;
+    var tStr = _formatCacheTime(_lastSyncedAt);
+    if (age > _STALE_AFTER_MS) {
+      dot.style.background = '#f59e0b';
+      lbl.textContent = tStr ? ('Stale · ' + tStr) : 'Stale';
+    } else {
+      dot.style.background = '#10b981';
+      lbl.textContent = customLabel || (tStr ? ('Synced ' + tStr) : 'Synced');
+    }
+  }
+
+  function refreshFromServer() {
+    _updateHeaderSyncIndicator('online', 'Syncing...');
+    _cacheClearCompany(_getCurrentCompany()).then(function () {
+      root.location.reload();
+    });
+  }
+
   function _setOfflinePill(state, text) {
     if (typeof document === 'undefined' || !document.body) return;
     if (_offlinePillTimer) {
@@ -736,11 +767,20 @@
   if (typeof root.addEventListener === 'function') {
     root.addEventListener('offline', function () {
       _setOfflinePill('offline', 'Offline · showing cached data');
+      _updateHeaderSyncIndicator('offline', 'Offline');
     });
     root.addEventListener('online', function () {
       _setOfflinePill('online', 'Back online');
+      _lastSyncedAt = Date.now();
+      _updateHeaderSyncIndicator('online');
       flushOutbox();
     });
+  }
+  if (typeof document !== 'undefined') {
+    var _initSyncBadge = function () { _updateHeaderSyncIndicator(); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _initSyncBadge);
+    else _initSyncBadge();
+    setInterval(_initSyncBadge, 60000);
   }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', function () {
@@ -797,12 +837,16 @@
         } catch (_) {}
       }
       if (ok && cacheable) {
+        _lastSyncedAt = Date.now();
         _cacheSet(key, opts.company, json.message, json);
         if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
           _setOfflinePill('hidden');
+          _updateHeaderSyncIndicator('online');
         }
       } else if (ok && httpMethod !== 'GET' && httpMethod !== 'HEAD') {
+        _lastSyncedAt = Date.now();
         _cacheClearCompany(opts.company);
+        _updateHeaderSyncIndicator('online');
       }
       return {
         ok: ok,
@@ -818,6 +862,7 @@
         if (cached) {
           var tStr = _formatCacheTime(cached.ts);
           _setOfflinePill('offline', tStr ? ('Offline · cached ' + tStr) : 'Offline · showing cached data');
+          _updateHeaderSyncIndicator('offline', tStr ? ('Cached ' + tStr) : 'Cached');
           return {
             ok: true,
             status: 200,
@@ -861,6 +906,7 @@
     portalFetch: portalFetch,
     withButtonDisabled: withButtonDisabled,
     clearLocalCache: clearLocalCache,
+    refreshFromServer: refreshFromServer,
     queueAction: queueAction,
     flushOutbox: flushOutbox,
     appLock: {
