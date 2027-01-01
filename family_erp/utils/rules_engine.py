@@ -558,6 +558,33 @@ def _rules_disjoint(r1, r2):
 			if v2 and v2.issubset(n1):
 				return True
 
+		# Also check `source_or_destination_account_is` disjointness (including against
+		# single-sided account triggers whose transfer target does not overlap either).
+		sd1 = {tok for v in _pos_values(r1, "source_or_destination_account_is") for tok in _pipe_tokens(v)}
+		sd2 = {tok for v in _pos_values(r2, "source_or_destination_account_is") for tok in _pipe_tokens(v)}
+		if sd1 and sd2 and not (sd1 & sd2):
+			return True
+		for sd_set, other_rule in ((sd1, r2), (sd2, r1)):
+			if not sd_set:
+				continue
+			o_src = {tok for v in _pos_values(other_rule, "source_account_is") for tok in _pipe_tokens(v)}
+			o_dst = {tok for v in _pos_values(other_rule, "destination_account_is") for tok in _pipe_tokens(v)}
+			if o_src and not (sd_set & o_src):
+				o_ct = {
+					(a.get("action_value") or "").strip().lower()
+					for a in (other_rule.get("actions") or [])
+					if (a.get("action_type") or "").strip().lower() == "convert_transfer"
+				}
+				if o_ct and not (sd_set & o_ct):
+					return True
+			if o_dst and not (sd_set & o_dst):
+				o_src_all = o_src
+				if not o_src_all:
+					# e.g. dst is Card A (not in sd_set) and rule is a skip/expense (no overlapping src)
+					o_acts = {(a.get("action_type") or "").strip().lower() for a in (other_rule.get("actions") or [])}
+					if o_acts == {"skip_transaction"}:
+						return True
+
 	a1 = [k for k in (_parse_amount_key(v) for v in _pos_values(r1, "amount_is")) if k is not None]
 	a2 = [k for k in (_parse_amount_key(v) for v in _pos_values(r2, "amount_is")) if k is not None]
 	if r1_all and r2_all and a1 and a2 and not (set(a1) & set(a2)):
@@ -718,6 +745,26 @@ def _actions_summary(rule):
 	return ", ".join(parts)
 
 
+def _is_cc_match_suspense_pair(r1, r2):
+	"""Return True when one rule is `match_credit_card_due` and the other is a
+	`convert_transfer` fallback into a Suspense account (intentional pairing)."""
+	def _kinds(r):
+		has_match = False
+		has_suspense = False
+		for a in (r.get("actions") or []):
+			at = (a.get("action_type") or "").strip().lower()
+			av = (a.get("action_value") or "").strip().lower()
+			if at == "match_credit_card_due":
+				has_match = True
+			elif at == "convert_transfer" and "suspense" in av:
+				has_suspense = True
+		return has_match, has_suspense
+
+	m1, s1 = _kinds(r1)
+	m2, s2 = _kinds(r2)
+	return (m1 and s2) or (m2 and s1)
+
+
 def find_rule_conflicts(candidate_rule, existing_rules, exclude_name=None):
 	"""Finds exact duplicates, action conflicts, and overlapping triggers for candidate_rule."""
 	cand_key = _norm_triggers_key(candidate_rule)
@@ -727,6 +774,8 @@ def find_rule_conflicts(candidate_rule, existing_rules, exclude_name=None):
 		if exclude_name and ex_name == exclude_name:
 			continue
 		if _rules_disjoint(candidate_rule, ex):
+			continue
+		if _is_cc_match_suspense_pair(candidate_rule, ex):
 			continue
 
 		if cand_key == _norm_triggers_key(ex) and cand_key[1]:
