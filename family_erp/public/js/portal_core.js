@@ -806,6 +806,59 @@
     });
   }
 
+  // Handle Web Share Target handoff (/family?shared=1) from sw.js
+  function _consumeSharedStatement() {
+    if (typeof root.location === 'undefined' || typeof indexedDB === 'undefined') return;
+    if (!/[?&]shared=1(?:&|$)/.test(root.location.search || '')) return;
+    try {
+      var cleanUrl = root.location.pathname + (root.location.search || '').replace(/([?&])shared=1(&|$)/, function (_, p1, p2) {
+        return (p1 === '?' && p2 === '&') ? '?' : (p2 === '&' ? p1 : '');
+      }) + (root.location.hash || '');
+      if (root.history && typeof root.history.replaceState === 'function') {
+        root.history.replaceState(null, '', cleanUrl || '/family');
+      }
+    } catch (_) {}
+
+    var req = indexedDB.open('family_erp_shared_files', 1);
+    req.onsuccess = function () {
+      var db = req.result;
+      if (!db.objectStoreNames.contains('pending')) return;
+      try {
+        var tx = db.transaction('pending', 'readwrite');
+        var store = tx.objectStore('pending');
+        var getReq = store.get('latest');
+        getReq.onsuccess = function () {
+          var rec = getReq.result;
+          store.delete('latest');
+          if (!rec || !rec.blob) return;
+          var applyFile = function () {
+            if (typeof root.openUploadStatementModal === 'function') {
+              root.openUploadStatementModal();
+            }
+            setTimeout(function () {
+              var inp = document.getElementById('us-file');
+              if (inp && typeof DataTransfer !== 'undefined') {
+                var dt = new DataTransfer();
+                var f = (rec.blob instanceof File) ? rec.blob : new File([rec.blob], rec.name || 'shared-statement.pdf', { type: rec.type || 'application/pdf' });
+                dt.items.add(f);
+                inp.files = dt.files;
+                if (typeof root.updateStatementDropLabel === 'function') root.updateStatementDropLabel(inp);
+              }
+              toast('Shared statement ready — select a rule and tap Upload & Parse.', 'info');
+            }, 180);
+          };
+          if (typeof root.openUploadStatementModal === 'function') applyFile();
+          else setTimeout(applyFile, 600);
+        };
+      } catch (_) {}
+    };
+  }
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _consumeSharedStatement);
+    else _consumeSharedStatement();
+  }
+
   // Lightweight pull-to-refresh on touch devices when scrolled to top (no open modal)
   if (typeof document !== 'undefined' && typeof root.addEventListener === 'function') {
     var _ptrStartY = null;

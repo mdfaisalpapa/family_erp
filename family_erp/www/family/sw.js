@@ -1,4 +1,39 @@
-const CACHE_NAME = 'family-portal-shell-v6';
+const CACHE_NAME = 'family-portal-shell-v7';
+const SHARE_DB_NAME = 'family_erp_shared_files';
+const SHARE_STORE_NAME = 'pending';
+
+function _stashSharedFile(file) {
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(SHARE_DB_NAME, 1);
+      req.onupgradeneeded = (ev) => {
+        const db = ev.target.result;
+        if (!db.objectStoreNames.contains(SHARE_STORE_NAME)) {
+          db.createObjectStore(SHARE_STORE_NAME, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => {
+        try {
+          const tx = req.result.transaction(SHARE_STORE_NAME, 'readwrite');
+          tx.objectStore(SHARE_STORE_NAME).put({
+            id: 'latest',
+            name: file.name || 'shared-statement.pdf',
+            type: file.type || 'application/pdf',
+            blob: file,
+            ts: Date.now(),
+          });
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (_) {
+          resolve(false);
+        }
+      };
+      req.onerror = () => resolve(false);
+    } catch (_) {
+      resolve(false);
+    }
+  });
+}
 // Public static icons/manifest (stale-while-revalidate)
 const STATIC_URLS = [
   '/family/manifest.json',
@@ -40,9 +75,25 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const req = event.request;
+  const url = new URL(req.url);
+
+  // Handle Web Share Target (OS "Share PDF -> Family ERP")
+  if (req.method === 'POST' && url.origin === self.location.origin && url.pathname === '/family/share-target') {
+    event.respondWith((async () => {
+      try {
+        const fd = await req.formData();
+        const file = fd.get('statement_file');
+        if (file && typeof file.arrayBuffer === 'function') {
+          await _stashSharedFile(file);
+        }
+      } catch (_) {}
+      return Response.redirect('/family?shared=1', 303);
+    })());
+    return;
+  }
+
   if (req.method !== 'GET') return;
 
-  const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
