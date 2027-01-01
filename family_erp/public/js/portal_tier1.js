@@ -255,8 +255,18 @@
   window.toggleCurrentTxReviewed = async function () {
     const voucherNo = (typeof currentDetailVoucher !== 'undefined') ? currentDetailVoucher : '';
     if (!voucherNo) return;
-    const nextState = _reviewedSet.has(voucherNo) ? 0 : 1;
+    const prevState = _reviewedSet.has(voucherNo);
+    const nextState = prevState ? 0 : 1;
+    // Optimistic UI update
+    if (nextState) _reviewedSet.add(voucherNo);
+    else _reviewedSet.delete(voucherNo);
+    window.syncTxDetailReviewedBtn(voucherNo);
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && window.FamilyPortalCore && window.FamilyPortalCore.queueAction) {
+        await window.FamilyPortalCore.queueAction('toggle_je_reviewed', { voucher_no: voucherNo, reviewed: nextState }, 'Review toggle');
+        toast(nextState ? 'Reviewed (queued offline)' : 'Unmarked (queued offline)', 'info');
+        return;
+      }
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.toggle_je_reviewed'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -264,14 +274,26 @@
         body: JSON.stringify({ voucher_no: voucherNo, reviewed: nextState }),
       });
       const j = await r.json();
-      if (!r.ok || j.exc) { toast('Failed to update review state', 'error'); return; }
-      if (nextState) _reviewedSet.add(voucherNo);
-      else _reviewedSet.delete(voucherNo);
-      window.syncTxDetailReviewedBtn(voucherNo);
+      if (!r.ok || j.exc) {
+        // Revert optimistic update on server rejection
+        if (prevState) _reviewedSet.add(voucherNo);
+        else _reviewedSet.delete(voucherNo);
+        window.syncTxDetailReviewedBtn(voucherNo);
+        toast('Failed to update review state', 'error');
+        return;
+      }
       toast(nextState ? 'Marked as reviewed' : 'Unmarked review', 'success');
       if (typeof window.loadHomeTier1Widgets === 'function') window.loadHomeTier1Widgets();
     } catch (_) {
-      toast('Network error updating review state', 'error');
+      if (window.FamilyPortalCore && window.FamilyPortalCore.queueAction) {
+        await window.FamilyPortalCore.queueAction('toggle_je_reviewed', { voucher_no: voucherNo, reviewed: nextState }, 'Review toggle');
+        toast(nextState ? 'Reviewed (queued offline)' : 'Unmarked (queued offline)', 'info');
+      } else {
+        if (prevState) _reviewedSet.add(voucherNo);
+        else _reviewedSet.delete(voucherNo);
+        window.syncTxDetailReviewedBtn(voucherNo);
+        toast('Network error updating review state', 'error');
+      }
     }
   };
 
@@ -296,7 +318,21 @@
     const inp = document.getElementById('txd-comment-input');
     const text = inp ? inp.value.trim() : '';
     if (!voucherNo || !text) return;
+    const _appendOptimisticNote = (label) => {
+      const el = document.getElementById('txd-comments-list');
+      if (!el) return;
+      const html = `<div style="padding:0.28rem 0.45rem;border-left:2px solid #b45309;background:var(--bg-soft);border-radius:4px;font-size:0.75rem;"><div>${esc(text)}</div><div style="font-size:0.67rem;color:#b45309;">${esc(label)}</div></div>`;
+      if (el.textContent && el.textContent.indexOf('No family notes yet') >= 0) el.innerHTML = html;
+      else el.insertAdjacentHTML('afterbegin', html);
+    };
     try {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && window.FamilyPortalCore && window.FamilyPortalCore.queueAction) {
+        await window.FamilyPortalCore.queueAction('add_tx_comment', { voucher_no: voucherNo, comment: text }, 'Family note');
+        inp.value = '';
+        _appendOptimisticNote('Pending sync');
+        toast('Note queued offline', 'info');
+        return;
+      }
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.add_tx_comment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
@@ -312,7 +348,14 @@
         toast('Failed to add note', 'error');
       }
     } catch (_) {
-      toast('Network error adding note', 'error');
+      if (window.FamilyPortalCore && window.FamilyPortalCore.queueAction) {
+        await window.FamilyPortalCore.queueAction('add_tx_comment', { voucher_no: voucherNo, comment: text }, 'Family note');
+        inp.value = '';
+        _appendOptimisticNote('Pending sync');
+        toast('Note queued offline', 'info');
+      } else {
+        toast('Network error adding note', 'error');
+      }
     }
   };
 

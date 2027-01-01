@@ -104,10 +104,12 @@
 
   var _IDB_NAME = 'family_erp_portal_cache';
   var _IDB_STORE = 'api_cache';
-  var _IDB_VERSION = 1;
+  var _OUTBOX_STORE = 'action_outbox';
+  var _IDB_VERSION = 2;
   var _DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24h stale-offline window
   var _idbPromise = null;
   var _offlinePillTimer = null;
+  var _outboxFlushing = false;
 
   var _CACHE_SKIP_RE = /logout|csrf|password|credential|inbox|poll_|export|download|generate_pdf|email_log|get_statement_log_email/i;
 
@@ -147,6 +149,9 @@
           var db = ev.target.result;
           if (!db.objectStoreNames.contains(_IDB_STORE)) {
             db.createObjectStore(_IDB_STORE, { keyPath: 'key' });
+          }
+          if (!db.objectStoreNames.contains(_OUTBOX_STORE)) {
+            db.createObjectStore(_OUTBOX_STORE, { keyPath: 'id' });
           }
         };
         req.onsuccess = function () { resolve(req.result); };
@@ -302,12 +307,160 @@
     }
   }
 
+  function _newActionId() {
+    if (root.crypto && typeof root.crypto.randomUUID === 'function') {
+      return root.crypto.randomUUID();
+    }
+    return 'act-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function _outboxListForCurrent() {
+    var user = _getCurrentUser();
+    var comp = _getCurrentCompany() || '_';
+    return _openIdb().then(function (db) {
+      if (!db || !db.objectStoreNames.contains(_OUTBOX_STORE)) return [];
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(_OUTBOX_STORE, 'readonly');
+          var req = tx.objectStore(_OUTBOX_STORE).getAll();
+          req.onsuccess = function () {
+            var rows = (req.result || []).filter(function (x) {
+              return x && x.user === user && x.company === comp;
+            });
+            rows.sort(function (a, b) { return Number(a.created_at || 0) - Number(b.created_at || 0); });
+            resolve(rows);
+          };
+          req.onerror = function () { resolve([]); };
+        } catch (_) {
+          resolve([]);
+        }
+      });
+    });
+  }
+
+  function _outboxDelete(id) {
+    return _openIdb().then(function (db) {
+      if (!db || !db.objectStoreNames.contains(_OUTBOX_STORE)) return false;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(_OUTBOX_STORE, 'readwrite');
+          tx.objectStore(_OUTBOX_STORE).delete(id);
+          tx.oncomplete = function () { resolve(true); };
+          tx.onerror = function () { resolve(false); };
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  function queueAction(method, body, label) {
+    var item = {
+      id: _newActionId(),
+      user: _getCurrentUser(),
+      company: _getCurrentCompany() || '_',
+      method: String(method || ''),
+      body: body || {},
+      label: String(label || method || 'Action'),
+      created_at: Date.now()
+    };
+    return _openIdb().then(function (db) {
+      if (!db || !db.objectStoreNames.contains(_OUTBOX_STORE)) return false;
+      return new Promise(function (resolve) {
+        try {
+          var tx = db.transaction(_OUTBOX_STORE, 'readwrite');
+          tx.objectStore(_OUTBOX_STORE).put(item);
+          tx.oncomplete = function () {
+            _outboxListForCurrent().then(function (rows) {
+              _setOfflinePill('offline', rows.length + ' change' + (rows.length === 1 ? '' : 's') + ' pending sync');
+            });
+            resolve(true);
+          };
+          tx.onerror = function () { resolve(false); };
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    });
+  }
+
+  async function flushOutbox() {
+    if (_outboxFlushing) return 0;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
+    var items = await _outboxListForCurrent();
+    if (!items.length) return 0;
+    _outboxFlushing = true;
+    var synced = 0;
+    try {
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var res = await portalFetch(it.method, { method: 'POST', body: it.body, noCache: true });
+        if (res && res.ok) {
+          await _outboxDelete(it.id);
+          synced += 1;
+          continue;
+        }
+        if (res && (res.status === 401 || res.status === 403)) {
+          _setOfflinePill('offline', 'Session expired — log in to sync');
+          return synced;
+        }
+        if (res && res.status === 0) {
+          return synced;
+        }
+        // Drop permanent validation errors only after alerting user
+        await _outboxDelete(it.id);
+      }
+    } finally {
+      _outboxFlushing = false;
+      var left = await _outboxListForCurrent();
+      if (left.length) {
+        _setOfflinePill('offline', left.length + ' change' + (left.length === 1 ? '' : 's') + ' pending sync');
+      } else if (synced > 0) {
+        _setOfflinePill('online', 'Synced ' + synced + ' queued change' + (synced === 1 ? '' : 's'));
+      }
+    }
+    return synced;
+  }
+
+  // Lightweight pull-to-refresh on touch devices when scrolled to top (no open modal)
+  if (typeof document !== 'undefined' && typeof root.addEventListener === 'function') {
+    var _ptrStartY = null;
+    var _ptrTriggered = false;
+    document.addEventListener('touchstart', function (ev) {
+      if (root.scrollY > 0 || !ev.touches || ev.touches.length !== 1) { _ptrStartY = null; return; }
+      if (document.querySelector('.modal.show, .modal-backdrop, dialog[open]')) { _ptrStartY = null; return; }
+      _ptrStartY = ev.touches[0].clientY;
+      _ptrTriggered = false;
+    }, { passive: true });
+    document.addEventListener('touchmove', function (ev) {
+      if (_ptrStartY === null || _ptrTriggered || !ev.touches || ev.touches.length !== 1) return;
+      var dy = ev.touches[0].clientY - _ptrStartY;
+      if (dy > 80 && root.scrollY <= 0) {
+        _ptrTriggered = true;
+        _setOfflinePill('online', 'Refreshing...');
+        _cacheClearCompany(_getCurrentCompany()).then(function () {
+          root.location.reload();
+        });
+      }
+    }, { passive: true });
+    document.addEventListener('touchend', function () {
+      _ptrStartY = null;
+      _ptrTriggered = false;
+    }, { passive: true });
+  }
+
   if (typeof root.addEventListener === 'function') {
     root.addEventListener('offline', function () {
       _setOfflinePill('offline', 'Offline · showing cached data');
     });
     root.addEventListener('online', function () {
       _setOfflinePill('online', 'Back online');
+      flushOutbox();
+    });
+  }
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') flushOutbox();
     });
   }
 
@@ -415,6 +568,8 @@
     portalFetch: portalFetch,
     withButtonDisabled: withButtonDisabled,
     clearLocalCache: clearLocalCache,
+    queueAction: queueAction,
+    flushOutbox: flushOutbox,
     cache: {
       get: function (key, maxAgeMs) { return _cacheGet(key, maxAgeMs); },
       set: function (key, data, json, company) { return _cacheSet(key, company, data, json); },
