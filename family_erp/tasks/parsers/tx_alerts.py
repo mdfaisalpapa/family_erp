@@ -96,7 +96,56 @@ _NACH_TOWARDS_RE = re.compile(
 	r"towards\s+([A-Za-z0-9,./\- ]+?)(?=\s+with\s+UMRN|\s+on\s+|$)",
 	re.I,
 )
+_HDFC_ADDED_TO_RE = re.compile(
+	r"\badded\s+to\s+([A-Za-z0-9@._&*\- ]{3,64}?)(?=\s+account\s+on|\s+on\s+|$)",
+	re.I,
+)
+_SBI_DC_OWNER_RE = re.compile(r"Terminal\s+Owner\s+Name\s+(.+?)\s+Terminal\s+Id\b", re.I)
+_SBI_DC_DT_RE = re.compile(r"Date\s*&\s*Time\s+([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4},?\s+\d{1,2}:\d{2}(?::\d{2})?)", re.I)
+_SBI_DC_TXN_RE = re.compile(r"Transaction\s+Number\s+([A-Z0-9]{6,32})", re.I)
+_SBI_DC_AMT_RE = re.compile(r"Amount\s*\((?:INR|Rs\.?)\)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
+_SBI_DC_LAST4_RE = re.compile(r"Last\s+4\s+Digit\s+of\s+Card\s*[X*]*(\d{4})\b", re.I)
+_SBI_DC_TYPE_RE = re.compile(r"Transaction\s+Type\s+([A-Za-z_ ]+?)(?=\s+Channel\b|\s+City\b|$)", re.I)
 _NEXT_MSG_HDR_RE = re.compile(r"\bFrom:\s+(?:HDFC|alerts|\"|[^\n<]*<[^>]*@)", re.I)
+
+
+def _parse_sbi_debit_card_alert(clean_body, received_on=""):
+	"""Parse SBI Debit Card HTML-table transaction alert email."""
+	if not re.search(r"Valued\s+SBI\s+Debit\s+Card\s+Holder", clean_body or "", re.I):
+		return None
+	amt_m = _SBI_DC_AMT_RE.search(clean_body)
+	if not amt_m:
+		return None
+	amount = round(flt(amt_m.group(1).replace(",", "")), 2)
+	if amount <= 0:
+		return None
+	owner_m = _SBI_DC_OWNER_RE.search(clean_body)
+	merchant = re.sub(r"\s+", " ", owner_m.group(1)).strip(" -_.,:")[:80] if owner_m else "SBI Debit Card"
+	dt_m = _SBI_DC_DT_RE.search(clean_body)
+	dt_text = dt_m.group(1) if dt_m else clean_body
+	tx_date = _parse_alert_date(dt_text, fallback=received_on)
+	tx_time = _parse_alert_time(dt_text)
+	ref_m = _SBI_DC_TXN_RE.search(clean_body)
+	ref_no = ref_m.group(1).strip().upper() if ref_m else ""
+	suf_m = _SBI_DC_LAST4_RE.search(clean_body)
+	acct_suffix = suf_m.group(1) if suf_m else ""
+	type_m = _SBI_DC_TYPE_RE.search(clean_body)
+	tx_kind = (type_m.group(1).strip().upper() if type_m else "")
+	tx_type = "Income" if any(k in tx_kind for k in ("CREDIT", "REFUND", "REVERSAL", "DEPOSIT")) else "Expense"
+	narration = merchant
+	if acct_suffix and f"XX{acct_suffix}" not in narration.upper():
+		narration = f"{narration} (XX{acct_suffix})"
+	return {
+		"tx_date": tx_date,
+		"tx_time": tx_time,
+		"tx_type": tx_type,
+		"amount": amount,
+		"reference_no": ref_no,
+		"account_suffix": acct_suffix,
+		"merchant": merchant,
+		"narration": narration[:140],
+		"source_kind": "alert",
+	}
 
 
 def _strip_html(text):
@@ -231,6 +280,9 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		return None
 	if _IGNORE_RE.search(subj) or _IGNORE_BODY_RE.search(clean_body):
 		return None
+	sbi_dc = _parse_sbi_debit_card_alert(clean_body, received_on=received_on)
+	if sbi_dc:
+		return sbi_dc
 	if _BALANCE_ONLY_RE.search(clean_body) and not _TX_VERB_RE.search(clean_body):
 		return None
 	if not _ALERT_HINT_RE.search(combined):
@@ -250,7 +302,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		re.I,
 	)
 	strong_dr = re.search(
-		r"\b(debited\s+(?:from|with|by)|has\s+been\s+debited|was\s+debited|is\s+debited|spent\s+(?:on|at)|withdrawn\s+from|sent\s+(?:rs|inr|₹)|charged\s+(?:on|to|for)|paid\s+to)\b",
+		r"\b(debited\s+(?:from|with|by)|has\s+been\s+debited|was\s+debited|is\s+debited|deducted\s+from|spent\s+(?:on|at)|withdrawn\s+from|sent\s+(?:rs|inr|₹)|charged\s+(?:on|to|for)|paid\s+to)\b",
 		combined,
 		re.I,
 	)
@@ -264,7 +316,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		tx_type = "Income" if strong_cr.start() < strong_dr.start() else "Expense"
 	else:
 		is_credit = bool(re.search(r"\b(credited|received|deposited|refund(?:ed)?|cashback\s+credited)\b", combined, re.I)) and not is_card_bill_from_acct
-		is_debit = bool(re.search(r"\b(debited|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
+		is_debit = bool(re.search(r"\b(debited|deducted|spent|charged|withdrawn|paid|purchase|sent\s+(?:rs|inr|₹))\b", combined, re.I))
 		if not is_credit and not is_debit:
 			return None
 		tx_type = "Income" if (is_credit and not is_debit) else "Expense"
@@ -294,6 +346,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 		_UPI_SENDER_RE if tx_type == "Income" else None,
 		_UPI_TOWARDS_VPA_RE,
 		_UPI_PAID_TO_RE,
+		(_HDFC_ADDED_TO_RE if tx_type == "Expense" else None),
 		_CARD_REVERSAL_AT_RE,
 		_SPENT_AT_RE,
 		_NACH_TOWARDS_RE,

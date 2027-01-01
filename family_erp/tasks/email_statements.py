@@ -675,11 +675,20 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
         return False
 
     body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
-    is_gyftr_email = (
+    subj_low = subj_txt.lower()
+    body_low = body_txt.lower()
+    is_cc_tx_alert = (
+        "credit card transaction alert" in subj_low
+        or "were spent on your" in body_low
+    )
+    is_gyftr_email = (not is_cc_tx_alert) and (
         "gyftr" in outer_email
-        or "gyftr" in subj_txt.lower()
-        or ("gifts@gyftr.com" in body_txt.lower())
-        or ("gyftr via hdfc" in body_txt.lower())
+        or "gyftr" in subj_low
+        or ("gifts@gyftr.com" in body_low)
+        or ("gyftr via hdfc" in body_low)
+        or ("gift voucher from au rewardz" in subj_low)
+        or ("aubankrewardz@brandvouchers.aubank.in" in body_low)
+        or ("aubankrewardz" in outer_email)
     )
     if is_gyftr_email:
         from family_erp.tasks.parsers.gyftr import parse_gyftr_email_vouchers

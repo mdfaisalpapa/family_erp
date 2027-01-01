@@ -44,7 +44,7 @@ def _strip_html(text):
 
 
 def _clean_brand(raw_brand):
-	b = re.sub(r"^.*?(?:details below:|voucher details\.|Instant Voucher details)\s*", "", (raw_brand or "").strip(), flags=re.I)
+	b = re.sub(r"^.*?(?:details below:|voucher details\.|Instant Voucher details|Voucher Details)\s*", "", (raw_brand or "").strip(), flags=re.I)
 	b = re.sub(r"^.*?Click Here\s*", "", b, flags=re.I)
 	b = re.sub(r"^.*?(?:Reference\s*ID|Voucher\s*ID|GCID)\s+\S+\s+Valid\s*Till\s+\d+\s+\w+\s+\d{4}\s*", "", b, flags=re.I)
 	b = re.sub(r"^.*?Valid\s*Till\s+\d+\s+\w+\s+\d{4}\s*", "", b, flags=re.I)
