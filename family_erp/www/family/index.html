@@ -5870,6 +5870,9 @@ function _hasRuleForLog(log) {
 
     async function doLogout() {
       try {
+        if (window.FamilyPortalCore && typeof window.FamilyPortalCore.clearLocalCache === 'function') {
+          await window.FamilyPortalCore.clearLocalCache();
+        }
         if ('caches' in window) {
           const keys = await caches.keys();
           await Promise.all(keys.map((k) => caches.delete(k)));
@@ -13836,7 +13839,7 @@ function _hasRuleForLog(log) {
       obs.observe(document.body, { attributes: true, attributeFilter: ['class'], subtree: true });
     })();
   </script>
-  <script src="/assets/family_erp/js/portal_core.js?v=3"></script>
+  <script src="/assets/family_erp/js/portal_core.js?v=4"></script>
   <script src="/assets/family_erp/js/portal_extras.js?v=29"></script>
   <script src="/assets/family_erp/js/portal_planning.js?v=14"></script>
   <script src="/assets/family_erp/js/portal_strategic.js?v=21"></script>
