@@ -34,6 +34,42 @@ class FamilyGroup(Document):
 				frappe.throw(_("Duplicate Family Company mapping: {0}").format(m.family_company))
 			seen_companies.add(m.family_company)
 
+		# Enforce 1:1 mapping: each authorised forwarder email belongs to exactly one company
+		seen_forwarders = {}
+		for fwd in self.statement_forwarders or []:
+			clean_email = (fwd.email or "").strip().lower()
+			clean_comp = (fwd.company or "").strip()
+			if not clean_email or not clean_comp:
+				continue
+			fwd.email = clean_email
+			if clean_email in seen_forwarders and seen_forwarders[clean_email] != clean_comp:
+				frappe.throw(
+					_("Forwarder email '{0}' is already linked to company '{1}'. Each forwarder email can only map to one company.").format(
+						clean_email, seen_forwarders[clean_email]
+					)
+				)
+			seen_forwarders[clean_email] = clean_comp
+			if frappe.db.table_exists("Family Group"):
+				conflicts = frappe.db.sql(
+					"""SELECT sf.company, fg.name
+					   FROM `tabStatement Forwarder` sf
+					   INNER JOIN `tabFamily Group` fg
+					     ON sf.parent = fg.name AND sf.parenttype = 'Family Group'
+					   WHERE fg.is_active = 1
+					     AND fg.name != %s
+					     AND LOWER(TRIM(sf.email)) = %s
+					     AND sf.company != %s
+					   LIMIT 1""",
+					(self.name or "", clean_email, clean_comp),
+					as_dict=True,
+				)
+				if conflicts:
+					frappe.throw(
+						_("Forwarder email '{0}' is already linked to company '{1}' in Family Group '{2}'.").format(
+							clean_email, conflicts[0].company, conflicts[0].name
+						)
+					)
+
 		# Ensure head_user is listed in members table as Head and demote any former Head rows
 		if self.head_user and self.primary_company:
 			for mb in self.members or []:

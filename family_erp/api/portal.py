@@ -4359,12 +4359,16 @@ def get_statement_inbox():
 	]
 
 	inbox_name = get_company_inbox_name(company)
-	if frappe.db.exists("Email Account", inbox_name):
-		ea = frappe.get_doc("Email Account", inbox_name)
+	shared_ea = getattr(settings, "statement_email_account", None) if settings else None
+	target_ea = inbox_name if frappe.db.exists("Email Account", inbox_name) else shared_ea
+	is_shared = bool(target_ea and target_ea != inbox_name)
+	if target_ea and frappe.db.exists("Email Account", target_ea):
+		ea = frappe.get_doc("Email Account", target_ea)
 		return {
 			"company": company,
 			"can_write": can_write,
 			"configured": True,
+			"is_shared": is_shared,
 			"email_account": ea.name,
 			"email_id": ea.email_id or "",
 			"service": ea.service or "GMail",
@@ -4376,6 +4380,7 @@ def get_statement_inbox():
 		"company": company,
 		"can_write": can_write,
 		"configured": False,
+		"is_shared": False,
 		"email_account": inbox_name,
 		"email_id": "",
 		"service": "GMail",
@@ -4390,62 +4395,83 @@ def save_statement_inbox(email_id, password=None, service="GMail", email_server=
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
-	email_id = (email_id or "").strip()
-	if not email_id or "@" not in email_id:
-		frappe.throw(_("Please enter a valid email address."))
-
-	clean_service = (service or "GMail").strip()
-	if clean_service != "GMail" and "System Manager" not in set(frappe.get_roles()):
-		frappe.throw(_("Only System Managers can configure custom IMAP servers."), frappe.PermissionError)
 
 	from family_erp.tasks.email_statements import get_company_inbox_name
+	from family_erp.utils.family_group import get_group_settings_for_company
 
 	inbox_name = get_company_inbox_name(company)
+	settings = get_group_settings_for_company(company)
+	shared_ea = getattr(settings, "statement_email_account", None) if settings else None
+	using_shared = bool(not frappe.db.exists("Email Account", inbox_name) and shared_ea and frappe.db.exists("Email Account", shared_ea))
+	is_sys_mgr = "System Manager" in set(frappe.get_roles())
+
 	prev_ignore = frappe.flags.ignore_permissions
 	try:
 		frappe.flags.ignore_permissions = True
-		exists = frappe.db.exists("Email Account", inbox_name)
-		if exists:
-			ea = frappe.get_doc("Email Account", inbox_name)
+		if using_shared:
+			# On a shared inbox, only System Manager may edit IMAP credentials; regular users update forwarders only.
+			if (password or "").strip() or (email_server or "").strip():
+				if not is_sys_mgr:
+					frappe.throw(_("Only System Managers can modify the shared Statement Inbox credentials."), frappe.PermissionError)
 		else:
-			if not (password or "").strip():
-				frappe.throw(_("App Password is required when configuring a new Statement Inbox."))
-			ea = frappe.new_doc("Email Account")
-			ea.email_account_name = inbox_name
+			email_id = (email_id or "").strip()
+			if not email_id or "@" not in email_id:
+				frappe.throw(_("Please enter a valid email address."))
 
-		ea.email_id = email_id
-		ea.service = clean_service
-		if ea.service == "GMail":
-			ea.email_server = "imap.gmail.com"
-			ea.incoming_port = 993
-			ea.use_imap = 1
-			ea.use_ssl = 1
-		else:
-			ea.email_server = _validate_imap_hostname(email_server)
-			port_val = cint(incoming_port) if incoming_port is not None else 993
-			if port_val < 1 or port_val > 65535:
-				frappe.throw(_("Incoming port must be between 1 and 65535."))
-			ea.incoming_port = port_val
-			ea.use_imap = 1
-			ea.use_ssl = 1
-		ea.enable_incoming = 1
-		ea.default_incoming = 0
-		ea.enable_outgoing = 0
-		ea.append_to = ""
-		if not ea.get("imap_folder"):
-			ea.append("imap_folder", {"folder_name": "INBOX", "append_to": ""})
-		if (password or "").strip():
-			ea.password = password.strip()
-		ea.flags.ignore_permissions = True
-		ea.save(ignore_permissions=True)
+			clean_service = (service or "GMail").strip()
+			if clean_service != "GMail" and not is_sys_mgr:
+				frappe.throw(_("Only System Managers can configure custom IMAP servers."), frappe.PermissionError)
+
+			exists = frappe.db.exists("Email Account", inbox_name)
+			if exists:
+				ea = frappe.get_doc("Email Account", inbox_name)
+			else:
+				if not (password or "").strip():
+					frappe.throw(_("App Password is required when configuring a new Statement Inbox."))
+				ea = frappe.new_doc("Email Account")
+				ea.email_account_name = inbox_name
+
+			ea.email_id = email_id
+			ea.service = clean_service
+			if ea.service == "GMail":
+				ea.email_server = "imap.gmail.com"
+				ea.incoming_port = 993
+				ea.use_imap = 1
+				ea.use_ssl = 1
+			else:
+				ea.email_server = _validate_imap_hostname(email_server)
+				port_val = cint(incoming_port) if incoming_port is not None else 993
+				if port_val < 1 or port_val > 65535:
+					frappe.throw(_("Incoming port must be between 1 and 65535."))
+				ea.incoming_port = port_val
+				ea.use_imap = 1
+				ea.use_ssl = 1
+			ea.enable_incoming = 1
+			ea.default_incoming = 0
+			ea.enable_outgoing = 0
+			ea.append_to = ""
+			if not ea.get("imap_folder"):
+				ea.append("imap_folder", {"folder_name": "INBOX", "append_to": ""})
+			if (password or "").strip():
+				ea.password = password.strip()
+			ea.flags.ignore_permissions = True
+			ea.save(ignore_permissions=True)
 
 		if forwarder_emails is not None:
-			parsed_forwarders = [e.lower() for e in _parse_csv_list(forwarder_emails, split_newlines=True)]
+			parsed_forwarders = []
+			for e in _parse_csv_list(forwarder_emails, split_newlines=True):
+				addr = e.lower()
+				if addr not in parsed_forwarders:
+					parsed_forwarders.append(addr)
 			for addr in parsed_forwarders:
 				frappe.utils.validate_email_address(addr, throw=True)
-			from family_erp.utils.family_group import get_group_settings_for_company
-
-			settings = get_group_settings_for_company(company)
+				for r in (getattr(settings, "statement_forwarders", None) or []):
+					if (r.company or "") != company and (r.email or "").strip().lower() == addr:
+						frappe.throw(
+							_("Forwarder email '{0}' is already linked to company '{1}'. Each forwarder email can only map to one company.").format(
+								addr, r.company
+							)
+						)
 			kept = [r for r in (getattr(settings, "statement_forwarders", None) or []) if r.company != company]
 			settings.set("statement_forwarders", [])
 			for r in kept:
@@ -4481,15 +4507,22 @@ def poll_statement_inbox_portal():
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
 	from family_erp.tasks.email_statements import get_company_inbox_name, poll_and_import_statements
+	from family_erp.utils.family_group import get_group_settings_for_company
 
 	inbox_name = get_company_inbox_name(company)
-	if not frappe.db.exists("Email Account", inbox_name):
+	target_ea = inbox_name if frappe.db.exists("Email Account", inbox_name) else None
+	if not target_ea:
+		settings = get_group_settings_for_company(company)
+		shared_ea = getattr(settings, "statement_email_account", None) if settings else None
+		if shared_ea and frappe.db.exists("Email Account", shared_ea):
+			target_ea = shared_ea
+	if not target_ea:
 		frappe.throw(_("Please configure your Statement Inbox first."))
 
 	prev_ignore = frappe.flags.ignore_permissions
 	try:
 		frappe.flags.ignore_permissions = True
-		ea = frappe.get_doc("Email Account", inbox_name)
+		ea = frappe.get_doc("Email Account", target_ea)
 		ea.receive()
 		processed = poll_and_import_statements(company=company)
 	finally:

@@ -678,3 +678,186 @@ class TestEmailStatements(unittest.TestCase):
             fake_imap.logout.assert_called_once()
             fake_db.set_value.assert_called_once_with("Email Statement Log", "STMT-LOG-OLD-2", {"attachment_file": "/private/files/second.pdf"}, update_modified=False)
             fake_db.commit.assert_called_once()
+
+    def test_build_forwarder_company_map_flags_conflicts(self):
+        from types import SimpleNamespace
+        from family_erp.tasks.email_statements import _build_forwarder_company_map
+
+        mock_db = MagicMock()
+        mock_db.table_exists.return_value = True
+        mock_db.sql.return_value = [
+            {"company": "Co A", "email": "Alice@Example.com"},
+            {"company": "Co A", "email": "shared@example.com"},
+            {"company": "Co B", "email": "bob@example.com"},
+            {"company": "Co B", "email": "shared@example.com"},
+        ]
+        with (
+            patch("family_erp.tasks.email_statements.frappe.db", mock_db),
+            patch("family_erp.tasks.email_statements.frappe.get_single", return_value=SimpleNamespace(statement_forwarders=[])),
+            patch("family_erp.tasks.email_statements.frappe.log_error") as mock_log,
+        ):
+            fmap = _build_forwarder_company_map()
+            self.assertEqual(fmap["alice@example.com"], "Co A")
+            self.assertEqual(fmap["bob@example.com"], "Co B")
+            self.assertIsNone(fmap["shared@example.com"])
+            mock_log.assert_called_once()
+
+    def test_shared_inbox_routes_by_1_to_1_forwarder_and_fails_closed(self):
+        inserted = []
+        mock_doc = MagicMock(attachment_file=None)
+        mock_doc.name = "LOG-SHARED"
+
+        def fake_get_doc(arg):
+            inserted.append(arg)
+            return mock_doc
+
+        msg_bob = {
+            "message_id": "shared-m1",
+            "from_address": "Bob <bob@example.com>",
+            "subject": "Credit Card Statement",
+        }
+        msg_unknown = {
+            "message_id": "shared-m2",
+            "from_address": "Stranger <stranger@example.com>",
+            "subject": "Credit Card Statement",
+        }
+        with (
+            patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[
+                {"name": "R-B", "company": "Co B", "target_account": "Card - B", "from_pattern": "example.com", "subject_pattern": "Statement"},
+            ]),
+            patch("family_erp.tasks.email_statements._build_forwarder_company_map", return_value={"bob@example.com": "Co B"}),
+            patch("family_erp.tasks.email_statements._is_shared_email_account", return_value=True),
+            patch("family_erp.tasks.email_statements._get_company_forwarders", return_value=[]),
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
+            patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("Co A", "Shared Inbox")]),
+            patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg_bob, msg_unknown]),
+            patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False))),
+            patch("family_erp.tasks.email_statements.frappe.get_doc", side_effect=fake_get_doc),
+            patch("family_erp.tasks.email_statements.parse_statement_log"),
+        ):
+            count = poll_and_import_statements()
+            self.assertEqual(count, 2)
+            # Bob's mail routes to Co B and matches R-B even though Shared Inbox belongs to Co A (and Co A has no rules)
+            self.assertEqual(inserted[0]["company"], "Co B")
+            self.assertEqual(inserted[0]["statement_rule"], "R-B")
+            self.assertEqual(inserted[0]["status"], "Fetched")
+            # Unknown sender on shared inbox fails closed
+            self.assertEqual(inserted[1]["status"], "Unmatched")
+            self.assertEqual(inserted[1]["error_log"], "Sender not trusted")
+
+    def test_shared_inbox_alerts_route_by_1_to_1_forwarder(self):
+        from family_erp.tasks.email_statements import poll_and_import_alerts
+
+        msg_bob = {
+            "message_id": "alert-shared-1",
+            "from_address": "Bob <bob@example.com>",
+            "subject": "UPI alert",
+            "attachments": [],
+        }
+        with (
+            patch("family_erp.tasks.email_statements._resolve_company_inboxes", return_value=[("Co A", "Shared Inbox")]),
+            patch("family_erp.tasks.email_statements.frappe.get_all", return_value=[]),
+            patch("family_erp.tasks.email_statements._build_forwarder_company_map", return_value={"bob@example.com": "Co B"}),
+            patch("family_erp.tasks.email_statements._is_shared_email_account", return_value=True),
+            patch("family_erp.tasks.email_statements._get_company_forwarders", return_value=[]),
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
+            patch("family_erp.tasks.email_statements._fetch_unread_statement_messages", return_value=[msg_bob]),
+            patch("family_erp.tasks.email_statements.frappe.db", MagicMock(exists=MagicMock(return_value=False), get_value=MagicMock(return_value=None))),
+            patch("family_erp.tasks.email_statements._handle_sbi_unipay_message", return_value=False),
+            patch("family_erp.tasks.email_statements._handle_alert_message", return_value=True) as mock_alert,
+        ):
+            count = poll_and_import_alerts()
+            self.assertEqual(count, 1)
+            self.assertEqual(mock_alert.call_args[0][1], "Co B")
+
+    def test_verify_autoforward_header_via_imap_accepts_matching_x_forwarded_for(self):
+        from family_erp.tasks.email_statements import _verify_autoforward_header_via_imap
+
+        fake_acc = MagicMock(
+            name="Shared Inbox",
+            email_server="imap.gmail.com",
+            email_id="family.erp@gmail.com",
+            incoming_port="993",
+            use_ssl=1,
+        )
+        fake_acc.get_password.return_value = "secret"
+
+        fake_imap = MagicMock()
+        fake_imap.search.return_value = ("OK", [b"17"])
+        fake_imap.fetch.return_value = (
+            "OK",
+            [(b"17 (BODY[HEADER.FIELDS ...])", b"X-Forwarded-For: mdfaisalpapa@gmail.com family.erp@gmail.com\r\n\r\n")],
+        )
+
+        mock_db = MagicMock(exists=MagicMock(return_value=True))
+        with (
+            patch("family_erp.tasks.email_statements.frappe.db", mock_db),
+            patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=fake_acc),
+            patch("imaplib.IMAP4_SSL", return_value=fake_imap),
+        ):
+            verified = _verify_autoforward_header_via_imap(
+                "Shared Inbox",
+                "<msg1@alerts.sbi.bank.in>",
+                ["mdfaisalpapa@gmail.com"],
+            )
+            self.assertEqual(verified, "mdfaisalpapa@gmail.com")
+            fake_imap.select.assert_called_once_with("INBOX", readonly=True)
+            fake_imap.logout.assert_called_once()
+
+        # Spoofed/missing X-Forwarded-For must fail closed
+        fake_imap.fetch.return_value = ("OK", [(b"17 (BODY[HEADER.FIELDS ...])", b"Subject: Fake\r\n\r\n")])
+        with (
+            patch("family_erp.tasks.email_statements.frappe.db", mock_db),
+            patch("family_erp.tasks.email_statements.frappe.get_doc", return_value=fake_acc),
+            patch("imaplib.IMAP4_SSL", return_value=fake_imap),
+        ):
+            self.assertIsNone(
+                _verify_autoforward_header_via_imap(
+                    "Shared Inbox",
+                    "<msg2@alerts.sbi.bank.in>",
+                    ["mdfaisalpapa@gmail.com"],
+                )
+            )
+
+    def test_resolve_company_for_message_uses_verified_autoforward(self):
+        from family_erp.tasks.email_statements import _resolve_company_for_message
+
+        msg = {
+            "message_id": "112606@bbps.sbi",
+            "from_address": "donotreply.bbps@alerts.sbi.bank.in",
+            "recipients": "mdfaisalpapa@gmail.com",
+        }
+        with (
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
+            patch("family_erp.tasks.email_statements._verify_autoforward_header_via_imap", return_value="mdfaisalpapa@gmail.com") as mock_verify,
+        ):
+            comp, trusted, skip = _resolve_company_for_message(
+                msg=msg,
+                outer_email="donotreply.bbps@alerts.sbi.bank.in",
+                inbox_company="Co A",
+                forwarder_map={"mdfaisalpapa@gmail.com": "Faisal Household"},
+                inbox_forwarders=[],
+                is_shared=True,
+                email_account="Shared Inbox",
+            )
+            self.assertEqual(comp, "Faisal Household")
+            self.assertTrue(trusted)
+            self.assertFalse(skip)
+            mock_verify.assert_called_once()
+
+        # When IMAP verification fails, shared inbox fails closed
+        with (
+            patch("family_erp.tasks.email_statements._resolve_inbound_group_for_message", return_value=None),
+            patch("family_erp.tasks.email_statements._verify_autoforward_header_via_imap", return_value=None),
+        ):
+            comp, trusted, skip = _resolve_company_for_message(
+                msg=msg,
+                outer_email="donotreply.bbps@alerts.sbi.bank.in",
+                inbox_company="Co A",
+                forwarder_map={"mdfaisalpapa@gmail.com": "Faisal Household"},
+                inbox_forwarders=[],
+                is_shared=True,
+                email_account="Shared Inbox",
+            )
+            self.assertFalse(trusted)
+            self.assertFalse(skip)

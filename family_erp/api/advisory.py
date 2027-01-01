@@ -1252,6 +1252,60 @@ def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
 	except Exception:
 		frappe.logger("family_erp").warning(f"Advisory statement watchdog failed: {frappe.get_traceback()}")
 
+	# Unredeemed / pending GyFTR gift vouchers waiting in Statement Staging
+	try:
+		pending_vouchers = frappe.db.sql(
+			"""SELECT r.parent AS log_name, r.tx_date, r.amount, r.narration, r.suggested_account
+			   FROM `tabStatement Staged Row` r
+			   INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+			   WHERE l.company = %s
+			     AND r.stage_status = 'Pending'
+			     AND (r.target_account LIKE '%%Gyftr%%' OR BINARY r.narration LIKE 'GyFTR %%')
+			   ORDER BY r.tx_date ASC, r.parent ASC, r.idx ASC
+			   LIMIT 50""",
+			(company,),
+			as_dict=True,
+		)
+		if pending_vouchers:
+			total_val = round(sum(flt(v.amount) for v in pending_vouchers), 2)
+			unmapped_cnt = sum(1 for v in pending_vouchers if not str(v.suggested_account or "").strip())
+			oldest_dt = str(pending_vouchers[0].tx_date or "")[:10]
+			msg_parts = [
+				f"₹{total_val:,.0f} across {len(pending_vouchers)} unredeemed/pending GyFTR voucher(s) (oldest: {oldest_dt})."
+			]
+			if unmapped_cnt:
+				msg_parts.append(f"{unmapped_cnt} row(s) still need an expense account picked.")
+			_add(
+				cards,
+				"unredeemed_gyftr_vouchers",
+				"warn",
+				"Vouchers",
+				f"{len(pending_vouchers)} pending/unredeemed voucher(s) (₹{total_val:,.0f})",
+				" ".join(msg_parts),
+				action_label="Statement Logs",
+				tab="automation",
+				subtab="auto-logs",
+				score=72,
+				details={
+					"columns": ["Voucher", "Date", "Amount", "Log", "Status"],
+					"rows": [
+						{
+							"name": str(v.narration or "GyFTR Voucher")[:52],
+							"holder": str(v.tx_date or "")[:10],
+							"value": flt(v.amount),
+							"c1": str(v.log_name),
+							"c1_num": None,
+							"c2": "Needs Account" if not str(v.suggested_account or "").strip() else "Pending Import",
+							"c2_num": -1 if not str(v.suggested_account or "").strip() else 0,
+						}
+						for v in pending_vouchers
+					],
+					"guide": "Redeem or assign an expense account to these vouchers under Automation → Statement Logs so your Gyftr Vouchers clearing balance stays accurate.",
+				},
+			)
+	except Exception:
+		frappe.logger("family_erp").warning(f"Advisory voucher check failed: {frappe.get_traceback()}")
+
 	# Filter out dismissed cards and rank highest score first
 	visible = [c for c in cards if c["id"] not in dismissed]
 	visible.sort(key=lambda x: -flt(x.get("score")))

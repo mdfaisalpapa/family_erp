@@ -70,6 +70,261 @@ def _get_company_forwarders(company):
     return out
 
 
+def _build_forwarder_company_map():
+    """Return a 1:1 `{email_lower: company}` map across all active Family Groups and legacy settings.
+
+    If the same email is mapped to multiple distinct companies (dirty data), its entry is
+    set to `None` (ambiguous -> fail closed) and an error is logged.
+    """
+    fwd_map = {}
+    conflicts = set()
+
+    def _register(email_val, comp_val):
+        clean_email = (email_val or "").strip().lower()
+        clean_comp = (comp_val or "").strip()
+        if not clean_email or not clean_comp:
+            return
+        if clean_email in conflicts:
+            return
+        existing = fwd_map.get(clean_email)
+        if existing and existing != clean_comp:
+            conflicts.add(clean_email)
+            fwd_map[clean_email] = None
+            frappe.log_error(
+                title=f"Forwarder email conflict: {clean_email}",
+                message=(
+                    f"Authorised forwarder email '{clean_email}' is mapped to multiple companies "
+                    f"('{existing}' and '{clean_comp}'). Failing closed until resolved to 1:1."
+                ),
+            )
+            return
+        fwd_map[clean_email] = clean_comp
+
+    try:
+        if frappe.db.table_exists("Family Group"):
+            rows = frappe.db.sql(
+                """SELECT sf.email, sf.company
+                   FROM `tabStatement Forwarder` sf
+                   INNER JOIN `tabFamily Group` fg
+                     ON sf.parent = fg.name AND sf.parenttype = 'Family Group'
+                   WHERE fg.is_active = 1""",
+                as_dict=True,
+            )
+            for r in rows or []:
+                _register(r.get("email"), r.get("company"))
+    except Exception:
+        pass
+
+    try:
+        settings = frappe.get_single("Family Accounting Settings")
+        for r in (getattr(settings, "statement_forwarders", None) or []):
+            _register(getattr(r, "email", None), getattr(r, "company", None))
+    except Exception:
+        pass
+
+    return fwd_map
+
+
+def _is_shared_email_account(email_account):
+    """Return True if `email_account` is shared across multiple companies/groups."""
+    ea = (email_account or "").strip()
+    if not ea or ea.startswith(INBOX_PREFIX):
+        return False
+    try:
+        if not frappe.db.table_exists("Family Group"):
+            return False
+        owners = frappe.db.sql(
+            """SELECT DISTINCT primary_company
+               FROM `tabFamily Group`
+               WHERE is_active = 1 AND statement_email_account = %s""",
+            (ea,),
+            pluck=True,
+        ) or []
+        if len(owners) > 1:
+            return True
+        if len(owners) == 1:
+            fwd_companies = frappe.db.sql(
+                """SELECT DISTINCT sf.company
+                   FROM `tabStatement Forwarder` sf
+                   INNER JOIN `tabFamily Group` fg
+                     ON sf.parent = fg.name AND sf.parenttype = 'Family Group'
+                   WHERE fg.is_active = 1
+                     AND fg.statement_email_account = %s
+                     AND COALESCE(TRIM(sf.company), '') != ''""",
+                (ea,),
+                pluck=True,
+            ) or []
+            if len(fwd_companies) > 1:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _extract_recipient_emails(msg):
+    """Extract deduplicated lowercase bare email addresses from recipient headers."""
+    out = []
+    if not isinstance(msg, dict):
+        return out
+    for key in ("recipients", "recipient", "to", "cc"):
+        raw = msg.get(key) or ""
+        for addr in re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", str(raw)):
+            clean = addr.strip().lower()
+            if clean and clean not in out:
+                out.append(clean)
+    return out
+
+
+def _verify_autoforward_header_via_imap(email_account, message_id, candidate_emails):
+    """Verify via IMAP header peek that Gmail/provider auto-forwarded `message_id` from a candidate email.
+
+    Checks `X-Forwarded-For` (source address) and `Resent-From` headers using `BODY.PEEK[HEADER.FIELDS ...]`.
+    Returns the verified lowercase email address, or `None` if not verified or on any error (fail closed).
+    """
+    import email as email_mod
+    import imaplib
+
+    candidates = {(c or "").strip().lower() for c in (candidate_emails or []) if (c or "").strip()}
+    bare_mid = re.sub(r'[\r\n"]', "", str(message_id or "")).strip().strip("<>")
+    if not email_account or not candidates or not bare_mid or "@" not in bare_mid:
+        return None
+    if not frappe.db.exists("Email Account", email_account):
+        return None
+
+    acc = frappe.get_doc("Email Account", email_account)
+    password = acc.get_password("password", raise_exception=False)
+    inbox_id = (acc.email_id or "").strip().lower()
+    if not password or not acc.email_server or not inbox_id:
+        return None
+
+    port = int(acc.incoming_port or (993 if acc.use_ssl else 143))
+    conn = None
+    try:
+        conn = imaplib.IMAP4_SSL(acc.email_server, port) if acc.use_ssl else imaplib.IMAP4(acc.email_server, port)
+        conn.login(acc.email_id, password)
+        conn.select("INBOX", readonly=True)
+
+        matched_ids = []
+        for cand_mid in (f"<{bare_mid}>", bare_mid):
+            typ, data = conn.search(None, "HEADER", "Message-ID", f'"{cand_mid}"')
+            if typ == "OK" and data and data[0]:
+                matched_ids = data[0].split()
+                break
+        if not matched_ids:
+            return None
+
+        typ, msg_data = conn.fetch(
+            matched_ids[-1],
+            "(BODY.PEEK[HEADER.FIELDS (X-Forwarded-For Resent-From)])",
+        )
+        if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+            return None
+
+        hdr_msg = email_mod.message_from_bytes(msg_data[0][1])
+        # Gmail sets: X-Forwarded-For: <source_gmail> <destination_inbox>
+        for raw_val in hdr_msg.get_all("X-Forwarded-For") or []:
+            addrs = [
+                a.strip().lower()
+                for a in re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", str(raw_val))
+            ]
+            if not addrs:
+                continue
+            src_addr = addrs[0]
+            if src_addr != inbox_id and src_addr in candidates:
+                return src_addr
+
+        for raw_val in hdr_msg.get_all("Resent-From") or []:
+            for a in re.findall(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", str(raw_val)):
+                src_addr = a.strip().lower()
+                if src_addr != inbox_id and src_addr in candidates:
+                    return src_addr
+    except Exception:
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
+    return None
+
+
+def _resolve_company_for_message(
+    msg,
+    outer_email,
+    inbox_company,
+    forwarder_map,
+    inbox_forwarders,
+    is_shared,
+    company_filter=None,
+    email_account=None,
+):
+    """Resolve `(eff_company, sender_trusted, skip_msg)` for an incoming email.
+
+    Priority:
+      1. Catch-all inbound recipient alias (`<slug>@in.domain`).
+      2. 1:1 authorised forwarder email lookup (`outer_email -> company`).
+      3. Verified auto-forward header (`X-Forwarded-For` / `Resent-From` via IMAP peek)
+         when `recipients`/`cc` contains a trusted forwarder email.
+      4. Dedicated single-company inbox fallback (preserves existing allowlist behavior).
+         Shared inboxes fail closed when no alias or authorised forwarder matches.
+    """
+    alias_fg = _resolve_inbound_group_for_message(msg)
+    if alias_fg and alias_fg.primary_company:
+        eff_company = alias_fg.primary_company
+        if company_filter and eff_company != company_filter:
+            return eff_company, False, True
+        eff_forwarders = (
+            _get_company_forwarders(eff_company)
+            if eff_company != inbox_company
+            else inbox_forwarders
+        )
+        sender_trusted = (not eff_forwarders) or (outer_email in eff_forwarders)
+        return eff_company, sender_trusted, False
+
+    if outer_email and outer_email in forwarder_map:
+        fwd_company = forwarder_map[outer_email]
+        if fwd_company is None:
+            # Ambiguous 1:many conflict detected -> fail closed
+            return inbox_company, False, False
+        if company_filter and fwd_company != company_filter:
+            return fwd_company, False, True
+        return fwd_company, True, False
+
+    # Check if this is an auto-forwarded email from a trusted forwarder listed in recipients/cc
+    recipient_emails = _extract_recipient_emails(msg)
+    if recipient_emails and email_account:
+        if is_shared:
+            candidates = [
+                e for e in recipient_emails
+                if e in forwarder_map and forwarder_map[e] is not None
+            ]
+        else:
+            inbox_fwd_set = {e.lower() for e in (inbox_forwarders or [])}
+            candidates = [
+                e for e in recipient_emails
+                if (e in inbox_fwd_set) or (forwarder_map.get(e) == inbox_company)
+            ]
+        if candidates:
+            verified_fwd = _verify_autoforward_header_via_imap(
+                email_account=email_account,
+                message_id=msg.get("message_id"),
+                candidate_emails=candidates,
+            )
+            if verified_fwd:
+                fwd_company = forwarder_map.get(verified_fwd) or inbox_company
+                if company_filter and fwd_company != company_filter:
+                    return fwd_company, False, True
+                return fwd_company, True, False
+
+    if is_shared:
+        # Fail closed on shared inbox for unknown / unauthorized senders
+        return inbox_company, False, False
+
+    sender_trusted = (not inbox_forwarders) or (outer_email in inbox_forwarders)
+    return inbox_company, sender_trusted, False
+
+
 def _resolve_account_by_suffix(company, suffix, rules=None):
     """Resolve a 4-digit bank account / debit card / credit card suffix to a leaf Account.
 
@@ -135,11 +390,10 @@ def _resolve_company_inboxes(company=None):
             pairs.append((company, inbox))
             seen.add(inbox)
         settings = get_group_settings_for_company(company)
-        if settings and settings.primary_company == company:
-            fallback = settings.statement_email_account
-            if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
-                pairs.append((company, fallback))
-                seen.add(fallback)
+        fallback = getattr(settings, "statement_email_account", None) if settings else None
+        if fallback and fallback not in seen and frappe.db.exists("Email Account", {"name": fallback, "enable_incoming": 1}):
+            pairs.append((company, fallback))
+            seen.add(fallback)
         return pairs
 
     for ea in frappe.get_all("Email Account", filters={"enable_incoming": 1, "name": ["like", f"{INBOX_PREFIX}%"]}, pluck="name"):
@@ -222,17 +476,20 @@ def _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt,
             if mb.status != "Active":
                 continue
             disp = (mb.display_name or "").strip()
-            first_tok = disp.split()[0].lower() if disp else ""
-            if not first_tok:
+            tokens = [t.lower() for t in disp.split() if len(t) >= 3]
+            if not tokens:
                 continue
-            matched_bank = next(
-                (a["name"] for a in bank_accounts if "sbi" in (a.get("name") or "").lower() and first_tok in (a.get("name") or "").lower()),
-                None,
-            )
-            if matched_bank:
-                if mb.user:
-                    from_map.setdefault(mb.user.strip().lower(), matched_bank)
-                from_map.setdefault(first_tok, matched_bank)
+            matched_bank = None
+            for tok in tokens:
+                matched_bank = next(
+                    (a["name"] for a in bank_accounts if "sbi" in (a.get("name") or "").lower() and tok in (a.get("name") or "").lower()),
+                    None,
+                )
+                if matched_bank:
+                    if mb.user:
+                        from_map.setdefault(mb.user.strip().lower(), matched_bank)
+                    from_map.setdefault(tok, matched_bank)
+                    break
     except Exception:
         pass
     try:
@@ -250,7 +507,7 @@ def _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt,
     for idx, it in enumerate(success_items, start=1):
         from_acct = match_unipay_from_account(
             bank_accounts,
-            recipient_email=it.get("recipient_email") or "",
+            recipient_email=it.get("recipient_email") or _extract_bare_email(msg.get("recipients")),
             outer_subject=subj_txt,
             outer_from=outer_email,
             custom_map=from_map,
@@ -656,9 +913,11 @@ def poll_and_import_alerts(company=None):
     )
 
     processed = 0
+    forwarder_map = _build_forwarder_company_map()
     for inbox_company, email_account in inboxes:
         rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
         forwarders = _get_company_forwarders(inbox_company)
+        is_shared = _is_shared_email_account(email_account)
         for idx, msg in enumerate(_fetch_unread_statement_messages(email_account=email_account, include_attachments=False), start=1):
             mid = (msg.get("message_id") or "").strip()
             if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
@@ -672,16 +931,30 @@ def poll_and_import_alerts(company=None):
                 outer_email = _extract_bare_email(msg.get("from_address"))
                 if outer_email in _NOISE_SENDERS:
                     continue
-                sender_trusted = (not forwarders) or (outer_email in forwarders)
-                if not sender_trusted:
+                eff_company, sender_trusted, skip_msg = _resolve_company_for_message(
+                    msg=msg,
+                    outer_email=outer_email,
+                    inbox_company=inbox_company,
+                    forwarder_map=forwarder_map,
+                    inbox_forwarders=forwarders,
+                    is_shared=is_shared,
+                    company_filter=company,
+                    email_account=email_account,
+                )
+                if skip_msg or not sender_trusted:
                     continue
-                if rules and _match_rule(rules, msg):
+                eff_rules = (
+                    rules
+                    if eff_company == inbox_company
+                    else [r for r in all_rules if r.get("company") == eff_company]
+                )
+                if eff_rules and _match_rule(eff_rules, msg):
                     continue
                 subj_txt = (msg.get("subject") or "").strip()
                 handled = False
-                if _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                if _handle_sbi_unipay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                     handled = True
-                elif _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+                elif _handle_alert_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                     handled = True
                 if handled:
                     processed += 1
@@ -722,12 +995,14 @@ def poll_and_import_statements(company=None):
 
     processed = 0
     warned_no_forwarders = set()
+    forwarder_map = _build_forwarder_company_map()
     for inbox_company, email_account in inboxes:
         rules = [r for r in all_rules if not inbox_company or r.get("company") == inbox_company]
-        if not rules:
+        is_shared = _is_shared_email_account(email_account)
+        if not rules and not is_shared:
             continue
         forwarders = _get_company_forwarders(inbox_company)
-        if not forwarders and inbox_company not in warned_no_forwarders:
+        if not is_shared and not forwarders and inbox_company not in warned_no_forwarders:
             warned_no_forwarders.add(inbox_company)
             frappe.log_error(
                 title=f"Statement poll warning: {inbox_company}",
@@ -744,19 +1019,23 @@ def poll_and_import_statements(company=None):
                 outer_email = _extract_bare_email(msg.get("from_address"))
                 if outer_email in _NOISE_SENDERS:
                     continue
-                # Route catch-all inbound aliases (`<slug>@in.domain`) to the owning Family Group
-                eff_company = inbox_company
-                eff_rules = rules
-                eff_forwarders = forwarders
-                alias_fg = _resolve_inbound_group_for_message(msg)
-                if alias_fg and alias_fg.primary_company:
-                    if company and alias_fg.primary_company != company:
-                        continue
-                    eff_company = alias_fg.primary_company
-                    if eff_company != inbox_company:
-                        eff_rules = [r for r in all_rules if r.get("company") == eff_company]
-                        eff_forwarders = _get_company_forwarders(eff_company)
-                sender_trusted = (not eff_forwarders) or (outer_email in eff_forwarders)
+                eff_company, sender_trusted, skip_msg = _resolve_company_for_message(
+                    msg=msg,
+                    outer_email=outer_email,
+                    inbox_company=inbox_company,
+                    forwarder_map=forwarder_map,
+                    inbox_forwarders=forwarders,
+                    is_shared=is_shared,
+                    company_filter=company,
+                    email_account=email_account,
+                )
+                if skip_msg:
+                    continue
+                eff_rules = (
+                    rules
+                    if eff_company == inbox_company
+                    else [r for r in all_rules if r.get("company") == eff_company]
+                )
                 subj_txt = (msg.get("subject") or "").strip()
                 if not sender_trusted:
                     matched = None

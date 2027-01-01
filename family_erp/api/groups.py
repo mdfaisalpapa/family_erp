@@ -520,13 +520,6 @@ def update_family_group_settings(group_name=None, invite_enabled=None, statement
 				frappe.throw(_("Email Account '{0}' does not exist.").format(ea))
 			if "System Manager" not in set(frappe.get_roles(user)) and not frappe.has_permission("Email Account", "read", doc=ea):
 				frappe.throw(_("You do not have permission to bind Email Account '{0}'.").format(ea), frappe.PermissionError)
-			other_fg = frappe.db.get_value(
-				"Family Group",
-				{"statement_email_account": ea, "name": ["!=", fg.name], "is_active": 1},
-				"name",
-			)
-			if other_fg:
-				frappe.throw(_("Email Account '{0}' is already linked to another Family Group.").format(ea), frappe.PermissionError)
 		fg.statement_email_account = ea or None
 	fg.flags.ignore_permissions = True
 	fg.save()
