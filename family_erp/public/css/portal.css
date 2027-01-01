@@ -1463,11 +1463,11 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
 .modal-dialog {
   background: white;
   border-radius: 16px;
-  max-width: 520px;
+  max-width: 560px;
   width: 100%;
-  max-height: 92vh;
+  max-height: 94vh;
   overflow-y: auto;
-  padding: 1.35rem;
+  padding: 0.95rem 1.2rem;
   box-shadow: 0 20px 25px -5px rgba(0,0,0,0.18);
 }
 .modal-dialog.is-dragging {
@@ -1478,9 +1478,15 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 1rem;
+  margin-bottom: 0.6rem;
   cursor: grab;
   user-select: none;
+  position: sticky;
+  top: -0.95rem;
+  z-index: 5;
+  background: inherit;
+  padding: 0.45rem 0 0.4rem;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
 }
 .modal-header:active { cursor: grabbing; }
 .modal-header button,
@@ -1488,24 +1494,68 @@ html[data-theme="dark"] .cat-pace-marker { background: #e2e8f0; opacity: 0.75; }
 .modal-header input,
 .modal-header select { cursor: pointer; }
 .form-field {
-  margin-bottom: 0.85rem;
+  margin-bottom: 0.55rem;
 }
 .form-field label {
   display: block;
-  font-size: 0.78rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--text-muted);
-  margin-bottom: 0.3rem;
+  margin-bottom: 0.2rem;
 }
 .form-control {
   width: 100%;
   box-sizing: border-box;
-  padding: 0.55rem 0.7rem;
+  padding: 0.42rem 0.65rem;
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  font-size: 0.9rem;
+  font-size: 0.86rem;
   background: white;
   color: var(--text-main);
+}
+/* Wider desktop layouts for major forms to avoid scrolling */
+#tx-modal .modal-dialog { max-width: 780px; }
+#template-modal .modal-dialog { max-width: 680px; }
+#lease-modal .modal-dialog { max-width: 760px !important; }
+#tenant-bill-modal .modal-dialog { max-width: 760px !important; }
+#rule-editor-modal .modal-dialog { max-width: 840px !important; }
+#budget-modal .modal-dialog,
+#savings-goal-modal .modal-dialog,
+#adjust-balance-modal .modal-dialog { max-width: 620px !important; }
+
+@media (min-width: 640px) {
+  #tx-create-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 0.85rem;
+    align-items: start;
+  }
+  #tx-create-form > #tx-family-fields:not([style*="none"]) {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 0.85rem;
+  }
+  #tx-create-form > .form-field {
+    margin-bottom: 0;
+  }
+  /* Keep full-width sections spanning both columns */
+  #tx-create-form > #tx-split-section,
+  #tx-create-form > .modal-actions,
+  #tx-create-form > div[style*="justify-content:flex-end"],
+  #tx-create-form > div[style*="justify-content: flex-end"] {
+    grid-column: 1 / -1;
+  }
+  #tx-create-form > .form-field:has(#modal-tag-chips),
+  #tx-create-form > .form-field:has(#tx-receipt-input),
+  #tx-create-form > .form-field:has(#tx-attachment-input) {
+    grid-column: 1 / -1;
+  }
+  #tx-modal .assistant-box {
+    padding: 0.5rem 0.7rem;
+    margin-bottom: 0.5rem;
+  }
+  #tx-modal .assistant-hint { display: none; }
 }
 .chip-row {
   display: flex;
