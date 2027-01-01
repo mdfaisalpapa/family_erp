@@ -585,6 +585,81 @@ def _handle_sbi_unipay_message(msg, inbox_company, rules, outer_email, subj_txt,
     return True
 
 
+def _handle_hdfc_billpay_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
+    """Handle HDFC Bank BillPay / SmartPay (hdfcbankbillpay@billdesk.in) success notifications.
+
+    Resolves both source (Debit Card last 4) and destination (Credit Card last 4)
+    deterministically via `_resolve_account_by_suffix`. Declined/scheduled/setup alerts
+    are logged as ignored (0 rows) so they never pollute pending review.
+    Returns True if handled, else False.
+    """
+    from family_erp.tasks.parsers.hdfc_billpay import is_hdfc_billpay_message, parse_hdfc_billpay_email
+
+    body_txt = msg.get("html_content") or msg.get("body") or msg.get("html") or msg.get("text") or ""
+    if not is_hdfc_billpay_message(subject=subj_txt, from_address=outer_email, body=body_txt):
+        return False
+
+    received_date = str(msg.get("received_on") or "")[:10]
+    parsed = parse_hdfc_billpay_email(subject=subj_txt, body=body_txt, received_on=received_date)
+    if not parsed:
+        # Declined / scheduled / new-biller / bill-presented notice -> record cleanly without staging rows
+        ign = frappe.get_doc({
+            "doctype": "Email Statement Log",
+            "message_id": mid,
+            "received_on": msg.get("received_on"),
+            "from_address": (msg.get("from_address") or "").strip(),
+            "subject": subj_txt,
+            "company": inbox_company,
+            "status": "Imported",
+            "rows_parsed": 0,
+            "rows_skipped": 1,
+            "error_log": "HDFC BillPay non-success notification skipped (declined/scheduled/info).",
+        })
+        ign.insert(ignore_permissions=True)
+        return True
+
+    from_acct = _resolve_account_by_suffix(inbox_company, parsed.get("source_last4"), rules=rules) if parsed.get("source_last4") else None
+    to_acct = _resolve_account_by_suffix(inbox_company, parsed.get("dest_last4"), rules=rules) if parsed.get("dest_last4") else None
+
+    rh = _compute_row_hash(from_acct or "", parsed, occurrence=1)
+    dup_why = _duplicate_reason(from_acct or "", parsed, rh, occurrence=1, company=inbox_company)
+    notes = f"Alert: HDFC BillPay ({parsed.get('biller_name') or ''})"
+    if not from_acct:
+        notes += f" | unmatched debit card XX{parsed.get('source_last4')}"
+    if not to_acct:
+        notes += f" | unmatched CC XX{parsed.get('dest_last4')}"
+
+    staged_row = {
+        "line_no": 1,
+        "tx_date": parsed["tx_date"],
+        "tx_type": "Transfer",
+        "orig_tx_type": "Transfer",
+        "amount": parsed["amount"],
+        "narration": parsed["narration"],
+        "reference_no": parsed["reference_no"],
+        "target_account": from_acct or "",
+        "suggested_account": to_acct or "",
+        "stage_status": "Duplicate" if dup_why else "Pending",
+        "notes": notes[:250],
+        "row_hash": rh,
+    }
+    log_doc = frappe.get_doc({
+        "doctype": "Email Statement Log",
+        "message_id": mid,
+        "received_on": msg.get("received_on"),
+        "from_address": (msg.get("from_address") or "").strip(),
+        "subject": subj_txt,
+        "company": inbox_company,
+        "target_account": from_acct or None,
+        "status": "Parsed" if (from_acct and to_acct and not dup_why) else ("Imported" if dup_why else "Unmatched"),
+        "rows_parsed": 1,
+        "rows_skipped": 1 if dup_why else 0,
+        "staged_rows": [staged_row],
+    })
+    log_doc.insert(ignore_permissions=True)
+    return True
+
+
 def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid):
     """Handle attachment-free GyFTR, tx alert, and balance alert emails.
 
@@ -846,7 +921,7 @@ def _auto_import_matched_alert_log(log_name):
             continue
         if "uncategorized" in cat.lower() or "general expense" in cat.lower():
             continue
-        if "Rule:" not in notes:
+        if "Rule:" not in notes and not notes.startswith(("Alert: SBI UniPay", "Alert: HDFC BillPay")):
             continue
         if _has_possible_je_match(
             log_doc.company,
@@ -958,6 +1033,8 @@ def poll_and_import_alerts(company=None):
                 handled = False
                 if _handle_sbi_unipay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                     handled = True
+                elif _handle_hdfc_billpay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
+                    handled = True
                 elif _handle_alert_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                     handled = True
                 if handled:
@@ -1048,6 +1125,12 @@ def poll_and_import_statements(company=None):
 
                 if sender_trusted and (not matched):
                     if _handle_sbi_unipay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
+                        processed += 1
+                        new_log = frappe.db.get_value("Email Statement Log", {"message_id": mid}, "name")
+                        if new_log:
+                            _auto_import_matched_alert_log(new_log)
+                        continue
+                    if _handle_hdfc_billpay_message(msg, eff_company, eff_rules, outer_email, subj_txt, mid):
                         processed += 1
                         new_log = frappe.db.get_value("Email Statement Log", {"message_id": mid}, "name")
                         if new_log:

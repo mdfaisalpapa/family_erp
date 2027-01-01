@@ -861,3 +861,33 @@ class TestEmailStatements(unittest.TestCase):
             )
             self.assertFalse(trusted)
             self.assertFalse(skip)
+
+    def test_hdfc_billpay_parser_success_and_ignore(self):
+        from family_erp.tasks.parsers.hdfc_billpay import is_hdfc_billpay_message, parse_hdfc_billpay_email
+
+        body_ok = (
+            "From: HDFC Bank Bill Pay <hdfcbankbillpay@billdesk.in>\n"
+            "Your Kotak Mahindra Bank Credit Card bill payment has been processed successfully via SmartPay.\n"
+            "registered on your HDFC Bank Debit Card ending 7029.\n"
+            "Biller Name: Kotak Mahindra Bank Credit Card\n"
+            "Registered Mobile Number:XXXXXX8019\n"
+            "Last 4 digits of Credit Card Number:7839\n"
+            "Bill Amount (Rs.): 15000.00\n"
+            "Payment Date: 30-Dec-2026\n"
+            "Transaction Reference No: HGANP123456789016532\n"
+        )
+        self.assertTrue(is_hdfc_billpay_message(subject="Fwd: Alert: Bill payment processed successfully on BillPay", body=body_ok))
+        parsed = parse_hdfc_billpay_email(subject="Fwd: Alert: Bill payment processed successfully on BillPay", body=body_ok)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["tx_date"], "2026-12-30")
+        self.assertEqual(parsed["amount"], 15000.0)
+        self.assertEqual(parsed["source_last4"], "7029")
+        self.assertEqual(parsed["dest_last4"], "7839")
+        self.assertEqual(parsed["reference_no"], "HGANP123456789016532")
+        self.assertEqual(parsed["tx_type"], "Transfer")
+
+        # Declined / scheduled / new biller must return None
+        body_decl = body_ok.replace("processed successfully", "declined")
+        self.assertIsNone(parse_hdfc_billpay_email(subject="Alert: Bill payment declined on BillPay", body=body_decl))
+        self.assertIsNone(parse_hdfc_billpay_email(subject="Bill Scheduled for automatic payment under Standing Instruction in BillPay", body=body_ok))
+        self.assertIsNone(parse_hdfc_billpay_email(subject="Alert: New biller added successfully on BillPay", body=body_ok))
