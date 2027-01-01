@@ -7391,7 +7391,12 @@ function _hasRuleForLog(log) {
         _tagBreakdownData = json.message || {};
         _renderTagBreakdownView(_tagBreakdownData, txType || 'Expense');
       } catch (e) {
-        el.innerHTML = '<div style="color:var(--danger-text);font-size:0.82rem;">Network error loading tag breakdown.</div>';
+        console.error('loadCategoryTagBreakdown error:', e);
+        const isOff = (typeof navigator !== 'undefined' && navigator.onLine === false);
+        const errText = isOff
+          ? 'Offline — open this tag breakdown once while online to cache it.'
+          : ('Error loading tag breakdown: ' + escHtml((e && e.message) ? e.message : 'Network error'));
+        el.innerHTML = '<div style="color:var(--danger-text);font-size:0.82rem;">' + errText + '</div>';
       }
     }
 
