@@ -1111,7 +1111,10 @@
       renderRulesOpts(rules);
     } else if (selEl) {
       selEl.innerHTML = '<option value="">Loading rules...</option>';
-      fetch(_apiUrl('/api/method/family_erp.api.portal.get_statement_rules'), { credentials: 'same-origin' })
+      const rulesUrl = (typeof apiUrl === 'function')
+        ? apiUrl('get_statement_rules')
+        : (window.FamilyPortalCore ? window.FamilyPortalCore.apiUrl('get_statement_rules') : '/api/method/family_erp.api.portal.get_statement_rules');
+      fetch(rulesUrl, { credentials: 'same-origin' })
         .then((r) => r.json())
         .then((j) => {
           const fetched = (j && j.message && Array.isArray(j.message.rules)) ? j.message.rules : [];
