@@ -8680,8 +8680,6 @@ function _hasRuleForLog(log) {
       const el = document.getElementById(containerId);
       if (!el) return;
       const st = _tagPickerState[stateKey] || (_tagPickerState[stateKey] = { q: '', expanded: false });
-      const prevFocused = document.activeElement && document.activeElement.id === containerId + '-search';
-      const selPos = prevFocused ? document.activeElement.selectionStart : null;
       const q = (st.q || '').trim().toLowerCase();
       const filtered = q
         ? tagsCache.filter(t => String(t.tag_name || '').toLowerCase().includes(q))
@@ -8692,10 +8690,6 @@ function _hasRuleForLog(log) {
       const safeId = escHtml(containerId);
       const safeKey = escHtml(stateKey);
       const safeFn = escHtml(clickFnName);
-      const searchHtml = '<input id="' + safeId + '-search" type="search" value="' + escHtml(st.q || '') + '"'
-        + ' placeholder="Search ' + tagsCache.length + ' tags..."'
-        + ' style="flex:1 1 140px;max-width:200px;padding:0.2rem 0.5rem;font-size:0.74rem;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-card,#fff);color:var(--text-primary,#111);"'
-        + ' oninput="_onTagPickerSearch(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\',this.value)">';
       const chipsHtml = visible.map(t =>
         '<button type="button" class="chip-btn" data-tag="' + escHtml(t.tag_name) + '" onclick="' + clickFnName + '(this.dataset.tag)">+ ' + escHtml(t.tag_name) + '</button>'
       ).join('');
@@ -8703,14 +8697,20 @@ function _hasRuleForLog(log) {
         ? '<button type="button" class="chip-btn" style="font-weight:700;" onclick="_toggleTagPickerExpand(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\')">'
           + (st.expanded ? 'Show less' : 'Show all (' + hiddenCount + ' more)') + '</button>'
         : '';
-      el.innerHTML = searchHtml + chipsHtml + toggleHtml;
-      if (prevFocused) {
-        const inp = document.getElementById(containerId + '-search');
-        if (inp) {
-          inp.focus();
-          if (selPos != null) inp.setSelectionRange(selPos, selPos);
-        }
+
+      const existingInput = document.getElementById(containerId + '-search');
+      const existingChips = document.getElementById(containerId + '-chips');
+      if (existingInput && existingChips) {
+        if (existingInput.value !== (st.q || '')) existingInput.value = st.q || '';
+        existingChips.innerHTML = chipsHtml + toggleHtml;
+        return;
       }
+
+      const searchHtml = '<input id="' + safeId + '-search" type="search" value="' + escHtml(st.q || '') + '"'
+        + ' placeholder="Search ' + tagsCache.length + ' tags..."'
+        + ' style="flex:1 1 140px;max-width:200px;padding:0.2rem 0.5rem;font-size:0.74rem;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-card,#fff);color:var(--text-primary,#111);"'
+        + ' oninput="_onTagPickerSearch(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\',this.value)">';
+      el.innerHTML = searchHtml + '<span id="' + safeId + '-chips" style="display:contents;">' + chipsHtml + toggleHtml + '</span>';
     }
 
     function _onTagPickerSearch(containerId, clickFnName, stateKey, val) {
