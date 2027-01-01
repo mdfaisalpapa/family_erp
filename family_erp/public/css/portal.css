@@ -3818,6 +3818,24 @@ html[data-theme="dark"] .tag-row-clickable:hover {
 }
 
 /* Mobile confirm/prompt dialog polish */
+@media (max-width: 768px) {
+  #fp-sync-status-pill {
+    width: 34px !important;
+    min-width: 34px !important;
+    padding: 0 !important;
+    justify-content: center;
+  }
+  #fp-sync-label {
+    display: none !important;
+  }
+  .top-bar .company-select {
+    max-width: 115px;
+    min-width: 0;
+    padding: 0.38rem 0.5rem;
+    font-size: 0.78rem;
+  }
+}
+
 #portal-dialog-modal .modal-dialog {
   max-width: 400px;
 }

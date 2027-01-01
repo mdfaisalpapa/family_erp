@@ -1165,7 +1165,11 @@
       });
       const res = await _stmtPost('upload_statement_file', { filename: file.name, content_b64: b64, statement_rule: rule });
       document.getElementById('upload-stmt-modal').classList.remove('open');
-      toast(`Parsed ${res.rows_parsed || 0} row(s) (${res.rows_skipped || 0} skipped) into ${res.log_name}`, 'success');
+      if (res && res.status === 'Failed') {
+        toast(`Parse failed (${res.log_name}): ${(res.error_log || '').split('\n').pop() || 'Check PDF password or rule'}`, 'error');
+      } else {
+        toast(`Parsed ${res.rows_parsed || 0} row(s) (${res.rows_skipped || 0} skipped) into ${res.log_name}`, 'success');
+      }
       if (typeof loadStatementData === 'function') await loadStatementData();
     } catch (err) {
       toast(err.message || 'Upload failed', 'error');
