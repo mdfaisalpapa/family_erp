@@ -11695,7 +11695,9 @@ function _hasRuleForLog(log) {
     }
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/family/sw.js').catch(() => {});
+      navigator.serviceWorker.register('/family/sw.js', { scope: '/family/', updateViaCache: 'none' })
+        .then((reg) => { try { reg.update(); } catch (_) {} })
+        .catch(() => {});
     }
 
     let leaseCache = { properties: [], tenants: [], leases: [], bills: [], can_manage: false, companies: [] };
