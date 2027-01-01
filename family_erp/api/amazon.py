@@ -78,6 +78,89 @@ def get_amazon_last_tx_date(account_holder=None):
 	}
 
 
+def _is_generic_amazon_narration(text):
+	t = str(text or "").strip().lower()
+	if not t:
+		return True
+	if any(tok in t for tok in ("[consumer:", "[ship to:", "[ref:")):
+		return False
+	return bool(
+		t.endswith("paid on amazon")
+		or t.startswith("amazon vouchers - added")
+		or t.startswith("amazon pay balance - added")
+	)
+
+
+def _try_backfill_existing_amazon_row(company, target_account, tx_date, amount, new_ref, new_narration):
+	"""Fill missing reference_no / enriched narration on a single unambiguous existing Amazon staged row.
+
+	Returns True if any field was backfilled, False otherwise.
+	"""
+	clean_ref = str(new_ref or "").strip()
+	clean_narr = str(new_narration or "").strip()
+	has_rich_narr = any(tok in clean_narr.lower() for tok in ("[consumer:", "[ship to:", "[ref:"))
+	if not clean_ref and not has_rich_narr:
+		return False
+	if not target_account or not tx_date or amount <= 0:
+		return False
+
+	candidates = frappe.db.sql(
+		"""SELECT sr.name, sr.reference_no, sr.narration
+		   FROM `tabStatement Staged Row` sr
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+		   WHERE l.company = %s
+		     AND sr.target_account = %s
+		     AND sr.tx_date = %s
+		     AND ABS(sr.amount - %s) < 0.01
+		   LIMIT 2""",
+		(company, target_account, tx_date, flt(amount)),
+		as_dict=True,
+	)
+	# Only backfill when there is a single unambiguous match
+	if len(candidates) != 1:
+		return False
+
+	existing = candidates[0]
+	updates = {}
+	if clean_ref and not str(existing.get("reference_no") or "").strip():
+		updates["reference_no"] = clean_ref
+	if has_rich_narr and _is_generic_amazon_narration(existing.get("narration")):
+		updates["narration"] = clean_narr[:250]
+	if not updates:
+		return False
+
+	frappe.db.set_value("Statement Staged Row", existing.name, updates, update_modified=False)
+	return True
+
+
+def _amazon_ref_key(target_account, tx_type, reference_no, amount):
+	ref = str(reference_no or "").strip().lower()
+	if not ref or not target_account:
+		return None
+	return (str(target_account), str(tx_type or "").strip(), ref, round(flt(amount), 2))
+
+
+def _has_existing_amazon_ref(company, target_account, tx_type, reference_no, amount):
+	"""Return True if an existing staged row matches the unique Amazon transaction key
+	`(company, target_account, tx_type, reference_no, amount)`."""
+	ref = str(reference_no or "").strip()
+	if not ref or not target_account:
+		return False
+	hit = frappe.db.sql(
+		"""SELECT sr.name
+		   FROM `tabStatement Staged Row` sr
+		   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
+		   WHERE l.company = %s
+		     AND sr.target_account = %s
+		     AND sr.tx_type = %s
+		     AND LOWER(TRIM(sr.reference_no)) = %s
+		     AND ABS(sr.amount - %s) < 0.01
+		   LIMIT 1""",
+		(company, target_account, str(tx_type or "").strip(), ref.lower(), flt(amount)),
+	)
+	return bool(hit)
+
+
 @frappe.whitelist(methods=["POST"])
 def ingest_amazon_pay_transactions(transactions, target_account=None, account_holder=None, live_balances=None):
 	"""Stage scraped Amazon Pay transactions into an Email Statement Log for review."""
@@ -142,6 +225,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 
 	streams = {"Amazon Pay": [], "Voucher": []}
 	skipped = 0
+	backfilled = 0
 	skipped_details = []
 	seen_hashes = {}
 
@@ -174,8 +258,21 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		seen_hashes[base_hash] = occ
 		row_hash = _compute_row_hash(account_key, item, occurrence=occ)
 
-		dup_reason = _duplicate_reason(account_key, item, row_hash, occurrence=occ, company=company)
+		dup_reason = (
+			f"Duplicate Amazon transaction ID ({item['reference_no']})"
+			if _has_existing_amazon_ref(company, row_target_account, tx_type, item["reference_no"], amount)
+			else _duplicate_reason(account_key, item, row_hash, occurrence=occ, company=company)
+		)
 		if dup_reason:
+			if _try_backfill_existing_amazon_row(
+				company=company,
+				target_account=row_target_account,
+				tx_date=tx_date,
+				amount=amount,
+				new_ref=item["reference_no"],
+				new_narration=narration,
+			):
+				backfilled += 1
 			skipped += 1
 			skipped_details.append({"tx_date": tx_date, "amount": amount, "narration": narration[:60], "reason": str(dup_reason)})
 			continue
@@ -228,7 +325,15 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 	total_added = sum(len(v) for v in streams.values())
 	if not total_added:
 		frappe.db.commit()
-		return {"ok": True, "log_name": None, "log_names": [], "added": 0, "skipped": skipped, "skipped_details": skipped_details}
+		return {
+			"ok": True,
+			"log_name": None,
+			"log_names": [],
+			"added": 0,
+			"skipped": skipped,
+			"backfilled": backfilled,
+			"skipped_details": skipped_details,
+		}
 
 	# Deduplicate/merge against existing Amazon Tampermonkey staged rows by row_hash
 	# instead of deleting prior unimported logs (preserving user edits/categorizations/skips).
@@ -238,25 +343,40 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		if rows and (voucher_account if mode == "Voucher" else pay_account)
 	]
 	existing_hashes = set()
+	existing_ref_keys = set()
 	if target_accounts:
 		existing_rows = frappe.db.sql(
-			"""SELECT sr.row_hash
+			"""SELECT sr.row_hash, sr.target_account, sr.tx_type, sr.reference_no, sr.amount
 			   FROM `tabStatement Staged Row` sr
 			   INNER JOIN `tabEmail Statement Log` l ON l.name = sr.parent
 			   WHERE l.company = %s
 			     AND l.from_address = 'tampermonkey@amazon.in'
-			     AND l.target_account IN %s
-			     AND COALESCE(sr.row_hash, '') != ''""",
+			     AND l.target_account IN %s""",
 			(company, tuple(target_accounts)),
-			pluck=True,
+			as_dict=True,
 		)
-		existing_hashes = set(existing_rows)
+		for er in existing_rows:
+			if er.row_hash:
+				existing_hashes.add(er.row_hash)
+			rk = _amazon_ref_key(er.target_account, er.tx_type, er.reference_no, er.amount)
+			if rk:
+				existing_ref_keys.add(rk)
 
 	deduped_streams = {"Amazon Pay": [], "Voucher": []}
 	for mode, rows in streams.items():
 		for r in rows:
 			rh = r.get("row_hash")
-			if rh and rh in existing_hashes:
+			rk = _amazon_ref_key(r.get("target_account"), r.get("tx_type"), r.get("reference_no"), r.get("amount"))
+			if (rk and rk in existing_ref_keys) or (rh and rh in existing_hashes):
+				if _try_backfill_existing_amazon_row(
+					company=company,
+					target_account=r.get("target_account"),
+					tx_date=r.get("tx_date"),
+					amount=r.get("amount"),
+					new_ref=r.get("reference_no"),
+					new_narration=r.get("narration"),
+				):
+					backfilled += 1
 				skipped += 1
 				skipped_details.append({
 					"tx_date": r.get("tx_date", ""),
@@ -269,11 +389,21 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 			deduped_streams[mode].append(r)
 			if rh:
 				existing_hashes.add(rh)
+			if rk:
+				existing_ref_keys.add(rk)
 	streams = deduped_streams
 	total_added = sum(len(v) for v in streams.values())
 	if not total_added:
 		frappe.db.commit()
-		return {"ok": True, "log_name": None, "log_names": [], "added": 0, "skipped": skipped, "skipped_details": skipped_details}
+		return {
+			"ok": True,
+			"log_name": None,
+			"log_names": [],
+			"added": 0,
+			"skipped": skipped,
+			"backfilled": backfilled,
+			"skipped_details": skipped_details,
+		}
 
 	log_names = []
 	holder_suffix = f" - {account_holder.strip()}" if (account_holder or "").strip() else ""
@@ -336,6 +466,7 @@ def ingest_amazon_pay_transactions(transactions, target_account=None, account_ho
 		"log_names": log_names,
 		"added": total_added,
 		"skipped": skipped,
+		"backfilled": backfilled,
 		"skipped_details": skipped_details,
 		"auto_import": auto_import_results,
 	}
