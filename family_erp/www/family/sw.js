@@ -1,5 +1,5 @@
-const CACHE_NAME = 'family-portal-static-v5';
-// Only cache public, non-sensitive static assets. Never cache SSR /family HTML or /api/ data.
+const CACHE_NAME = 'family-portal-shell-v6';
+// Public static icons/manifest (stale-while-revalidate)
 const STATIC_URLS = [
   '/family/manifest.json',
   '/family/icon.svg',
@@ -8,6 +8,12 @@ const STATIC_URLS = [
   '/family/icon-maskable-512.png'
 ];
 const STATIC_PATH_SET = new Set(STATIC_URLS);
+// App shell HTML pages cached network-first for offline cold-start (never cache /api/ or /login)
+const SHELL_PATH_SET = new Set(['/family', '/family/', '/family/quick', '/family/quick/']);
+
+function _isPortalAsset(pathname) {
+  return pathname.startsWith('/assets/family_erp/js/') || pathname.startsWith('/assets/family_erp/css/');
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -38,18 +44,39 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (!STATIC_PATH_SET.has(url.pathname)) return;
+  if (url.pathname.startsWith('/api/')) return;
 
-  event.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((cached) => {
-      const net = fetch(req).then((res) => {
-        if (res && res.ok) {
+  // 1. Static icons & manifest: stale-while-revalidate
+  if (STATIC_PATH_SET.has(url.pathname)) {
+    event.respondWith(
+      caches.match(req, { ignoreSearch: true }).then((cached) => {
+        const net = fetch(req).then((res) => {
+          if (res && res.ok && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, clone)).catch(() => {});
+          }
+          return res;
+        }).catch(() => cached || Response.error());
+        return cached || net;
+      })
+    );
+    return;
+  }
+
+  // 2. App shell HTML (/family, /family/quick) and portal JS/CSS: network-first, cache fallback
+  if (SHELL_PATH_SET.has(url.pathname) || _isPortalAsset(url.pathname)) {
+    const cacheKey = SHELL_PATH_SET.has(url.pathname) ? url.pathname.replace(/\/$/, '') || '/family' : req.url;
+    event.respondWith(
+      fetch(req).then((res) => {
+        if (res && res.ok && res.type === 'basic') {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, clone)).catch(() => {});
+          caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, clone)).catch(() => {});
         }
         return res;
-      }).catch(() => cached || Response.error());
-      return cached || net;
-    })
-  );
+      }).catch(() =>
+        caches.match(cacheKey, { ignoreSearch: SHELL_PATH_SET.has(url.pathname) })
+          .then((cached) => cached || Response.error())
+      )
+    );
+  }
 });

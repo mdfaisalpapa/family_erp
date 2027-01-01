@@ -422,6 +422,290 @@
     return synced;
   }
 
+  // ---------- Device-Local PIN & WebAuthn Biometric App Lock ----------
+  var _LOCK_AUTO_MS = 2 * 60 * 1000; // Auto-lock after 2 minutes in background
+  var _lockHiddenAt = 0;
+
+  function _lockStorageKey() {
+    return 'family_erp_app_lock::' + _getCurrentUser();
+  }
+
+  function _loadLockConfig() {
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(_lockStorageKey());
+      if (!raw) return null;
+      var cfg = JSON.parse(raw);
+      return (cfg && cfg.enabled && cfg.pinHash && cfg.pinSalt) ? cfg : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function _saveLockConfig(cfg) {
+    try {
+      if (!root.localStorage) return false;
+      if (!cfg) root.localStorage.removeItem(_lockStorageKey());
+      else root.localStorage.setItem(_lockStorageKey(), JSON.stringify(cfg));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function _bytesToB64(bytes) {
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function _b64ToBytes(b64) {
+    var bin = atob(String(b64 || ''));
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function _hashPin(pin, saltB64) {
+    var data = new TextEncoder().encode(String(saltB64) + ':' + String(pin));
+    var buf = await root.crypto.subtle.digest('SHA-256', data);
+    return _bytesToB64(new Uint8Array(buf));
+  }
+
+  function _randomBytes(n) {
+    var arr = new Uint8Array(n);
+    root.crypto.getRandomValues(arr);
+    return arr;
+  }
+
+  async function enablePinLock(pin) {
+    var clean = String(pin || '').trim();
+    if (!/^\d{4,6}$/.test(clean)) {
+      throw new Error('PIN must be 4 to 6 digits.');
+    }
+    if (!root.crypto || !root.crypto.subtle) {
+      throw new Error('Web Crypto API is required (use HTTPS or localhost).');
+    }
+    var saltB64 = _bytesToB64(_randomBytes(16));
+    var hashB64 = await _hashPin(clean, saltB64);
+    var prev = _loadLockConfig() || {};
+    _saveLockConfig({
+      enabled: true,
+      pinSalt: saltB64,
+      pinHash: hashB64,
+      credId: prev.credId || ''
+    });
+    return true;
+  }
+
+  async function verifyPin(pin) {
+    var cfg = _loadLockConfig();
+    if (!cfg || !root.crypto || !root.crypto.subtle) return false;
+    var hashB64 = await _hashPin(String(pin || '').trim(), cfg.pinSalt);
+    return hashB64 === cfg.pinHash;
+  }
+
+  async function enableBiometricLock() {
+    var cfg = _loadLockConfig();
+    if (!cfg) throw new Error('Set a PIN first as a fallback.');
+    if (!root.PublicKeyCredential || !navigator.credentials || !navigator.credentials.create) {
+      throw new Error('Biometric unlock is not supported on this device/browser.');
+    }
+    var userBytes = new TextEncoder().encode(_getCurrentUser());
+    var cred = await navigator.credentials.create({
+      publicKey: {
+        challenge: _randomBytes(32),
+        rp: { name: 'Family ERP Portal' },
+        user: {
+          id: userBytes,
+          name: _getCurrentUser(),
+          displayName: _getCurrentUser()
+        },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
+        timeout: 60000,
+        attestation: 'none'
+      }
+    });
+    if (!cred || !cred.rawId) throw new Error('Biometric setup cancelled.');
+    cfg.credId = _bytesToB64(new Uint8Array(cred.rawId));
+    _saveLockConfig(cfg);
+    return true;
+  }
+
+  async function verifyBiometric() {
+    var cfg = _loadLockConfig();
+    if (!cfg || !cfg.credId || !navigator.credentials || !navigator.credentials.get) return false;
+    try {
+      var assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge: _randomBytes(32),
+          allowCredentials: [{ type: 'public-key', id: _b64ToBytes(cfg.credId) }],
+          userVerification: 'required',
+          timeout: 60000
+        }
+      });
+      return Boolean(assertion);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function disableAppLock() {
+    _saveLockConfig(null);
+    _removeLockOverlay();
+  }
+
+  function _removeLockOverlay() {
+    if (typeof document === 'undefined') return;
+    var ov = document.getElementById('family-portal-lock-overlay');
+    if (ov) ov.remove();
+  }
+
+  function showLockScreen() {
+    if (typeof document === 'undefined' || !document.body) return;
+    var cfg = _loadLockConfig();
+    if (!cfg) return;
+    if (document.getElementById('family-portal-lock-overlay')) return;
+
+    var ov = document.createElement('div');
+    ov.id = 'family-portal-lock-overlay';
+    ov.style.cssText = [
+      'position:fixed',
+      'inset:0',
+      'z-index:99999',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'padding:16px',
+      'background:rgba(15,23,42,0.88)',
+      'backdrop-filter:blur(14px)',
+      '-webkit-backdrop-filter:blur(14px)'
+    ].join(';');
+
+    var hasBio = Boolean(cfg.credId && navigator.credentials && navigator.credentials.get);
+    ov.innerHTML =
+      '<div style="width:100%;max-width:340px;background:#1e293b;color:#f8fafc;border:1px solid rgba(148,163,184,0.25);border-radius:16px;padding:24px;text-align:center;box-shadow:0 12px 40px rgba(0,0,0,0.45);">' +
+        '<div style="font-size:1.15rem;font-weight:700;margin-bottom:4px;">Family ERP Locked</div>' +
+        '<div style="font-size:0.82rem;color:#94a3b8;margin-bottom:16px;">Enter your PIN' + (hasBio ? ' or use biometrics' : '') + ' to unlock</div>' +
+        '<input id="fp-lock-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="••••" ' +
+          'style="width:100%;padding:12px;font-size:1.25rem;letter-spacing:0.35em;text-align:center;border-radius:10px;border:1px solid #475569;background:#0f172a;color:#f8fafc;margin-bottom:10px;">' +
+        '<div id="fp-lock-err" style="min-height:1.1em;font-size:0.78rem;color:#fb7185;margin-bottom:8px;"></div>' +
+        '<button id="fp-lock-unlock" type="button" style="width:100%;padding:10px;border:none;border-radius:10px;background:#2563eb;color:#fff;font-weight:700;font-size:0.95rem;cursor:pointer;margin-bottom:8px;">Unlock</button>' +
+        (hasBio
+          ? '<button id="fp-lock-bio" type="button" style="width:100%;padding:10px;border:1px solid #475569;border-radius:10px;background:transparent;color:#e2e8f0;font-weight:600;font-size:0.88rem;cursor:pointer;margin-bottom:8px;">Use Biometrics</button>'
+          : '') +
+        '<button id="fp-lock-signout" type="button" style="background:none;border:none;color:#94a3b8;font-size:0.78rem;cursor:pointer;text-decoration:underline;margin-top:4px;">Forgot PIN? Sign out &amp; clear cache</button>' +
+      '</div>';
+    document.body.appendChild(ov);
+
+    var inp = ov.querySelector('#fp-lock-pin');
+    var errEl = ov.querySelector('#fp-lock-err');
+    var unlockBtn = ov.querySelector('#fp-lock-unlock');
+    var bioBtn = ov.querySelector('#fp-lock-bio');
+    var signoutBtn = ov.querySelector('#fp-lock-signout');
+
+    async function _tryPin() {
+      errEl.textContent = '';
+      var ok = await verifyPin(inp.value);
+      if (ok) {
+        _removeLockOverlay();
+      } else {
+        errEl.textContent = 'Incorrect PIN';
+        inp.value = '';
+        inp.focus();
+      }
+    }
+
+    unlockBtn.addEventListener('click', _tryPin);
+    inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') _tryPin(); });
+    if (bioBtn) {
+      bioBtn.addEventListener('click', async function () {
+        errEl.textContent = '';
+        var ok = await verifyBiometric();
+        if (ok) _removeLockOverlay();
+        else errEl.textContent = 'Biometric unlock cancelled or failed.';
+      });
+    }
+    signoutBtn.addEventListener('click', async function () {
+      disableAppLock();
+      await clearLocalCache();
+      if (typeof root.doLogout === 'function') root.doLogout();
+      else root.location.href = '/login';
+    });
+    setTimeout(function () { try { inp.focus(); } catch (_) {} }, 50);
+  }
+
+  function openLockSettings() {
+    if (typeof document === 'undefined' || !document.body) return;
+    var existing = document.getElementById('family-portal-lock-settings');
+    if (existing) existing.remove();
+    var cfg = _loadLockConfig();
+    var ov = document.createElement('div');
+    ov.id = 'family-portal-lock-settings';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:99998;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(15,23,42,0.55);';
+    ov.innerHTML =
+      '<div style="width:100%;max-width:340px;background:#fff;color:#0f172a;border-radius:14px;padding:20px;box-shadow:0 12px 32px rgba(15,23,42,0.25);">' +
+        '<div style="font-size:1rem;font-weight:700;margin-bottom:6px;">App Lock (PIN / Biometrics)</div>' +
+        '<div style="font-size:0.78rem;color:#64748b;margin-bottom:12px;">Protects offline cached balances on this device. Status: <strong>' + (cfg ? 'Enabled' : 'Off') + '</strong></div>' +
+        '<input id="fp-set-pin" type="password" inputmode="numeric" maxlength="6" placeholder="New 4–6 digit PIN" style="width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:9px;margin-bottom:8px;font-size:0.95rem;">' +
+        '<div id="fp-set-msg" style="min-height:1.1em;font-size:0.78rem;margin-bottom:8px;"></div>' +
+        '<button id="fp-set-save" type="button" style="width:100%;padding:9px;border:none;border-radius:9px;background:#1e3a8a;color:#fff;font-weight:600;cursor:pointer;margin-bottom:6px;">' + (cfg ? 'Update PIN' : 'Enable PIN Lock') + '</button>' +
+        '<button id="fp-set-bio" type="button" style="width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:9px;background:#f8fafc;color:#0f172a;font-weight:600;cursor:pointer;margin-bottom:6px;">' + (cfg && cfg.credId ? 'Re-register Biometrics' : 'Enable Biometrics') + '</button>' +
+        (cfg ? '<button id="fp-set-off" type="button" style="width:100%;padding:8px;border:none;border-radius:9px;background:#fee2e2;color:#b91c1c;font-weight:600;cursor:pointer;margin-bottom:6px;">Disable App Lock</button>' : '') +
+        '<button id="fp-set-close" type="button" style="width:100%;padding:7px;border:none;background:transparent;color:#64748b;font-weight:600;cursor:pointer;">Close</button>' +
+      '</div>';
+    document.body.appendChild(ov);
+    var msgEl = ov.querySelector('#fp-set-msg');
+    ov.querySelector('#fp-set-save').addEventListener('click', async function () {
+      try {
+        await enablePinLock(ov.querySelector('#fp-set-pin').value);
+        msgEl.style.color = '#15803d';
+        msgEl.textContent = 'PIN lock enabled on this device.';
+      } catch (err) {
+        msgEl.style.color = '#b91c1c';
+        msgEl.textContent = err.message || 'Could not enable PIN lock.';
+      }
+    });
+    ov.querySelector('#fp-set-bio').addEventListener('click', async function () {
+      try {
+        await enableBiometricLock();
+        msgEl.style.color = '#15803d';
+        msgEl.textContent = 'Biometric unlock enabled.';
+      } catch (err) {
+        msgEl.style.color = '#b91c1c';
+        msgEl.textContent = err.message || 'Could not enable biometrics.';
+      }
+    });
+    var offBtn = ov.querySelector('#fp-set-off');
+    if (offBtn) {
+      offBtn.addEventListener('click', function () {
+        disableAppLock();
+        ov.remove();
+        toast('App lock disabled', 'info');
+      });
+    }
+    ov.querySelector('#fp-set-close').addEventListener('click', function () { ov.remove(); });
+  }
+
+  if (typeof document !== 'undefined') {
+    var _bootLock = function () {
+      if (_loadLockConfig()) showLockScreen();
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _bootLock);
+    else _bootLock();
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') {
+        _lockHiddenAt = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        if (_lockHiddenAt && (Date.now() - _lockHiddenAt > _LOCK_AUTO_MS) && _loadLockConfig()) {
+          showLockScreen();
+        }
+        flushOutbox();
+      }
+    });
+  }
+
   // Lightweight pull-to-refresh on touch devices when scrolled to top (no open modal)
   if (typeof document !== 'undefined' && typeof root.addEventListener === 'function') {
     var _ptrStartY = null;
@@ -503,6 +787,15 @@
       var json = {};
       try { json = await r.json(); } catch (_) { json = {}; }
       var ok = Boolean(r.ok && !json.exc);
+      if (r.status === 401 || r.status === 403) {
+        // Session expired or revoked: wipe read cache and SW shell caches immediately
+        clearLocalCache();
+        try {
+          if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+            navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
+          }
+        } catch (_) {}
+      }
       if (ok && cacheable) {
         _cacheSet(key, opts.company, json.message, json);
         if (typeof navigator !== 'undefined' && navigator.onLine !== false) {
@@ -570,6 +863,16 @@
     clearLocalCache: clearLocalCache,
     queueAction: queueAction,
     flushOutbox: flushOutbox,
+    appLock: {
+      isEnabled: function () { return Boolean(_loadLockConfig()); },
+      enablePin: enablePinLock,
+      enableBiometric: enableBiometricLock,
+      verifyPin: verifyPin,
+      verifyBiometric: verifyBiometric,
+      disable: disableAppLock,
+      lock: showLockScreen,
+      openSettings: openLockSettings
+    },
     cache: {
       get: function (key, maxAgeMs) { return _cacheGet(key, maxAgeMs); },
       set: function (key, data, json, company) { return _cacheSet(key, company, data, json); },
