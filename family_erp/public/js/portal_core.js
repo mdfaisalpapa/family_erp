@@ -840,6 +840,8 @@
     });
   }
 
+  var _rawFetch = (typeof root.fetch === 'function') ? root.fetch.bind(root) : null;
+
   async function portalFetch(method, opts) {
     opts = opts || {};
     var httpMethod = String(opts.method || (opts.body !== undefined ? 'POST' : 'GET')).toUpperCase();
@@ -870,7 +872,7 @@
       body = JSON.stringify(body);
     }
     try {
-      var r = await fetch(url, {
+      var r = await (_rawFetch || fetch)(url, {
         method: httpMethod,
         headers: headers,
         credentials: opts.credentials || 'same-origin',
@@ -935,6 +937,57 @@
         error: (e && e.message) ? e.message : 'Network error'
       };
     }
+  }
+
+  // Transparently cache same-origin safe GET /api/method/family_erp.api.* calls made via raw window.fetch()
+  // so legacy call sites (like tag breakdowns, reports, ledgers) also work seamlessly offline/cached.
+  if (_rawFetch && !root.__familyFetchWrapped) {
+    root.__familyFetchWrapped = true;
+    root.fetch = async function (input, init) {
+      var urlStr = (typeof input === 'string') ? input : ((input && input.url) ? String(input.url) : '');
+      var method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      var sameOrigin = !/^https?:/i.test(urlStr) || (typeof root.location !== 'undefined' && urlStr.indexOf(root.location.origin) === 0);
+      var cacheable = sameOrigin && _isCacheableGet(method, urlStr, urlStr, {});
+      var key = cacheable ? _cacheKey(urlStr, '') : '';
+      try {
+        var resp = await _rawFetch(input, init);
+        if (resp && (resp.status === 401 || resp.status === 403)) {
+          clearLocalCache();
+          try {
+            if (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller) {
+              navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_CACHE' });
+            }
+          } catch (_) {}
+        } else if (cacheable && resp && resp.ok) {
+          _lastSyncedAt = Date.now();
+          _updateHeaderSyncIndicator('online');
+          resp.clone().json().then(function (json) {
+            if (json && !json.exc) {
+              _cacheSet(key, '', json.message, json);
+            }
+          }).catch(function () {});
+        } else if (sameOrigin && resp && resp.ok && method !== 'GET' && method !== 'HEAD' && urlStr.indexOf('/api/method/family_erp.api.') >= 0) {
+          _lastSyncedAt = Date.now();
+          _cacheClearCompany('');
+          _updateHeaderSyncIndicator('online');
+        }
+        return resp;
+      } catch (err) {
+        if (cacheable) {
+          var cached = await _cacheGet(key);
+          if (cached && cached.json !== undefined) {
+            var tStr = _formatCacheTime(cached.ts);
+            _setOfflinePill('offline', tStr ? ('Offline · cached ' + tStr) : 'Offline · showing cached data');
+            _updateHeaderSyncIndicator('offline', tStr ? ('Cached ' + tStr) : 'Cached');
+            return new Response(JSON.stringify(cached.json), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json', 'X-Family-Cache': '1' }
+            });
+          }
+        }
+        throw err;
+      }
+    };
   }
 
   async function withButtonDisabled(btn, fn) {
