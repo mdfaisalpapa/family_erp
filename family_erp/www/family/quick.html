@@ -122,57 +122,255 @@
     <div class="msg" style="color:var(--text-muted);padding:1rem 0;">Read-only access: you do not have permission to add expenses.</div>
     {% endif %}
     <div class="msg" id="q-msg" role="status" aria-live="polite"></div>
+    <div id="q-pending" style="display:none;margin-top:.75rem;padding:.55rem .75rem;border-radius:10px;background:rgba(180,83,9,0.12);color:#b45309;font-size:.8rem;font-weight:600;text-align:center;">
+      <span id="q-pending-text">0 pending sync</span>
+      <button type="button" id="q-sync-btn" onclick="flushOutbox(true)" style="width:auto;display:inline-block;margin:0 0 0 .5rem;padding:.25rem .6rem;font-size:.75rem;border-radius:7px;background:#b45309;">Sync now</button>
+    </div>
     <a href="/family" class="back">&larr; Open Full Portal</a>
   </div>
   <script>
+    const Q_COMPANY = {{ company | tojson }};
+    const Q_CSRF = {{ csrf_token | tojson }};
+    const OUTBOX_DB = 'family_erp_quick_outbox';
+    const OUTBOX_STORE = 'outbox';
+    let _outboxDbPromise = null;
+    let _flushing = false;
+
+    function _newReqId() {
+      if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+        return window.crypto.randomUUID();
+      }
+      return 'qe-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+    }
+
+    function _openOutbox() {
+      if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+      if (_outboxDbPromise) return _outboxDbPromise;
+      _outboxDbPromise = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open(OUTBOX_DB, 1);
+          req.onupgradeneeded = (ev) => {
+            const db = ev.target.result;
+            if (!db.objectStoreNames.contains(OUTBOX_STORE)) {
+              db.createObjectStore(OUTBOX_STORE, { keyPath: 'client_request_id' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      return _outboxDbPromise;
+    }
+
+    function _outboxAdd(item) {
+      return _openOutbox().then((db) => {
+        if (!db) return false;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(OUTBOX_STORE, 'readwrite');
+            tx.objectStore(OUTBOX_STORE).put(item);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (_) { resolve(false); }
+        });
+      });
+    }
+
+    function _outboxList() {
+      return _openOutbox().then((db) => {
+        if (!db) return [];
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(OUTBOX_STORE, 'readonly');
+            const req = tx.objectStore(OUTBOX_STORE).getAll();
+            req.onsuccess = () => {
+              const all = (req.result || []).filter((x) => x && x.company === Q_COMPANY);
+              all.sort((a, b) => Number(a.created_at || 0) - Number(b.created_at || 0));
+              resolve(all);
+            };
+            req.onerror = () => resolve([]);
+          } catch (_) { resolve([]); }
+        });
+      });
+    }
+
+    function _outboxDelete(id) {
+      return _openOutbox().then((db) => {
+        if (!db) return false;
+        return new Promise((resolve) => {
+          try {
+            const tx = db.transaction(OUTBOX_STORE, 'readwrite');
+            tx.objectStore(OUTBOX_STORE).delete(id);
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (_) { resolve(false); }
+        });
+      });
+    }
+
+    async function _renderPendingBadge(extraText) {
+      const items = await _outboxList();
+      const box = document.getElementById('q-pending');
+      const txt = document.getElementById('q-pending-text');
+      if (!box || !txt) return items.length;
+      if (!items.length) {
+        box.style.display = 'none';
+        return 0;
+      }
+      txt.textContent = extraText || `${items.length} expense${items.length === 1 ? '' : 's'} pending sync`;
+      box.style.display = 'block';
+      return items.length;
+    }
+
+    function _extractServerError(j) {
+      let errMsg = 'Failed to save.';
+      if (j && j._server_messages) {
+        try {
+          const msgs = JSON.parse(j._server_messages);
+          if (Array.isArray(msgs) && msgs.length) {
+            const first = typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : msgs[0];
+            if (first && first.message) {
+              const stripped = String(first.message).replace(/<[^>]*>/g, '').trim();
+              if (stripped) errMsg = stripped;
+            }
+          }
+        } catch (_) {}
+      }
+      return errMsg;
+    }
+
+    async function _postPayload(payload) {
+      const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': Q_CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      let j = {};
+      try { j = await r.json(); } catch (_) { j = {}; }
+      return { r, j };
+    }
+
+    async function flushOutbox(manual) {
+      if (_flushing) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        await _renderPendingBadge();
+        return;
+      }
+      const items = await _outboxList();
+      if (!items.length) {
+        await _renderPendingBadge();
+        return;
+      }
+      _flushing = true;
+      const msg = document.getElementById('q-msg');
+      let synced = 0;
+      try {
+        for (const item of items) {
+          try {
+            const { r, j } = await _postPayload(item.payload);
+            if (r.ok && !j.exc) {
+              await _outboxDelete(item.client_request_id);
+              synced += 1;
+              continue;
+            }
+            if (r.status === 401 || r.status === 403) {
+              await _renderPendingBadge('Session expired — log in to sync');
+              if (msg && manual) {
+                msg.style.color = '#b45309';
+                msg.textContent = 'Session expired. Please log in to sync pending expenses.';
+              }
+              return;
+            }
+            // Stop on validation/server error so user sees it rather than dropping the entry
+            if (msg && manual) {
+              msg.style.color = '#f43f5e';
+              msg.textContent = _extractServerError(j);
+            }
+            return;
+          } catch (_) {
+            // Still offline — stop quietly
+            return;
+          }
+        }
+      } finally {
+        _flushing = false;
+        await _renderPendingBadge();
+        if (synced > 0 && msg) {
+          msg.style.color = '#10b981';
+          msg.textContent = `Synced ${synced} offline expense${synced === 1 ? '' : 's'} ✓`;
+        }
+      }
+    }
+
     async function saveQuick(ev) {
       ev.preventDefault();
       const btn = document.getElementById('q-btn');
       const msg = document.getElementById('q-msg');
       btn.disabled = true; msg.style.color = ''; msg.textContent = 'Saving...';
-      try {
-        const now = new Date();
-        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-        const r = await fetch('/api/method/family_erp.api.portal.create_transaction', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': {{ csrf_token | tojson }} },
-          credentials: 'same-origin',
-          body: JSON.stringify({
-            company: {{ company | tojson }},
-            tx_type: 'Expense',
-            amount: document.getElementById('q-amt').value,
-            from_account: document.getElementById('q-from').value,
-            to_account: document.getElementById('q-to').value,
-            posting_date: today,
-            description: document.getElementById('q-desc').value || 'Quick expense',
-          }),
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const reqId = _newReqId();
+      const payload = {
+        company: Q_COMPANY,
+        tx_type: 'Expense',
+        amount: document.getElementById('q-amt').value,
+        from_account: document.getElementById('q-from').value,
+        to_account: document.getElementById('q-to').value,
+        posting_date: today,
+        description: document.getElementById('q-desc').value || 'Quick expense',
+        client_request_id: reqId,
+      };
+
+      const queueOffline = async () => {
+        const queued = await _outboxAdd({
+          client_request_id: reqId,
+          company: Q_COMPANY,
+          created_at: Date.now(),
+          payload,
         });
-        const j = await r.json();
+        if (!queued) {
+          msg.style.color = '#f43f5e'; msg.textContent = 'Offline — could not queue locally.';
+          return;
+        }
+        if (navigator.vibrate) try { navigator.vibrate(12); } catch (_) {}
+        msg.style.color = '#b45309'; msg.textContent = 'Saved offline · will sync when online ✓';
+        document.getElementById('q-amt').value = ''; document.getElementById('q-desc').value = '';
+        document.getElementById('q-amt').focus();
+        await _renderPendingBadge();
+      };
+
+      try {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          await queueOffline();
+          return;
+        }
+        const { r, j } = await _postPayload(payload);
         if (r.ok && !j.exc) {
           if (navigator.vibrate) try { navigator.vibrate(12); } catch (_) {}
           msg.style.color = '#10b981'; msg.textContent = 'Saved ✓';
           document.getElementById('q-amt').value = ''; document.getElementById('q-desc').value = '';
           document.getElementById('q-amt').focus();
+          flushOutbox(false);
+        } else if (r.status === 0 || r.status === 502 || r.status === 503 || r.status === 504) {
+          await queueOffline();
         } else {
-          let errMsg = 'Failed to save.';
-          if (j && j._server_messages) {
-            try {
-              const msgs = JSON.parse(j._server_messages);
-              if (Array.isArray(msgs) && msgs.length) {
-                const first = typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : msgs[0];
-                if (first && first.message) {
-                  const stripped = String(first.message).replace(/<[^>]*>/g, '').trim();
-                  if (stripped) errMsg = stripped;
-                }
-              }
-            } catch (_) {}
-          }
-          msg.style.color = '#f43f5e'; msg.textContent = errMsg;
+          msg.style.color = '#f43f5e'; msg.textContent = _extractServerError(j);
         }
       } catch (e) {
-        msg.style.color = '#f43f5e'; msg.textContent = 'Network error.';
+        await queueOffline();
       } finally { btn.disabled = false; }
     }
+
+    window.addEventListener('online', () => flushOutbox(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') flushOutbox(false);
+    });
+    _renderPendingBadge().then((cnt) => {
+      if (cnt > 0) flushOutbox(false);
+    });
   </script>
 </body>
 </html>

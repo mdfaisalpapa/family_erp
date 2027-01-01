@@ -1553,6 +1553,7 @@ def create_transaction(
 	family_tx_type=None,
 	tags="",
 	splits=None,
+	client_request_id=None,
 ):
 	"""
 	Creates and submits a Family Transaction, Quick Expense, or Journal Entry
@@ -1561,6 +1562,19 @@ def create_transaction(
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	clean_req_id = re.sub(r"[^A-Za-z0-9_\-]", "", str(client_request_id or "")).strip()[:64]
+	req_key = f"family_client_req::{company}::{clean_req_id}" if clean_req_id else None
+	if req_key:
+		prev_raw = frappe.db.get_default(req_key)
+		if prev_raw:
+			try:
+				prev_res = json.loads(prev_raw)
+				if isinstance(prev_res, dict):
+					prev_res["duplicate"] = True
+					return prev_res
+			except Exception:
+				pass
 
 	tx_type = _normalize_tx_type(tx_type)
 	if tx_type not in ("Expense", "Income", "Transfer", "Family"):
@@ -1701,12 +1715,15 @@ def create_transaction(
 
 		applied_tags = _apply_tags_to_je(qe.journal_entry, tags_list)
 
-		return {
+		res = {
 			"doctype": "Quick Expense",
 			"name": qe.name,
 			"journal_entry": qe.journal_entry,
 			"tags": applied_tags,
 		}
+		if req_key:
+			frappe.db.set_default(req_key, json.dumps(res))
+		return res
 
 	je = frappe.new_doc("Journal Entry")
 	je.voucher_type = "Journal Entry"
