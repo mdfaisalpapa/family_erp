@@ -789,11 +789,13 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
                 occ = seen_a.get(base_rh, 0) + 1
                 seen_a[base_rh] = occ
                 rh = _compute_row_hash(t_acct, a_parsed, occurrence=occ)
-                dup_why = _duplicate_reason(t_acct, a_parsed, rh, occurrence=occ)
+                dup_why = _duplicate_reason(t_acct, a_parsed, rh, occurrence=occ, company=inbox_company)
                 if dup_why:
                     skipped_a += 1
                 stage_status = "Duplicate" if dup_why else "Pending"
-                note_txt = dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else "")
+                tx_time = (a_parsed.get("tx_time") or "").strip()
+                time_tag = f" [Time: {tx_time}]" if tx_time else ""
+                note_txt = dup_why or f"Alert: {outer_email}" + (f" [Ref: {a_parsed['reference_no']}]" if a_parsed.get("reference_no") else "") + time_tag
             else:
                 if suf and suf not in unmatched_sufs:
                     unmatched_sufs.append(suf)
@@ -3095,6 +3097,8 @@ def _compute_row_hash(account, item, occurrence=1):
     payload = f"{account}|{tx_dt}|{tx_tp}|{amt:.2f}|{norm_narr}"
     if ref_no:
         payload = f"{payload}|ref:{ref_no}"
+    elif (item.get("tx_time") or "").strip():
+        payload = f"{payload}|time:{item.get('tx_time').strip()}"
     if occurrence and occurrence > 1:
         payload = f"{payload}|#{occurrence}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
@@ -3228,6 +3232,42 @@ def _alert_duplicate_reason(account, item, exclude_log=None, company=None, occur
         if len(hits) >= (occurrence or 1):
             return f"Already captured by email alert ({hits[0].parent}, Ref {ref_no})"
     if tx_dt and amt > 0:
+        # For incoming alert emails, never use the ±2-day fuzzy match against other alerts:
+        # repeat card purchases of the same amount (e.g. multiple GyFTR vouchers) are distinct
+        # transactions. When a card timestamp is present, match only the exact date + time.
+        if item.get("source_kind") == "alert":
+            tx_time = (item.get("tx_time") or "").strip()
+            if not tx_time:
+                return ""
+            params = [tx_dt, tx_tp or "Expense", amt, f"%[Time: {tx_time}]%"]
+            excl_sql = ""
+            if exclude_log:
+                excl_sql = " AND r.parent != %s"
+                params.append(exclude_log)
+            acct_sql = ""
+            if account:
+                acct_sql = " AND (r.target_account = %s OR COALESCE(r.target_account, '') = '')"
+                params.append(account)
+            comp_sql = ""
+            if eff_company:
+                comp_sql = " AND l.company = %s"
+                params.append(eff_company)
+            hits = frappe.db.sql(
+                f"""SELECT r.parent
+                    FROM `tabStatement Staged Row` r
+                    INNER JOIN `tabEmail Statement Log` l ON l.name = r.parent
+                    WHERE r.tx_date = %s AND COALESCE(NULLIF(r.orig_tx_type, ''), r.tx_type) = %s
+                      AND ABS(r.amount - %s) < 0.01
+                      AND r.stage_status IN ('Pending', 'Imported')
+                      AND COALESCE(r.notes, '') LIKE 'Alert:%%'
+                      AND COALESCE(r.notes, '') LIKE %s{excl_sql}{acct_sql}{comp_sql}
+                    ORDER BY r.creation DESC""",
+                tuple(params),
+                as_dict=True,
+            )
+            if len(hits) >= (occurrence or 1):
+                return f"Already captured by email alert ({hits[0].parent}, Time {tx_time})"
+            return ""
         from frappe.utils import add_days, getdate
         d_lo = str(add_days(getdate(tx_dt), -2))
         d_hi = str(add_days(getdate(tx_dt), 2))
@@ -3285,6 +3325,11 @@ def _duplicate_reason(account, item, row_hash, exclude_log=None, occurrence=1, c
     )
     if ref_dup:
         return ref_dup
+    # Distinct timestamped alert emails without a reference number (e.g. multiple same-day
+    # GyFTR SmartBuy card charges) are already deduplicated by (date, tx_time, amount, account)
+    # above; do not suppress them via the date+amount GL count check.
+    if item.get("source_kind") == "alert" and (item.get("tx_time") or "").strip() and not (item.get("reference_no") or "").strip():
+        return ""
     if account and tx_dt and amt > 0:
         if tx_tp == "Transfer":
             gl_count = frappe.db.sql(

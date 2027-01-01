@@ -60,6 +60,10 @@ _DATE_MDY_TEXT_RE = re.compile(
 	r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[\s\-]+(\d{1,2})[,\s\-]+(20\d{2}|\d{2})\b",
 	re.I,
 )
+_TIME_RE = re.compile(
+	r"\b(?:at\s+|@\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|hrs?)?\b",
+	re.I,
+)
 _NON_TX_DATE_RE = re.compile(
 	r"\b(?:customer|member|account\s+open(?:ed)?|valid\s+(?:till|thru|upto|from)|expires?(?:\s+on)?|dob|date\s+of\s+birth|since)\s*(?:on|since|:)?\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{1,2}[\s\-]*[A-Za-z]{3,9}[\s,\-]*\d{2,4}|[A-Za-z]{3,9}[\s\-]+\d{1,2}[,\s\-]+\d{2,4})",
 	re.I,
@@ -152,6 +156,24 @@ def _parse_alert_date(text, fallback=""):
 	if hit:
 		return hit
 	return str(fallback or "")[:10]
+
+
+def _parse_alert_time(text):
+	"""Extract 24-hour HH:MM:SS transaction timestamp from alert text if present."""
+	if not text:
+		return ""
+	# Prefer explicit "at HH:MM[:SS] [AM/PM]" or "HH:MM:SS" over bare numbers
+	candidates = list(_TIME_RE.finditer(text))
+	for m in sorted(candidates, key=lambda x: (0 if x.group(3) else 1, 0 if x.group(0).lower().startswith(("at", "@")) else 1)):
+		hh, mm, ss = int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+		ampm = (m.group(4) or "").upper()
+		if ampm == "PM" and hh < 12:
+			hh += 12
+		elif ampm == "AM" and hh == 12:
+			hh = 0
+		if 0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59:
+			return f"{hh:02d}:{mm:02d}:{ss:02d}"
+	return ""
 
 
 def parse_balance_alert_email(subject="", body="", received_on=""):
@@ -287,6 +309,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 				break
 
 	tx_date = _parse_alert_date(combined, fallback=received_on)
+	tx_time = _parse_alert_time(clean_body or subj)
 	if merchant and _REVERSED_TX_RE.search(combined) and "reversal" not in merchant.lower():
 		narration = f"Reversal at {merchant}"
 	else:
@@ -296,6 +319,7 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 
 	return {
 		"tx_date": tx_date,
+		"tx_time": tx_time,
 		"tx_type": tx_type,
 		"amount": amount,
 		"reference_no": ref_no,
