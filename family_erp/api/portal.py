@@ -4919,6 +4919,8 @@ from family_erp.api.advisory import (  # noqa: F401
 	set_advisory_tax_regime,
 	get_advisory_settings,
 	save_advisory_settings,
+	get_zakaath_profile,
+	save_zakaath_profile,
 )
 
 from family_erp.api.groups import (  # noqa: F401

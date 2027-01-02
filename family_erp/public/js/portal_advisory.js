@@ -122,7 +122,9 @@
           </div>
           <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
             ${hasDetails ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="toggleAdvisoryDetailsUI('${escJs(c.id)}')">${isOpen ? 'Hide details &#9652;' : `View details${detCnt ? ` (${detCnt})` : ''} &#9662;`}</button>` : ''}
-            ${c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : ''}
+            ${c.tab && String(c.id || '').startsWith('zakaath_advisor_')
+              ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="openZakaathCalculatorModal()">Calculator &rarr;</button>`
+              : (c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : '')}
             ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.7rem;color:var(--text-muted);" title="Snooze for 30 days" onclick="dismissHomeAdvisoryUI('${escJs(c.id)}')">&times;</button>` : ''}
           </div>
         </div>
@@ -142,6 +144,7 @@
             <button type="button" class="pill-btn${regime === 'New' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('New')">New Regime</button>
             <button type="button" class="pill-btn${regime === 'Old' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('Old')">Old Regime</button>
           </div>` : ''}
+          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.44rem;font-size:0.68rem;" title="Open interactive Zakaath Calculator" onclick="openZakaathCalculatorModal()">Zakaath</button>` : ''}
           ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.44rem;font-size:0.68rem;" title="Configure advisory thresholds" onclick="openAdvisorySettingsModal()">Thresholds</button>` : ''}
           ${m.dismissed_count > 0 && canW ? `<button type="button" class="acct-link-btn" style="font-size:0.7rem;color:var(--text-muted);" onclick="restoreHomeAdvisoriesUI()">Reset (${m.dismissed_count})</button>` : ''}
           ${items.length > 4 ? `<button type="button" class="acct-link-btn" style="font-size:0.72rem;font-weight:600;color:var(--primary);" onclick="toggleAdvisoryShowAll()">${_advShowAll ? 'Show top 4' : `Show all (${items.length})`}</button>` : ''}
@@ -298,6 +301,161 @@
       }
     } catch (_) {
       toast('Network error saving thresholds', 'error');
+    }
+  };
+
+  function _fmtZkInr(v) {
+    const n = Number(v || 0);
+    return '₹' + Math.round(n).toLocaleString('en-IN');
+  }
+
+  function _renderZakaathSummaryHtml(s) {
+    if (!s || !s.by_person) return '';
+    const rows = Object.entries(s.by_person).map(([owner, b]) => `
+      <tr>
+        <td style="padding:0.32rem 0.45rem;font-weight:600;">${esc(owner)}</td>
+        <td style="padding:0.32rem 0.45rem;text-align:right;font-variant-numeric:tabular-nums;">${_fmtZkInr(b.net_zakatable)}</td>
+        <td style="padding:0.32rem 0.45rem;text-align:center;font-size:0.7rem;">${b.meets_nisab ? '<span style="color:#059669;font-weight:600;">Above Nisab</span>' : '<span style="color:var(--text-muted);">Below</span>'}</td>
+        <td style="padding:0.32rem 0.45rem;text-align:right;font-weight:700;font-variant-numeric:tabular-nums;">${_fmtZkInr(b.zakaath_due)}</td>
+      </tr>`).join('');
+    return `
+      <div style="border:1px solid var(--border-color);border-radius:8px;overflow:hidden;margin-bottom:0.65rem;">
+        <table style="width:100%;border-collapse:collapse;font-size:0.76rem;">
+          <thead>
+            <tr style="background:var(--bg-subtle, rgba(0,0,0,0.03));text-align:left;color:var(--text-muted);">
+              <th style="padding:0.32rem 0.45rem;">Person</th>
+              <th style="padding:0.32rem 0.45rem;text-align:right;">Net Zakatable</th>
+              <th style="padding:0.32rem 0.45rem;text-align:center;">Status</th>
+              <th style="padding:0.32rem 0.45rem;text-align:right;">Zakaath @ 2.5%</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+          <tfoot>
+            <tr style="border-top:1px solid var(--border-color);background:var(--bg-subtle, rgba(0,0,0,0.02));font-weight:700;">
+              <td style="padding:0.35rem 0.45rem;">Total (${esc(s.fy || '')})</td>
+              <td style="padding:0.35rem 0.45rem;text-align:right;">${_fmtZkInr(s.net_zakatable)}</td>
+              <td style="padding:0.35rem 0.45rem;text-align:center;font-size:0.69rem;color:var(--text-muted);">Nisab ${_fmtZkInr(s.nisab_value)}</td>
+              <td style="padding:0.35rem 0.45rem;text-align:right;color:var(--primary);">${_fmtZkInr(s.zakaath_due)}</td>
+            </tr>
+          </tfoot>
+        </table>
+        <div style="padding:0.34rem 0.5rem;font-size:0.72rem;color:var(--text-muted);display:flex;justify-content:space-between;flex-wrap:wrap;gap:0.3rem;border-top:1px solid var(--border-color);">
+          <span>Paid in ${esc(s.fy || '')}: <strong>${_fmtZkInr(s.paid_fy)}</strong></span>
+          <span>Remaining Due: <strong style="color:${s.remaining_due > 0 ? '#b45309' : '#059669'};">${_fmtZkInr(s.remaining_due)}</strong></span>
+        </div>
+      </div>`;
+  }
+
+  let _zkProfileCache = null;
+
+  window.openZakaathCalculatorModal = async function () {
+    let data = null;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_zakaath_profile'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        data = j.message;
+      }
+    } catch (_) {}
+    if (!data || !data.summary) {
+      toast('Could not load Zakaath calculator — please retry.', 'error');
+      return;
+    }
+    const s = data.summary;
+    const p = s.profile || {};
+    _zkProfileCache = p;
+    const firstJewel = (p.jewellery_items && p.jewellery_items[0]) || { owner: 'Saba', description: 'Stored gold jewellery (22K)', weight_grams: 900, purity_karat: 22, use_type: 'stored' };
+
+    let modal = document.getElementById('zakaath-calc-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'zakaath-calc-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:560px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;">Zakaath Calculator (${esc(s.fy || '')})</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('zakaath-calc-modal').classList.remove('open')">&times;</button>
+      </div>
+      <div id="zk-summary-wrap">${_renderZakaathSummaryHtml(s)}</div>
+      <form onsubmit="saveZakaathCalculatorUI(event)" style="display:grid;gap:0.55rem;">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>24K Gold Rate (₹/g)</label><input id="zk-gold-rate" type="number" step="50" min="100" class="form-control" value="${esc(p.gold_rate_24k ?? 10000)}"></div>
+          <div class="form-field"><label>Nisab (g 24K)</label><input id="zk-nisab-g" type="number" step="0.01" min="1" class="form-control" value="${esc(p.nisab_gold_grams ?? 87.48)}"></div>
+          <div class="form-field"><label>Equity Zakatable (%)</label><input id="zk-eq-pct" type="number" step="1" min="0" max="100" class="form-control" value="${esc(p.equity_zakatable_pct ?? 100)}"></div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+          <div class="form-field"><label>Saba Jewellery (g)</label><input id="zk-jewel-g" type="number" step="1" min="0" class="form-control" value="${esc(firstJewel.weight_grams ?? 0)}"></div>
+          <div class="form-field"><label>Purity (Karat)</label><input id="zk-jewel-k" type="number" step="1" min="1" max="24" class="form-control" value="${esc(firstJewel.purity_karat ?? 22)}"></div>
+          <div class="form-field"><label>Groww Ibbu Owner</label>
+            <select id="zk-ibbu-owner" class="form-control">
+              <option value="Ibbu"${p.ibbu_beneficial_owner === 'Ibbu' ? ' selected' : ''}>Ibbu</option>
+              <option value="Faisal"${p.ibbu_beneficial_owner === 'Faisal' ? ' selected' : ''}>Faisal</option>
+              <option value="Saba"${p.ibbu_beneficial_owner === 'Saba' ? ' selected' : ''}>Saba</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.78rem;padding:0.2rem 0;">
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-jewel" type="checkbox"${p.include_personal_jewellery ? ' checked' : ''}> Include stored jewellery</label>
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-recv" type="checkbox"${p.include_receivables ? ' checked' : ''}> Include family receivables</label>
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-pf" type="checkbox"${p.include_pf ? ' checked' : ''}> Include Provident Fund</label>
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-ded-lt" type="checkbox"${p.deduct_long_term_debt ? ' checked' : ''}> Deduct long-term home loans</label>
+        </div>
+        <div style="font-size:0.69rem;color:var(--text-muted);line-height:1.35;">
+          Let-out properties are exempt on asset value (only accumulated rental cash counts). Deferred Mehr (${esc(p.mehr_tolas ?? 39)} tolas) is earmarked via Ambattur flat. Confirm final ruling with your scholar.
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.25rem;">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('zakaath-calc-modal').classList.remove('open')">Close</button>
+          <button type="submit" class="btn btn-primary">Save &amp; Recalculate</button>
+        </div>
+      </form>
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.saveZakaathCalculatorUI = async function (ev) {
+    ev.preventDefault();
+    const prev = _zkProfileCache || {};
+    const jewelItems = Array.isArray(prev.jewellery_items) && prev.jewellery_items.length
+      ? prev.jewellery_items.slice()
+      : [{ id: 'jewel-saba-22k-zakatable', owner: 'Saba', description: 'Stored gold jewellery (22K)', use_type: 'stored' }];
+    jewelItems[0] = Object.assign({}, jewelItems[0], {
+      weight_grams: Number(document.getElementById('zk-jewel-g').value || 0),
+      purity_karat: Number(document.getElementById('zk-jewel-k').value || 22),
+    });
+    const payload = Object.assign({}, prev, {
+      enabled: true,
+      gold_rate_24k: Number(document.getElementById('zk-gold-rate').value || 10000),
+      nisab_gold_grams: Number(document.getElementById('zk-nisab-g').value || 87.48),
+      equity_zakatable_pct: Number(document.getElementById('zk-eq-pct').value || 100),
+      ibbu_beneficial_owner: document.getElementById('zk-ibbu-owner').value || 'Ibbu',
+      include_personal_jewellery: document.getElementById('zk-inc-jewel').checked,
+      include_receivables: document.getElementById('zk-inc-recv').checked,
+      include_pf: document.getElementById('zk-inc-pf').checked,
+      deduct_long_term_debt: document.getElementById('zk-ded-lt').checked,
+      jewellery_items: jewelItems,
+    });
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_zakaath_profile'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ profile_json: JSON.stringify(payload) }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        _zkProfileCache = j.message.summary.profile;
+        const wrap = document.getElementById('zk-summary-wrap');
+        if (wrap) wrap.innerHTML = _renderZakaathSummaryHtml(j.message.summary);
+        toast('Zakaath calculator updated', 'success');
+        loadHomeAdvisories();
+      } else {
+        toast('Failed to save Zakaath settings', 'error');
+      }
+    } catch (_) {
+      toast('Network error saving Zakaath settings', 'error');
     }
   };
 
