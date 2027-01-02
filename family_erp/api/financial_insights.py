@@ -170,7 +170,9 @@ def get_financial_insights(company=None):
 	}
 	debt = {
 		"Home / Property Loans": 0.0,
+		"Family Loans": 0.0,
 		"Education Loans": 0.0,
+		"Tenant Security Deposits": 0.0,
 		"Credit Cards": 0.0,
 		"Other Liabilities": 0.0,
 	}
@@ -211,8 +213,12 @@ def get_financial_insights(company=None):
 			total_liabilities += val
 			if "credit card" in par or at == "credit card" or "credit card" in nm:
 				debt["Credit Cards"] += val
+			elif "security deposit" in nm or "tenant" in nm:
+				debt["Tenant Security Deposits"] += val
 			elif "education" in nm or "canara" in nm:
 				debt["Education Loans"] += val
+			elif "saira" in nm or "saba abba" in nm or "farida" in nm or "family loan" in nm:
+				debt["Family Loans"] += val
 			elif "loan" in par or "mortgage" in par or "loan" in nm:
 				debt["Home / Property Loans"] += val
 			else:
