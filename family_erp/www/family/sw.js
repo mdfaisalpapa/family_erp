@@ -1,4 +1,4 @@
-const CACHE_NAME = 'family-portal-shell-v18';
+const CACHE_NAME = 'family-portal-shell-v19';
 const SHARE_DB_NAME = 'family_erp_shared_files';
 const SHARE_STORE_NAME = 'pending';
 

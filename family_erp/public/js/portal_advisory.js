@@ -921,7 +921,7 @@
         <input type="hidden" id="jtx-account" value="${esc(accountName)}">
         <input type="hidden" id="jtx-edit-voucher" value="${esc(editVoucherNo || '')}">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.45rem;">
-          <div class="form-field" style="margin:0;"><label>Action</label><select id="jtx-action" class="form-control" onchange="window._jtxRecalc()"><option value="buy"${initAct === 'buy' ? ' selected' : ''}>Buy Jewellery</option><option value="sell"${initAct === 'sell' ? ' selected' : ''}>Sell / Exchange</option><option value="adjust"${initAct === 'adjust' ? ' selected' : ''}>Gift / Weight Adjust</option></select></div>
+          <div class="form-field" style="margin:0;"><label>Action</label><select id="jtx-action" class="form-control" onchange="window._jtxRecalc()"><option value="buy"${initAct === 'buy' ? ' selected' : ''}>Buy Jewellery</option><option value="sell"${initAct === 'sell' ? ' selected' : ''}>Sell / Exchange</option><option value="adjust"${initAct === 'adjust' ? ' selected' : ''}>Gift / Weight Adjust</option>${initAct === 'opening' ? '<option value="opening" selected>Opening Balance</option>' : ''}</select></div>
           <div class="form-field" style="margin:0;"><label>Date</label><input id="jtx-date" type="date" class="form-control" value="${esc(initDate)}" required></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">

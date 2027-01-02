@@ -9325,6 +9325,20 @@ function _hasRuleForLog(log) {
     async function switchTxDetailToEdit() {
       const tx = txCacheByVoucher[currentDetailVoucher];
       if (!tx) return;
+      if (typeof window.refreshJewelleryAccountSet === 'function' && (!window._jewelleryAccountSet || !window._jewelleryAccountSet.size)) {
+        await window.refreshJewelleryAccountSet();
+      }
+      if (window._jewelleryAccountSet && window._jewelleryAccountSet.size && typeof window.openJewelleryTxModal === 'function') {
+        const lineAccts = (Array.isArray(tx.je_lines) ? tx.je_lines.map(l => l.account) : [])
+          .concat([tx.source_account, tx.destination_account, tx.from_account, tx.to_account])
+          .filter(Boolean);
+        const jAcct = lineAccts.find(a => window._jewelleryAccountSet.has(a));
+        if (jAcct) {
+          document.getElementById('tx-detail-modal')?.classList.remove('open');
+          window.openJewelleryTxModal(jAcct, null, currentDetailVoucher);
+          return;
+        }
+      }
       const opts = await ensureFormOptions();
 
       const hasFamily = Boolean(opts && opts.family_companies && opts.family_companies.length);
@@ -13957,7 +13971,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=19"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=20"></script>
   <script src="/assets/family_erp/js/portal_insights.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
