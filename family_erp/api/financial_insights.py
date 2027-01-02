@@ -175,7 +175,9 @@ def get_financial_insights(company=None):
 		"Other Liabilities": 0.0,
 	}
 	liquid_cash = 0.0
+	fd_liquid = 0.0
 	arb_liquid = 0.0
+	short_term_liquid = 0.0
 	total_assets = 0.0
 	total_liabilities = 0.0
 
@@ -195,10 +197,11 @@ def get_financial_insights(company=None):
 			elif at in ("bank", "cash") or "bank account" in par or "cash in hand" in par or "wallet" in par:
 				alloc["Cash & Bank"] += val
 				liquid_cash += val
+			elif "fixed deposit" in nm or " fd" in nm or nm.startswith("fd "):
+				alloc["Investments & MF"] += val
+				fd_liquid += val
 			elif "investment" in par or "provident fund" in nm or "mutual fund" in nm or "groww" in nm or "demat" in nm:
 				alloc["Investments & MF"] += val
-				if "arbitrage" in nm or "liquid" in nm:
-					arb_liquid += val
 			else:
 				alloc["Other Assets"] += val
 		else:
@@ -215,19 +218,34 @@ def get_financial_insights(company=None):
 			else:
 				debt["Other Liabilities"] += val
 
-	if arb_liquid <= 0 and frappe.db.exists("DocType", "Family Investment Holding"):
-		arb_rows = frappe.db.sql(
-			"""SELECT COALESCE(SUM(current_value), 0)
-			   FROM `tabFamily Investment Holding`
-			   WHERE company = %s AND (LOWER(scheme_name) LIKE '%%arbitrage%%' OR LOWER(scheme_name) LIKE '%%liquid%%')""",
-			(company,),
-		)
-		arb_liquid = flt(arb_rows[0][0]) if arb_rows else 0.0
+	# Tier 2 & 3 liquid MF holdings from family_holdings::{company}
+	try:
+		holdings = json.loads(frappe.db.get_default(f"family_holdings::{company}") or "[]") or []
+	except Exception:
+		holdings = []
+	for h in holdings:
+		if not isinstance(h, dict):
+			continue
+		nm = str(h.get("name") or h.get("scheme_name") or "").lower()
+		ac = str(h.get("asset_class") or h.get("category") or "").lower()
+		val = max(0.0, flt(h.get("value") or h.get("current_value") or 0))
+		if val <= 0:
+			continue
+		if any(k in nm or k in ac for k in ("arbitrage", "arbfd", "liquid", "overnight", "money market", "ultra short", "fixed deposit")):
+			arb_liquid += val
+		elif any(k in nm or k in ac for k in ("short term", "short duration")):
+			short_term_liquid += val
+
+	tier1_instant = round(liquid_cash, 2)
+	tier2_near_liquid = round(fd_liquid + arb_liquid, 2)
+	tier3_short_term = round(short_term_liquid, 2)
+	total_liquidity = round(tier1_instant + tier2_near_liquid + tier3_short_term, 2)
 
 	net_worth = round(total_assets - total_liabilities, 2)
 	debt_to_asset = round((total_liabilities / total_assets) * 100.0, 1) if total_assets > 0 else 0.0
 	avg_monthly_exp = exp_12m / 12.0 if exp_12m > 0 else 0.0
-	runway_months = round((liquid_cash + arb_liquid) / avg_monthly_exp, 1) if avg_monthly_exp > 0 else 0.0
+	runway_months = round(total_liquidity / avg_monthly_exp, 1) if avg_monthly_exp > 0 else 0.0
+	instant_runway = round(tier1_instant / avg_monthly_exp, 1) if avg_monthly_exp > 0 else 0.0
 
 	# 5. Category Movers (Trailing 12m vs Prior 12m)
 	mover_rows = frappe.db.sql(
@@ -269,6 +287,59 @@ def get_financial_insights(company=None):
 	]
 	debt_list.sort(key=lambda x: x["value"], reverse=True)
 
+	# 6. Plain-English Explanations & Actionable Advice per Chart
+	top_alloc = alloc_list[0] if alloc_list else {"label": "Assets", "pct": 0}
+	top_inc_cat = top_increases[0] if top_increases else None
+	narrative = {
+		"net_worth": (
+			f"Tracks cumulative Assets minus Liabilities each year. Net Worth is currently Rs {net_worth:,.0f} "
+			f"(Assets Rs {total_assets:,.0f}, Liabilities Rs {total_liabilities:,.0f}). "
+			+ ("Keep debt growth slower than asset growth so the blue line steadily widens." if debt_to_asset <= 35 else "Prioritize accelerating loan repayment to de-risk your net worth.")
+		),
+		"income_expense": (
+			f"Compares annual inflows vs outflows. Trailing 12m savings rate is {savings_rate_12m:.1f}%"
+			+ (f" (Income CAGR {income_cagr:.1f}% vs Expense CAGR {expense_cagr:.1f}% over {cagr_span}y). " if (income_cagr is not None and expense_cagr is not None) else ". ")
+			+ (
+				"Healthy surplus — automate excess cash into diversified equity/arbitrage STPs."
+				if savings_rate_12m >= 25
+				else "Aim to lift savings rate above 25% by trimming non-essential discretionary spikes."
+			)
+		),
+		"allocation": (
+			f"{top_alloc['label']} makes up {top_alloc['pct']:.1f}% of total assets. "
+			+ (
+				"Because real estate/gold dominate, route fresh monthly surplus toward financial assets (equity/debt MFs) to improve liquidity & diversification."
+				if top_alloc["pct"] >= 60
+				else "Allocation is reasonably balanced — rebalance annually if any bucket drifts by >5%."
+			)
+		),
+		"debt": (
+			f"Debt-to-Asset ratio is {debt_to_asset:.1f}% (target <30%). "
+			+ (
+				"Leverage is in the healthy zone. Clear any revolving credit card balances in full each cycle and review loan rates whenever spread exceeds 0.5%."
+				if debt_to_asset <= 30
+				else "Consider directing bonuses or surplus cash toward the highest-interest non-deductible loan first."
+			)
+		),
+		"movers": (
+			(
+				f"Biggest T12m increase is {top_inc_cat['category']} (+Rs {top_inc_cat['delta']:,.0f}). "
+				"Review one-off items (taxes, travel, repairs) separately from recurring lifestyle spend before adjusting next year's budget."
+			)
+			if top_inc_cat
+			else "Spending categories are stable compared to the prior 12 months."
+		),
+		"runway": (
+			f"Total tiered liquidity covers {runway_months:.1f} months of core expenses "
+			f"(Instant cash/bank: {instant_runway:.1f} mo; FDs/Liquid/Arbitrage: Rs {tier2_near_liquid:,.0f}; Short-Term Debt: Rs {tier3_short_term:,.0f}). "
+			+ (
+				"Meets the 6-12 month emergency fund benchmark."
+				if runway_months >= 6
+				else "Build Tier 2 (Liquid/Arbitrage/FD) reserves toward the 6-month benchmark before increasing risky allocations."
+			)
+		),
+	}
+
 	return {
 		"ok": True,
 		"company": company,
@@ -282,13 +353,17 @@ def get_financial_insights(company=None):
 			"exp_12m": round(exp_12m, 2),
 			"savings_rate_12m_pct": savings_rate_12m,
 			"avg_monthly_exp": round(avg_monthly_exp, 2),
-			"liquid_cash": round(liquid_cash, 2),
-			"arb_liquid": round(arb_liquid, 2),
+			"liquid_cash": tier1_instant,
+			"tier2_near_liquid": tier2_near_liquid,
+			"tier3_short_term": tier3_short_term,
+			"total_liquidity": total_liquidity,
+			"instant_runway_months": instant_runway,
 			"runway_months": runway_months,
 			"income_cagr_pct": income_cagr,
 			"expense_cagr_pct": expense_cagr,
 			"cagr_span_years": cagr_span,
 		},
+		"narrative": narrative,
 		"annual_series": annual_series,
 		"net_worth_series": net_worth_series,
 		"allocation": alloc_list,

@@ -103,6 +103,11 @@
     </div>`;
   }
 
+  function _noteBox(text) {
+    if (!text) return '';
+    return `<div style="margin-top:0.55rem;padding:0.45rem 0.65rem;border-radius:7px;background:var(--bg-muted,rgba(59,130,246,0.06));border-left:3px solid var(--primary,#2563eb);font-size:0.73rem;line-height:1.42;color:var(--text-main);">${esc(text)}</div>`;
+  }
+
   function _renderMoversList(items, isIncrease) {
     if (!items || !items.length) return '<div style="font-size:0.78rem;color:var(--text-muted);">No major shifts (&gt;₹1,000).</div>';
     return items.map((m) => {
@@ -132,6 +137,7 @@
         return;
       }
       const k = d.kpis || {};
+      const n = d.narrative || {};
       const alloc = d.allocation || [];
       const debt = d.debt_breakdown || [];
       const srTone = k.savings_rate_12m_pct >= 25 ? 'good' : (k.savings_rate_12m_pct >= 10 ? 'warn' : 'bad');
@@ -172,19 +178,43 @@
           ${_kpiCard('Net Worth', inrShort(k.net_worth), `Assets ${inrShort(k.total_assets)} · Debt ${inrShort(k.total_liabilities)}`, '')}
           ${_kpiCard('Savings Rate (T12m)', `${k.savings_rate_12m_pct}%`, `Inc ${inrShort(k.inc_12m)} · Exp ${inrShort(k.exp_12m)}`, srTone)}
           ${_kpiCard('Debt-to-Asset', `${k.debt_to_asset_pct}%`, 'Target < 30%', dtaTone)}
-          ${_kpiCard('Emergency Runway', `${k.runway_months} mo`, `Liquid ${inrShort((k.liquid_cash || 0) + (k.arb_liquid || 0))} / ${inrShort(k.avg_monthly_exp)}/mo`, rwTone)}
+          ${_kpiCard('Emergency Runway', `${k.runway_months} mo`, `T1 ${inrShort(k.liquid_cash)} · T2 ${inrShort(k.tier2_near_liquid)} · T3 ${inrShort(k.tier3_short_term)}`, rwTone)}
           ${_kpiCard(`Income CAGR (${k.cagr_span_years || 0}y)`, k.income_cagr_pct !== null ? `${k.income_cagr_pct}%` : '—', 'Annualized growth', cagrTone)}
           ${_kpiCard(`Expense CAGR (${k.cagr_span_years || 0}y)`, k.expense_cagr_pct !== null ? `${k.expense_cagr_pct}%` : '—', 'Lifestyle inflation', cagrTone)}
+        </div>
+
+        <div class="panel-card" style="padding:0.75rem 0.9rem;margin:0 0 0.9rem;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;margin-bottom:0.35rem;">
+            <h3 style="margin:0;font-size:0.9rem;">Liquidity Ladder (Emergency Reserves)</h3>
+            <strong style="font-size:0.84rem;font-variant-numeric:tabular-nums;">${esc(inrShort(k.total_liquidity))} &middot; ${esc(k.runway_months)} months</strong>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.5rem;font-size:0.76rem;">
+            <div style="padding:0.45rem 0.6rem;border:1px solid var(--border-color);border-radius:7px;">
+              <div style="color:var(--text-muted);font-size:0.69rem;">Tier 1 · Instant (Bank/Cash)</div>
+              <strong>${esc(inrShort(k.liquid_cash))}</strong> <span style="color:var(--text-muted);">(${esc(k.instant_runway_months)} mo)</span>
+            </div>
+            <div style="padding:0.45rem 0.6rem;border:1px solid var(--border-color);border-radius:7px;">
+              <div style="color:var(--text-muted);font-size:0.69rem;">Tier 2 · FDs / Liquid / Arbitrage</div>
+              <strong>${esc(inrShort(k.tier2_near_liquid))}</strong>
+            </div>
+            <div style="padding:0.45rem 0.6rem;border:1px solid var(--border-color);border-radius:7px;">
+              <div style="color:var(--text-muted);font-size:0.69rem;">Tier 3 · Short-Term Debt MFs</div>
+              <strong>${esc(inrShort(k.tier3_short_term))}</strong>
+            </div>
+          </div>
+          ${_noteBox(n.runway)}
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:0.85rem;margin-bottom:0.9rem;">
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Net Worth Trajectory</h3>
             ${_lineChartSvg(d.net_worth_series || [])}
+            ${_noteBox(n.net_worth)}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Annual Income vs Expenditure</h3>
             ${_barChartSvg(d.annual_series || [])}
+            ${_noteBox(n.income_expense)}
           </div>
         </div>
 
@@ -193,11 +223,13 @@
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Asset Allocation</h3>
             <div style="display:flex;border-radius:6px;overflow:hidden;margin-bottom:0.55rem;background:var(--border-color);">${stackedBar}</div>
             ${allocRows}
+            ${_noteBox(n.allocation)}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Debt &amp; Liabilities</h3>
             <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:0.45rem;">Total: <strong>${esc(inrShort(k.total_liabilities))}</strong></div>
             ${debtRows}
+            ${_noteBox(n.debt)}
           </div>
         </div>
 
@@ -205,6 +237,7 @@
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Top Expense Increases (T12m vs Prior 12m)</h3>
             ${_renderMoversList(d.top_increases, true)}
+            ${_noteBox(n.movers)}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Top Expense Reductions (T12m vs Prior 12m)</h3>
