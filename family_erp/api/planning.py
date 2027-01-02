@@ -217,6 +217,78 @@ def set_je_clearance_date(voucher_no, clearance_date=None, voucher_type="Journal
 
 
 # ---------- 2. Credit Card Statement Cycle View ----------
+def _cc_cb_key(company):
+	return f"family_cc_cashback_pending::{company}"
+
+
+def _load_cc_cb_map(company):
+	import json as _json
+	try:
+		raw = frappe.db.get_default(_cc_cb_key(company)) or "{}"
+		data = _json.loads(raw)
+		return data if isinstance(data, dict) else {}
+	except Exception:
+		return {}
+
+
+def _save_cc_cb_map(company, data):
+	import json as _json
+	frappe.db.set_default(_cc_cb_key(company), _json.dumps(data or {}))
+
+
+@frappe.whitelist(methods=["POST"])
+def flag_cc_statement_cashback(account, amount=None, statement_date=None, note=""):
+	"""Flag part or all of a credit card's statement due as settled by cashback until the next statement arrives."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(frappe._("You do not have write permission."), frappe.PermissionError)
+	if not account or not frappe.db.exists("Account", {"name": account, "company": company, "is_group": 0}):
+		frappe.throw(frappe._("Invalid credit card account."))
+
+	import json as _json
+	try:
+		stmt_meta_map = _json.loads(frappe.db.get_default(f"family_cc_stmt_meta::{company}") or "{}")
+	except Exception:
+		stmt_meta_map = {}
+	smeta = stmt_meta_map.get(account) or {}
+	stmt_date = str(statement_date or smeta.get("statement_date") or today())[:10]
+
+	if amount is None or str(amount).strip() == "":
+		cycles = get_credit_card_cycles(company=company).get("cards") or []
+		card = next((c for c in cycles if c.get("account") == account), None)
+		cb_amt = round(max(0.0, flt((card or {}).get("statement_due_remaining") or 0)), 2)
+	else:
+		cb_amt = round(max(0.0, flt(amount)), 2)
+
+	if cb_amt <= 0:
+		frappe.throw(frappe._("Cashback amount must be greater than zero."))
+
+	cb_map = _load_cc_cb_map(company)
+	cb_map[account] = {
+		"amount": cb_amt,
+		"statement_date": stmt_date,
+		"flagged_on": today(),
+		"note": (note or "").strip()[:160],
+	}
+	_save_cc_cb_map(company, cb_map)
+	frappe.db.commit()
+	return {"ok": True, "account": account, "cashback": cb_map[account]}
+
+
+@frappe.whitelist(methods=["POST"])
+def clear_cc_statement_cashback(account):
+	"""Remove a pending cashback flag for a credit card account."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(frappe._("You do not have write permission."), frappe.PermissionError)
+	cb_map = _load_cc_cb_map(company)
+	if account in cb_map:
+		cb_map.pop(account, None)
+		_save_cc_cb_map(company, cb_map)
+		frappe.db.commit()
+	return {"ok": True, "account": account}
+
+
 @frappe.whitelist()
 def get_credit_card_cycles(company=None):
 	"""Return summary metrics for credit card liability accounts: balance owed, last statement, unbilled spend, 30d payments."""
@@ -326,27 +398,44 @@ def get_credit_card_cycles(company=None):
 				slot["spend"] += flt(ur.credit)
 				slot["paid"] += flt(ur.debit)
 
+		cb_map = _load_cc_cb_map(company)
+		cb_dirty = False
 		for acc in accounts:
 			m30 = m30_map.get(acc.name)
 			ub = unbilled_map.get(acc.name) or {"spend": 0.0, "paid": 0.0}
 			smeta = stmt_meta_map.get(acc.name) or {}
+			cur_stmt_date = smeta.get("statement_date") or last_stmt_map.get(acc.name, "")
+			cb_entry = cb_map.get(acc.name) or {}
+			flagged_stmt_date = str(cb_entry.get("statement_date") or "")[:10]
+			if cb_entry and flagged_stmt_date and cur_stmt_date and cur_stmt_date > flagged_stmt_date:
+				# A newer statement has arrived: auto-clear the temporary cashback flag
+				cb_map.pop(acc.name, None)
+				cb_entry = {}
+				cb_dirty = True
+			pending_cb = round(max(0.0, flt(cb_entry.get("amount") or 0)), 2) if cb_entry else 0.0
 			raw_stmt_amt = smeta.get("total_amount_due")
 			stmt_amt = round(max(0.0, flt(raw_stmt_amt)), 2) if raw_stmt_amt is not None else None
 			paid_since = round(ub["paid"], 2)
-			stmt_due_rem = round(max(0.0, stmt_amt - paid_since), 2) if stmt_amt is not None else None
+			stmt_due_rem = round(max(0.0, stmt_amt - paid_since - pending_cb), 2) if stmt_amt is not None else None
 			cards.append({
 				"account": acc.name,
 				"account_name": acc.account_name or acc.name,
 				"current_owed": bal_map.get(acc.name, 0.0),
-				"last_stmt_date": smeta.get("statement_date") or last_stmt_map.get(acc.name, ""),
+				"last_stmt_date": cur_stmt_date,
 				"statement_due_date": smeta.get("due_date") or "",
 				"statement_amount_due": stmt_amt,
 				"statement_due_remaining": stmt_due_rem,
+				"pending_cashback": pending_cb,
+				"pending_cashback_stmt_date": flagged_stmt_date if pending_cb > 0 else "",
+				"pending_cashback_note": (cb_entry.get("note") or "") if pending_cb > 0 else "",
 				"unbilled_spend": round(ub["spend"], 2),
 				"payments_since": paid_since,
 				"spend_30d": round(flt(m30.spend if m30 else 0), 2),
 				"paid_30d": round(flt(m30.paid if m30 else 0), 2),
 			})
+		if cb_dirty:
+			_save_cc_cb_map(company, cb_map)
+			frappe.db.commit()
 
 	return {
 		"ok": True,

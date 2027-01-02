@@ -4727,6 +4727,8 @@ from family_erp.api.planning import (  # noqa: F401
 	get_brs_entries,
 	set_je_clearance_date,
 	get_credit_card_cycles,
+	flag_cc_statement_cashback,
+	clear_cc_statement_cashback,
 	get_cashflow_forecast,
 	predict_monthly_expense,
 	toggle_predict_exclusion,

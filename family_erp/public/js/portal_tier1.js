@@ -621,6 +621,53 @@
     requestAnimationFrame(applyFields);
   };
 
+  window.flagCreditCardCashbackUI = async function (account, accountName, defaultAmt, stmtDate) {
+    const raw = window.prompt(
+      `Flag statement cashback for ${accountName || account}\n\nThis reduces the displayed Statement Due until the next statement arrives and auto-syncs.\n\nCashback amount (₹):`,
+      String(Number(defaultAmt || 0).toFixed(2))
+    );
+    if (raw === null) return;
+    const amt = parseFloat(String(raw).replace(/[₹,\s]/g, ''));
+    if (!amt || amt <= 0) { toast('Enter a valid cashback amount greater than 0.', 'warning'); return; }
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.flag_cc_statement_cashback'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({
+          account,
+          amount: amt,
+          statement_date: stmtDate || '',
+          note: 'Settled in statement',
+        }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast((j._server_messages && 'Failed to flag cashback') || 'Failed to flag cashback', 'error'); return; }
+      toast(`Flagged ${inr(amt)} cashback on ${accountName || account}`, 'success');
+      if (typeof window.loadCreditCardCycles === 'function') window.loadCreditCardCycles();
+    } catch (_) {
+      toast('Network error flagging cashback', 'error');
+    }
+  };
+
+  window.clearCreditCardCashbackUI = async function (account, accountName) {
+    if (!window.confirm(`Clear the flagged cashback for ${accountName || account}?`)) return;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.clear_cc_statement_cashback'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ account }),
+      });
+      const j = await r.json();
+      if (!r.ok || j.exc) { toast('Failed to clear cashback flag', 'error'); return; }
+      toast(`Cleared cashback flag on ${accountName || account}`, 'success');
+      if (typeof window.loadCreditCardCycles === 'function') window.loadCreditCardCycles();
+    } catch (_) {
+      toast('Network error clearing cashback flag', 'error');
+    }
+  };
+
   window.loadCreditCardCycles = async function () {
     const grid = document.getElementById('cc-cycles-grid');
     const badge = document.getElementById('cc-total-owed-badge');
@@ -673,7 +720,14 @@
           ? `<span class="pie-period-badge" style="${dueDays <= 5 ? 'background:var(--warning-bg);color:var(--warning-text);' : ''}">${dueDays < 0 ? `Overdue ${Math.abs(dueDays)}d` : `Due in ${dueDays}d`}</span>`
           : '';
         const dueText = (hasPendingDue && stmtDue) ? ` · Due ${esc(stmtDue)}` : (hasPendingDue && cfg.due_day ? ` · Due ${_ordinal(cfg.due_day)}` : '');
+        const pendingCb = Math.max(0, Number(c.pending_cashback || 0));
         const payAmt = hasPendingDue ? stmtDueRem : owed;
+        const cbPill = pendingCb > 0
+          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;padding:0.22rem 0.5rem;border-radius:6px;background:var(--success-bg,#dcfce7);color:var(--success-text,#166534);font-size:0.71rem;font-weight:600;">
+              <span>Cashback flagged: ${esc(inr(pendingCb))}${c.pending_cashback_stmt_date ? ` <span style="font-weight:400;opacity:0.85;">(syncs next stmt)</span>` : ''}</span>
+              ${canW ? `<button type="button" title="Clear cashback flag" style="border:none;background:transparent;color:inherit;font-weight:700;cursor:pointer;padding:0 0.2rem;line-height:1;" onclick="event.stopPropagation(); clearCreditCardCashbackUI('${escJs(c.account)}', '${escJs(c.account_name)}')">&times;</button>` : ''}
+            </div>`
+          : '';
         return `<div class="acct-row acct-row-clickable" role="button" tabindex="0" onclick="openBankAccount('${escJs(c.account)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openBankAccount('${escJs(c.account)}');}" style="flex-direction:column;align-items:stretch;gap:0.45rem;padding:0.85rem;">
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
             <div>
@@ -686,6 +740,7 @@
             <span style="font-size:0.74rem;color:var(--text-muted);">Statement Due</span>
             <strong style="font-size:1.05rem;font-variant-numeric:tabular-nums;color:${hasPendingDue ? 'var(--danger-text)' : 'var(--success-text)'};">${esc(inr(stmtDueRem))}</strong>
           </div>` : ''}
+          ${cbPill}
           <div style="display:flex;justify-content:space-between;align-items:baseline;">
             <span style="font-size:0.74rem;color:var(--text-muted);">Current Balance Owed</span>
             <strong style="font-size:${stmtDueRem !== null ? '0.92rem' : '1.1rem'};font-variant-numeric:tabular-nums;color:${owed > 0 ? 'var(--text-main)' : 'var(--success-text)'};">${esc(inr(c.current_owed))}</strong>
@@ -704,7 +759,10 @@
             <div><span style="color:var(--text-muted);">Spend (30d):</span> <strong>${esc(inr(c.spend_30d))}</strong></div>
             <div><span style="color:var(--text-muted);">Paid (30d):</span> <strong>${esc(inr(c.paid_30d))}</strong></div>
           </div>
-          ${canW && payAmt > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;align-self:flex-end;" onclick="event.stopPropagation(); payCreditCardUI('${escJs(c.account)}', ${payAmt})">${hasPendingDue ? 'Pay Stmt Due' : 'Pay Card'} &rarr;</button>` : ''}
+          ${canW && (hasPendingDue || payAmt > 0) ? `<div style="display:flex;justify-content:flex-end;gap:0.4rem;flex-wrap:wrap;">
+            ${hasPendingDue ? `<button type="button" class="btn btn-outline" style="padding:0.28rem 0.6rem;font-size:0.74rem;color:var(--success-text,#166534);border-color:var(--success-text,#166534);" onclick="event.stopPropagation(); flagCreditCardCashbackUI('${escJs(c.account)}', '${escJs(c.account_name)}', ${stmtDueRem}, '${escJs(c.last_stmt_date || '')}')">Cashback</button>` : ''}
+            ${payAmt > 0 ? `<button type="button" class="btn btn-primary" style="padding:0.28rem 0.65rem;font-size:0.75rem;" onclick="event.stopPropagation(); payCreditCardUI('${escJs(c.account)}', ${payAmt})">${hasPendingDue ? 'Pay Stmt Due' : 'Pay Card'} &rarr;</button>` : ''}
+          </div>` : ''}
         </div>`;
       }).join('');
     } catch (_) {
