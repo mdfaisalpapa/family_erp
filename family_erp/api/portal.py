@@ -4707,6 +4707,7 @@ from family_erp.api.leases import (  # noqa: F401
 from family_erp.api.tools import (  # noqa: F401
 	export_transactions_csv,
 	export_account_statement_csv,
+	export_account_statement_pdf,
 	export_tneb_csv,
 	export_rent_bills_csv,
 	get_fy_tax_summary,

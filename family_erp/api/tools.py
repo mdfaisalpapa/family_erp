@@ -126,6 +126,40 @@ def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=N
 	)
 
 
+def _short_narration(raw):
+	"""Return clean, screen-style summary narration (matching portal parseTxNarration)."""
+	import re
+
+	s = str(raw or "").strip()
+	if not s:
+		return ""
+	s = re.sub(r"^(?:QE|FT)-\d{4}-\d+\s*:\s*", "", s, flags=re.I)
+	s = re.sub(r"\[(?:Code|PIN|Valid Till|Ref|Check Amazon Orders|Time|Firefly)[^\]]*\]", "", s, flags=re.I)
+	s = re.sub(r"\s+", " ", s).strip()
+	m_upi = re.match(r"^UPI[-/]([A-Za-z0-9]+)/([^/]+)/([^/]+)(?:/([^/]*))?(?:/([^/]*))?", s, flags=re.I)
+	if m_upi:
+		party = (m_upi.group(3) or "").strip()
+		vpa = (m_upi.group(5) or "").strip()
+		clean_vpa = vpa if (vpa and not re.match(r"^(?:UPI|NA|N/A|\d+)$", vpa, flags=re.I)) else ""
+		if party:
+			s = f"UPI · {party}" + (f" ({clean_vpa})" if clean_vpa else "")
+	else:
+		m_rail = re.match(r"^(IMPS|NEFT|RTGS)/(?:(?:CR|DR)/)?([A-Za-z0-9]{6,})/([^/]+)", s, flags=re.I)
+		if m_rail and (m_rail.group(3) or "").strip():
+			s = f"{m_rail.group(1).upper()} · {m_rail.group(3).strip()}"
+	if " | " in s:
+		first = s.split(" | ", 1)[0].strip()
+		if len(first) >= 12:
+			s = first
+	s = re.sub(r"^[\s\-|:;,]+|[\s\-|:;,]+$", "", s)
+	s = re.sub(r"\s+", " ", s).strip() or str(raw or "").strip()
+	if len(s) > 110:
+		cut = s[:110]
+		sp = cut.rfind(" ")
+		s = (cut[:sp] if sp > 60 else cut).rstrip(" -|:;,") + "…"
+	return s
+
+
 def _fetch_account_statement_rows(company, account, from_date=None, to_date=None):
 	"""Return (opening_bal, rows, closing_bal) with full Journal Entry narration and running balance."""
 	opening_bal = 0.0
@@ -178,7 +212,7 @@ def _fetch_account_statement_rows(company, account, from_date=None, to_date=None
 			"voucher_no": r.voucher_no or "",
 			"against": r.against or "",
 			"ref_no": r.ref_no or "",
-			"narration": r.narration or "",
+			"narration": _short_narration(r.narration),
 			"debit": dr,
 			"credit": cr,
 			"balance": bal,
