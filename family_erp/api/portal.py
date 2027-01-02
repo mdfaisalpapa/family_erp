@@ -4923,6 +4923,8 @@ from family_erp.api.advisory import (  # noqa: F401
 	save_zakaath_profile,
 	get_household_members,
 	save_household_members,
+	get_portal_account_meta,
+	update_portal_account,
 )
 
 from family_erp.api.groups import (  # noqa: F401

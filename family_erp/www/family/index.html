@@ -11242,6 +11242,7 @@ function _hasRuleForLog(log) {
           ? (isArchived
               ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" onclick="event.stopPropagation(); toggleArchiveAccount(this.dataset.acct, 0, this.dataset.label)">Unarchive</button>'
               : '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openTxModalForAccount(this.dataset.acct)">+ Tx</button>' +
+                '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openEditAccountModal(this.dataset.acct)">Edit</button>' +
                 '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;" data-acct="' + escHtml(a.name) + '" onclick="event.stopPropagation(); openAdjustModal(this.dataset.acct)">Adjust</button>' +
                 (isZero
                   ? '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;font-size:0.74rem;color:var(--text-muted);" data-acct="' + escHtml(a.name) + '" data-label="' + escHtml(a.account_name) + '" title="Archive zero-balance account" onclick="event.stopPropagation(); toggleArchiveAccount(this.dataset.acct, 1, this.dataset.label)">Archive</button>'
@@ -13940,7 +13941,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=14"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=15"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
 </body>

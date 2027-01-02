@@ -643,6 +643,93 @@
     }
   };
 
+  // ===== Edit Account Modal (Name, Parent Group, Type, Owner, Disabled) =====
+  window.openEditAccountModal = async function (accountName) {
+    if (!accountName) return;
+    let meta = null;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_portal_account_meta?account=' + encodeURIComponent(accountName)), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) meta = j.message;
+    } catch (_) {}
+    if (!meta || !meta.account) {
+      toast('Could not load account details.', 'error');
+      return;
+    }
+    const a = meta.account;
+    const parentOpts = (meta.parent_options || []).map((p) => `<option value="${esc(p.name)}"${p.name === a.parent_account ? ' selected' : ''}>${esc(p.account_name || p.name)}</option>`).join('');
+    const typeOpts = (meta.account_types || ['']).map((t) => `<option value="${esc(t)}"${t === (a.account_type || '') ? ' selected' : ''}>${esc(t || '(None)')}</option>`).join('');
+    const memberOpts = (meta.members || []).map((m) => `<option value="${esc(m.name)}"${m.name === meta.current_owner ? ' selected' : ''}>${esc(m.name)}${m.is_primary ? ' (Primary)' : ''}</option>`).join('');
+
+    let modal = document.getElementById('edit-account-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'edit-account-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:460px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;">Edit Account</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('edit-account-modal').classList.remove('open')">&times;</button>
+      </div>
+      <form onsubmit="window.saveEditAccountUI(event)" style="display:grid;gap:0.6rem;">
+        <input type="hidden" id="ea-orig-name" value="${esc(a.name)}">
+        <div class="form-field" style="margin:0;"><label>Account Name</label><input id="ea-name" type="text" class="form-control" required value="${esc(a.account_name || '')}"></div>
+        <div class="form-field" style="margin:0;"><label>Parent Group (${esc(a.root_type)})</label><select id="ea-parent" class="form-control">${parentOpts}</select></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
+          <div class="form-field" style="margin:0;"><label>Account Type</label><select id="ea-type" class="form-control">${typeOpts}</select></div>
+          <div class="form-field" style="margin:0;"><label>Owner (Member)</label><select id="ea-owner" class="form-control">${memberOpts}</select></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.8rem;cursor:pointer;">
+          <input id="ea-disabled" type="checkbox"${a.disabled ? ' checked' : ''}> Archive / Disable this account
+        </label>
+        <div style="font-size:0.7rem;color:var(--text-muted);">Renaming safely updates all linked GL entries. Root Type (${esc(a.root_type)}) cannot be changed.</div>
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.2rem;">
+          <button type="button" class="btn btn-outline" onclick="document.getElementById('edit-account-modal').classList.remove('open')">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Account</button>
+        </div>
+      </form>
+    </div>`;
+    modal.classList.add('open');
+  };
+
+  window.saveEditAccountUI = async function (ev) {
+    ev.preventDefault();
+    const payload = {
+      account: document.getElementById('ea-orig-name').value,
+      new_account_name: document.getElementById('ea-name').value.trim(),
+      parent_account: document.getElementById('ea-parent').value,
+      account_type: document.getElementById('ea-type').value,
+      owner_member: document.getElementById('ea-owner').value,
+      disabled: document.getElementById('ea-disabled').checked ? 1 : 0,
+    };
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.update_portal_account'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        document.getElementById('edit-account-modal').classList.remove('open');
+        toast('Account updated', 'success');
+        if (typeof window.loadAccountsOverview === 'function') window.loadAccountsOverview();
+        if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories();
+      } else {
+        let msg = 'Could not update account';
+        if (j._server_messages) {
+          try { msg = String(JSON.parse(JSON.parse(j._server_messages)[0]).message || msg).replace(/<[^>]+>/g, ''); } catch (_) {}
+        }
+        toast(msg, 'error');
+      }
+    } catch (_) {
+      toast('Network error updating account', 'error');
+    }
+  };
+
   document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => { if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories(); }, 250);
   });

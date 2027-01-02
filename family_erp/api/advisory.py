@@ -2101,3 +2101,130 @@ def save_zakaath_profile(profile_json):
 		base.update({k: v for k, v in raw.items() if k in base})
 	frappe.db.set_default(_zakaath_key(company), json.dumps(base))
 	return {"ok": True, "summary": _compute_zakaath_summary(company)}
+
+
+_PORTAL_ACCOUNT_TYPES = [
+	"",
+	"Bank",
+	"Cash",
+	"Receivable",
+	"Payable",
+	"Income Account",
+	"Expense Account",
+	"Direct Income",
+	"Indirect Income",
+	"Direct Expense",
+	"Indirect Expense",
+	"Fixed Asset",
+	"Current Asset",
+	"Current Liability",
+	"Equity",
+	"Tax",
+	"Chargeable",
+	"Round Off",
+]
+
+
+@frappe.whitelist()
+def get_portal_account_meta(account):
+	company, can_write = _resolve_portal_company()
+	acc_name = str(account or "").strip()
+	if not acc_name or not frappe.db.exists("Account", acc_name):
+		frappe.throw(_("Account not found."))
+	doc = frappe.get_doc("Account", acc_name)
+	if doc.company != company:
+		frappe.throw(_("Account does not belong to the active company."), frappe.PermissionError)
+
+	parents = frappe.get_all(
+		"Account",
+		filters={"company": company, "is_group": 1, "root_type": doc.root_type},
+		fields=["name", "account_name"],
+		order_by="name asc",
+	)
+	members = _load_household_members(company)
+	primary = next((m["name"] for m in members if m.get("is_primary")), members[0]["name"])
+	prof = _load_zakaath_profile(company)
+	aom = prof.get("account_owner_map") or {}
+	known = [m["name"] for m in members]
+	cur_owner = aom.get(doc.name) or _zakaath_owner_from_account(doc.name, primary, known, prof.get("holder_mappings") or {}, aom)
+	has_gl = bool(frappe.db.exists("GL Entry", {"account": doc.name, "is_cancelled": 0}))
+
+	return {
+		"ok": True,
+		"can_write": can_write,
+		"account": {
+			"name": doc.name,
+			"account_name": doc.account_name,
+			"parent_account": doc.parent_account,
+			"root_type": doc.root_type,
+			"account_type": doc.account_type or "",
+			"disabled": cint(doc.disabled),
+			"has_gl": has_gl,
+		},
+		"parent_options": parents,
+		"account_types": _PORTAL_ACCOUNT_TYPES,
+		"members": members,
+		"primary_owner": primary,
+		"current_owner": cur_owner,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def update_portal_account(account, new_account_name=None, parent_account=None, account_type=None, owner_member=None, disabled=None):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	acc_name = str(account or "").strip()
+	if not acc_name or not frappe.db.exists("Account", acc_name):
+		frappe.throw(_("Account not found."))
+	doc = frappe.get_doc("Account", acc_name)
+	if doc.company != company:
+		frappe.throw(_("Account does not belong to the active company."), frappe.PermissionError)
+
+	final_name = doc.name
+	changed = False
+
+	if parent_account is not None and str(parent_account).strip() and str(parent_account).strip() != (doc.parent_account or ""):
+		p_acc = str(parent_account).strip()
+		p_meta = frappe.db.get_value("Account", p_acc, ["company", "is_group", "root_type"], as_dict=True)
+		if not p_meta or p_meta.company != company or not cint(p_meta.is_group) or p_meta.root_type != doc.root_type:
+			frappe.throw(_("Parent Account must be a group account of the same root type ({0}).").format(doc.root_type))
+		doc.parent_account = p_acc
+		changed = True
+
+	if account_type is not None and str(account_type).strip() != (doc.account_type or ""):
+		doc.account_type = str(account_type).strip()
+		changed = True
+
+	if disabled is not None and cint(disabled) != cint(doc.disabled):
+		doc.disabled = cint(disabled)
+		changed = True
+
+	if changed:
+		doc.save(ignore_permissions=True)
+
+	# Rename if account_name changed
+	clean_new = str(new_account_name or "").strip()
+	if clean_new and clean_new != (doc.account_name or ""):
+		abbr = frappe.db.get_value("Company", company, "abbr") or ""
+		target_full = f"{clean_new} - {abbr}" if abbr and not clean_new.endswith(f" - {abbr}") else clean_new
+		if target_full != doc.name:
+			frappe.db.set_value("Account", doc.name, "account_name", clean_new, update_modified=False)
+			final_name = frappe.rename_doc("Account", doc.name, target_full, force=False, show_alert=False)
+
+	# Persist explicit Household Member owner mapping
+	if owner_member is not None:
+		ow = str(owner_member or "").strip()
+		prof = _load_zakaath_profile(company)
+		aom = dict(prof.get("account_owner_map") or {})
+		if acc_name != final_name and acc_name in aom:
+			aom.pop(acc_name, None)
+		if ow:
+			aom[final_name] = ow
+		else:
+			aom.pop(final_name, None)
+		prof["account_owner_map"] = aom
+		frappe.db.set_default(_zakaath_key(company), json.dumps(prof))
+
+	frappe.db.commit()
+	return {"ok": True, "account": final_name}
