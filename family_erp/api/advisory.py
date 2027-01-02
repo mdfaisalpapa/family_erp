@@ -320,6 +320,100 @@ def _compute_forward_30d_cashflow(company, t_d):
 	return {"inflow": round(inflow, 2), "outflow": round(outflow, 2), "net": round(inflow - outflow, 2)}
 
 
+def _estimate_equity_sell_plan(holding, exempt_remaining, today_dt, fy_end_dt):
+	"""Return LTCG/STCG tax impact, tax-free units to sell, and recommended sell date for a holding."""
+	import math
+
+	cost = flt(holding.get("cost_basis"))
+	mval = flt(holding.get("current_value"))
+	units = flt(holding.get("units"))
+	is_stock = str(holding.get("asset_class") or "") == "Stocks"
+	if cost <= 0 or mval <= cost or units <= 0:
+		return None
+
+	gain = round(mval - cost, 2)
+	gain_per_unit = gain / units
+	rem = max(0.0, flt(exempt_remaining))
+	p_raw = holding.get("purchase_date")
+	p_dt = None
+	if p_raw:
+		try:
+			p_dt = getdate(p_raw)
+		except Exception:
+			p_dt = None
+
+	if p_dt:
+		days_held = (today_dt - p_dt).days
+		ltcg_date = add_days(p_dt, 366)
+		is_ltcg = days_held > 365
+	else:
+		days_held = None
+		ltcg_date = None
+		is_ltcg = None
+
+	if is_ltcg is True:
+		# Already LTCG-eligible: compute max units that fit inside remaining ₹1.25L exemption
+		if is_stock:
+			tf_units = min(int(math.floor(units)), int(math.floor(rem / gain_per_unit))) if gain_per_unit > 0 else 0
+		else:
+			tf_units = min(units, round(math.floor((rem / gain_per_unit) * 1000.0) / 1000.0, 3)) if gain_per_unit > 0 else 0.0
+		taxable_all = max(0.0, gain - rem)
+		tax_all = round(taxable_all * 0.125, 0)
+		sell_date_label = f"by {fy_end_dt.strftime('%d %b %Y')}"
+		if tf_units >= (int(units) if is_stock else round(units - 0.001, 3)):
+			unit_str = f"Sell {int(tf_units) if is_stock else f'{tf_units:.3f}'} units (₹0 tax) · {sell_date_label}"
+		elif tf_units > 0:
+			unit_str = f"Sell {int(tf_units) if is_stock else f'{tf_units:.3f}'} units tax-free · {sell_date_label}"
+		else:
+			unit_str = f"Hold or wait till next FY ({add_days(fy_end_dt, 1).strftime('%d %b %Y')})"
+		tax_str = f"LTCG +₹{gain:,.0f} (₹{tax_all:,.0f} tax if all)"
+		return {
+			"status": "LTCG",
+			"gain": gain,
+			"tax_if_all": tax_all,
+			"tax_free_units": tf_units,
+			"tax_free_gain": round(tf_units * gain_per_unit, 2),
+			"sell_date": str(today_dt),
+			"fy_end": str(fy_end_dt),
+			"tax_str": tax_str,
+			"plan_str": unit_str,
+		}
+
+	if is_ltcg is False and ltcg_date:
+		stcg_tax = round(gain * 0.20, 0)
+		ltcg_tax_later = round(max(0.0, gain - rem) * 0.125, 0)
+		save_amt = max(0.0, stcg_tax - ltcg_tax_later)
+		return {
+			"status": "STCG",
+			"gain": gain,
+			"tax_if_all": stcg_tax,
+			"tax_free_units": 0,
+			"tax_free_gain": 0.0,
+			"sell_date": str(ltcg_date),
+			"fy_end": str(fy_end_dt),
+			"tax_str": f"STCG +₹{gain:,.0f} (₹{stcg_tax:,.0f} tax now)",
+			"plan_str": f"Wait till {ltcg_date.strftime('%d %b %Y')} (saves ~₹{save_amt:,.0f})",
+		}
+
+	# Unknown purchase date: provide conservative estimate assuming LTCG >12 mo if verified
+	if is_stock:
+		tf_units = min(int(math.floor(units)), int(math.floor(rem / gain_per_unit))) if gain_per_unit > 0 else 0
+	else:
+		tf_units = min(units, round(math.floor((rem / gain_per_unit) * 1000.0) / 1000.0, 3)) if gain_per_unit > 0 else 0.0
+	tax_all = round(max(0.0, gain - rem) * 0.125, 0)
+	return {
+		"status": "UNKNOWN",
+		"gain": gain,
+		"tax_if_all": tax_all,
+		"tax_free_units": tf_units,
+		"tax_free_gain": round(tf_units * gain_per_unit, 2),
+		"sell_date": "",
+		"fy_end": str(fy_end_dt),
+		"tax_str": f"Gain +₹{gain:,.0f} (~₹{tax_all:,.0f} LTCG if >12m)",
+		"plan_str": f"Verify >12m · up to {int(tf_units) if is_stock else f'{tf_units:.3f}'} u tax-free",
+	}
+
+
 def _add_portfolio_perf_advisories(cards, company, holdings, cfg=None):
 	"""Add Nifty 50 benchmark, 200-DMA/52W drawdown, sharp run-up, Regular-plan & overlap cards from cached perf."""
 	s = _clamp_advisory_settings(cfg)
@@ -390,7 +484,7 @@ def _add_portfolio_perf_advisories(cards, company, holdings, cfg=None):
 			# 3. Sharp 1Y run-up (partial profit-booking / rebalance watchlist)
 			y1 = pf.get("y1_pct")
 			if y1 is not None and flt(y1) >= s["runup_1y_pct"] and mval >= 10000:
-				runups.append((flt(y1), name, holder, ticker, mval, flt(y1), pf.get("y3_cagr_pct")))
+				runups.append((flt(y1), name, holder, ticker, mval, flt(y1), pf.get("y3_cagr_pct"), h))
 
 	if regular_mfs:
 		tot_reg = round(sum(x[2] for x in regular_mfs), 2)
@@ -510,35 +604,41 @@ def _add_portfolio_perf_advisories(cards, company, holdings, cfg=None):
 	if runups:
 		runups.sort(key=lambda x: -x[0])
 		tot_ru_val = round(sum(x[4] for x in runups), 2)
-		rows = [
-			{
+		today_dt = getdate(today())
+		fy_end_yr = today_dt.year + 1 if today_dt.month >= 4 else today_dt.year
+		fy_end_dt = getdate(f"{fy_end_yr}-03-31")
+		rows = []
+		for x in runups:
+			h_obj = x[7]
+			plan = _estimate_equity_sell_plan(h_obj, 125000.0, today_dt, fy_end_dt)
+			c1_val = plan["tax_str"] if plan else f"{x[5]:+.1f}%"
+			c2_val = plan["plan_str"] if plan else (f"{flt(x[6]):+.1f}%" if x[6] is not None else "—")
+			rows.append({
 				"name": x[1],
 				"holder": x[2] or "—",
 				"value": round(x[4], 2),
-				"c1": f"{x[5]:+.1f}%",
-				"c1_num": x[5],
-				"c2": f"{flt(x[6]):+.1f}%" if x[6] is not None else "—",
-				"c2_num": flt(x[6]) if x[6] is not None else None,
-			}
-			for x in runups
-		]
+				"c1": c1_val,
+				"c1_num": plan["tax_if_all"] if plan else x[5],
+				"c2": c2_val,
+				"c2_num": plan["tax_free_units"] if plan else (flt(x[6]) if x[6] is not None else None),
+			})
 		_add(
 			cards,
 			"stocks_rebalance_runup",
 			"info",
 			"Rebalance",
 			f"{len(runups)} sharp winner(s) up >80% in 1Y (total ₹{tot_ru_val:,.0f})",
-			"Strong rallies can overweight a single stock in your portfolio. Review if partial profit-booking makes sense.",
+			"Strong rallies can overweight a single stock. Review LTCG/STCG tax impact, tax-free units, and best sell date before trimming.",
 			action_label="Review Stocks",
 			tab="accounts",
 			subtab="accounts-holdings",
 			score=57,
 			disclaimer=True,
 			details={
-				"columns": ["Stock", "Investor", "Value", "1Y Return", "3Y CAGR"],
+				"columns": ["Stock", "Investor", "Value", "Gain / Tax", "Sell Plan (Units & Date)"],
 				"rows": rows,
 				"total_value": tot_ru_val,
-				"guide": "Trimming part of an outsized winner back to your target allocation locks in gains and reduces single-stock risk (check LTCG/STCG tax first).",
+				"guide": "Each PAN gets ₹1.25L tax-free Equity LTCG u/s 112A per FY (12.5% above that). STCG (<12m) is taxed at 20%, so waiting past 12 months saves tax.",
 			},
 		)
 
@@ -762,18 +862,70 @@ def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
 			eq_ltcg = flt(compute_fifo_gains(h_lots, fy_filter=fy_label).get("ltcg")) if h_lots else 0.0
 			rem = max(0.0, round(EXEMPTION - eq_ltcg, 2))
 			if rem >= 10000:
+				today_dt = getdate(today())
+				fy_end_yr = today_dt.year + 1 if today_dt.month >= 4 else today_dt.year
+				fy_end_dt = getdate(f"{fy_end_yr}-03-31")
+				# Build concrete harvest plan across this holder's profitable equity holdings
+				eq_candidates = []
+				for hh in holdings:
+					if not isinstance(hh, dict):
+						continue
+					cls_h = str(hh.get("asset_class") or "")
+					nm_h = str(hh.get("name") or "")
+					if cls_h != "Stocks" and not (cls_h == "Mutual Fund" and not _is_non_equity_mf(nm_h)):
+						continue
+					h_holder = str(hh.get("holder") or hh.get("institution") or "")
+					if holder.lower() not in h_holder.lower():
+						continue
+					pl = _estimate_equity_sell_plan(hh, rem, today_dt, fy_end_dt)
+					if pl and pl["gain"] >= 1000:
+						eq_candidates.append((pl["gain"], nm_h, flt(hh.get("current_value")), pl, hh))
+				eq_candidates.sort(key=lambda x: -x[0])
+				rem_cursor = rem
+				plan_rows = []
+				total_harvest_val = 0.0
+				for _g, nm_h, mv_h, pl, hh in eq_candidates[:8]:
+					eff_pl = _estimate_equity_sell_plan(hh, rem_cursor, today_dt, fy_end_dt) if pl["status"] != "STCG" else pl
+					if not eff_pl:
+						continue
+					if eff_pl["status"] == "LTCG" and eff_pl["tax_free_gain"] > 0:
+						rem_cursor = max(0.0, round(rem_cursor - eff_pl["tax_free_gain"], 2))
+					total_harvest_val += mv_h
+					plan_rows.append({
+						"name": nm_h,
+						"holder": holder,
+						"value": round(mv_h, 2),
+						"c1": eff_pl["tax_str"],
+						"c1_num": eff_pl["tax_if_all"],
+						"c2": eff_pl["plan_str"],
+						"c2_num": eff_pl["tax_free_units"],
+					})
+				details_payload = (
+					{
+						"columns": ["Holding", "Investor", "Value", "Gain / Tax", "Sell Plan (Units & Date)"],
+						"rows": plan_rows,
+						"total_value": round(total_harvest_val, 2),
+						"guide": (
+							f"Suggested harvest uses {holder}'s remaining ₹{rem:,.0f} Sec 112A exemption sequentially across top gainers. "
+							f"LTCG-eligible lots should be sold & rebought on or before {fy_end_dt.strftime('%d %b %Y')} (wait past 12 months for STCG lots)."
+						),
+					}
+					if plan_rows
+					else None
+				)
 				_add(
 					cards,
 					f"ltcg_112a_{fy_label}_{holder.lower()}",
 					"warn" if is_q4 else "info",
 					"Tax",
 					f"{holder}: ₹{rem:,.0f} of ₹1.25L LTCG exemption left ({fy_label})",
-					f"Each PAN gets ₹1.25L tax-free Equity LTCG u/s 112A. Used in {fy_label}: ₹{eq_ltcg:,.0f}. Harvest & rebuy eligible >12-mo equity/MF lots before 31 Mar.",
-					action_label="View Lots",
+					f"Each PAN gets ₹1.25L tax-free Equity LTCG u/s 112A. Used in {fy_label}: ₹{eq_ltcg:,.0f}. Harvest & rebuy eligible >12-mo equity/MF lots before {fy_end_dt.strftime('%d %b %Y')}.",
+					action_label="View Harvest Plan" if plan_rows else "View Lots",
 					tab="accounts",
 					subtab="accounts-holdings",
 					score=90 if is_q4 else 72,
 					disclaimer=True,
+					details=details_payload,
 				)
 	except Exception:
 		frappe.logger("family_erp").warning(f"Advisory LTCG check failed: {frappe.get_traceback()}")
