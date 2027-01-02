@@ -246,10 +246,13 @@ def get_financial_insights(company=None):
 	avg_monthly_exp = exp_12m / 12.0 if exp_12m > 0 else 0.0
 	runway_months = round(total_liquidity / avg_monthly_exp, 1) if avg_monthly_exp > 0 else 0.0
 	instant_runway = round(tier1_instant / avg_monthly_exp, 1) if avg_monthly_exp > 0 else 0.0
+	opt_cash_low = round(avg_monthly_exp * 1.0, 2)
+	opt_cash_high = round(avg_monthly_exp * 1.5, 2)
+	excess_cash = round(max(0.0, tier1_instant - opt_cash_high), 2)
 
-	# 5. Category Movers (Trailing 12m vs Prior 12m)
+	# 5. Category Movers (Trailing 12m vs Prior 12m) — separate Controllable vs Taxes/Statutory
 	mover_rows = frappe.db.sql(
-		"""SELECT a.account_name,
+		"""SELECT a.account_name, a.account_type,
 		          SUM(CASE WHEN g.posting_date > %s AND g.posting_date <= %s THEN g.debit - g.credit ELSE 0 END) AS t12,
 		          SUM(CASE WHEN g.posting_date > %s AND g.posting_date <= %s THEN g.debit - g.credit ELSE 0 END) AS p12
 		   FROM `tabGL Entry` g
@@ -257,19 +260,33 @@ def get_financial_insights(company=None):
 		   WHERE g.company = %s AND g.is_cancelled = 0
 		     AND a.root_type = 'Expense'
 		     AND g.posting_date > %s AND g.posting_date <= %s
-		   GROUP BY a.account_name""",
+		   GROUP BY a.account_name, a.account_type""",
 		(t12_start, today_d, p12_start, t12_start, company, p12_start, today_d),
 		as_dict=True,
 	)
 	movers = []
+	non_controllable = []
+	tax_total_t12 = 0.0
 	for r in mover_rows:
 		t12 = round(max(0.0, flt(r.t12)), 2)
 		p12 = round(max(0.0, flt(r.p12)), 2)
 		delta = round(t12 - p12, 2)
+		nm_l = (r.account_name or "").lower()
+		is_tax = (r.account_type or "") == "Tax" or nm_l in ("income tax", "taxes", "property tax", "tds", "gst")
+		is_oblig = is_tax or "zakaath" in nm_l or "zakat" in nm_l
+		if is_tax:
+			tax_total_t12 += t12
+		if is_oblig:
+			if t12 > 0 or p12 > 0:
+				pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
+				non_controllable.append({"category": r.account_name, "t12": t12, "p12": p12, "delta": delta, "pct": pct})
+			continue
 		if abs(delta) < 1000:
 			continue
 		pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
 		movers.append({"category": r.account_name, "t12": t12, "p12": p12, "delta": delta, "pct": pct})
+	non_controllable.sort(key=lambda x: x["t12"], reverse=True)
+	effective_tax_rate = round((tax_total_t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0
 	top_increases = sorted([m for m in movers if m["delta"] > 0], key=lambda x: x["delta"], reverse=True)[:6]
 	top_decreases = sorted([m for m in movers if m["delta"] < 0], key=lambda x: x["delta"])[:6]
 
@@ -323,19 +340,19 @@ def get_financial_insights(company=None):
 		),
 		"movers": (
 			(
-				f"Biggest T12m increase is {top_inc_cat['category']} (+Rs {top_inc_cat['delta']:,.0f}). "
-				"Review one-off items (taxes, travel, repairs) separately from recurring lifestyle spend before adjusting next year's budget."
+				f"Biggest controllable T12m increase is {top_inc_cat['category']} (+Rs {top_inc_cat['delta']:,.0f}). "
+				"Taxes and Zakaath are tracked separately below so lifestyle trends stay clear."
 			)
 			if top_inc_cat
-			else "Spending categories are stable compared to the prior 12 months."
+			else "Controllable spending categories are stable compared to the prior 12 months."
 		),
 		"runway": (
-			f"Total tiered liquidity covers {runway_months:.1f} months of core expenses "
-			f"(Instant cash/bank: {instant_runway:.1f} mo; FDs/Liquid/Arbitrage: Rs {tier2_near_liquid:,.0f}; Short-Term Debt: Rs {tier3_short_term:,.0f}). "
+			f"Total tiered liquidity covers {runway_months:.1f} months of expenses "
+			f"(Bank/Cash: {instant_runway:.1f} mo; optimum Tier 1 target is 1.0–1.5 mo = Rs {opt_cash_low:,.0f}–Rs {opt_cash_high:,.0f}). "
 			+ (
-				"Meets the 6-12 month emergency fund benchmark."
-				if runway_months >= 6
-				else "Build Tier 2 (Liquid/Arbitrage/FD) reserves toward the 6-month benchmark before increasing risky allocations."
+				f"You have ~Rs {excess_cash:,.0f} excess idle cash above 1.5 mo that can move into Arbitrage / Liquid MFs."
+				if excess_cash >= 25000
+				else "Your Bank/Cash balance is right in the optimum zone."
 			)
 		),
 	}
@@ -359,6 +376,10 @@ def get_financial_insights(company=None):
 			"total_liquidity": total_liquidity,
 			"instant_runway_months": instant_runway,
 			"runway_months": runway_months,
+			"opt_cash_low": opt_cash_low,
+			"opt_cash_high": opt_cash_high,
+			"excess_cash": excess_cash,
+			"effective_tax_rate_pct": effective_tax_rate,
 			"income_cagr_pct": income_cagr,
 			"expense_cagr_pct": expense_cagr,
 			"cagr_span_years": cagr_span,
@@ -370,4 +391,5 @@ def get_financial_insights(company=None):
 		"debt_breakdown": debt_list,
 		"top_increases": top_increases,
 		"top_decreases": top_decreases,
+		"non_controllable": non_controllable,
 	}
