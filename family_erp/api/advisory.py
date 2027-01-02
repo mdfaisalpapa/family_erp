@@ -1565,6 +1565,23 @@ def _zakaath_key(company):
 	return f"family_zakaath_profile::{company}"
 
 
+def _jewel_meta_key(company):
+	return f"family_jewellery_meta::{company}"
+
+
+def _load_jewellery_meta(company):
+	raw = frappe.db.get_default(_jewel_meta_key(company)) or "{}"
+	try:
+		data = json.loads(raw)
+		return data if isinstance(data, dict) else {}
+	except Exception:
+		return {}
+
+
+def _save_jewellery_meta(company, data):
+	frappe.db.set_default(_jewel_meta_key(company), json.dumps(data or {}))
+
+
 def _default_zakaath_profile():
 	return {
 		"enabled": True,
@@ -1888,9 +1905,61 @@ def _compute_zakaath_summary(company, fy_label=None):
 		)
 		buckets[primary]["receivables"] += recv_bal
 
-	# 5. Personal Jewellery Memo Items (split by item owner)
+	# 5a. Jewellery Accounts (single source of truth linked from Fixed Assets -> Jewellery)
+	jewel_meta = _load_jewellery_meta(company)
+	jewellery_accounts = []
+	for j_acc, jm in jewel_meta.items():
+		if not isinstance(jm, dict) or not jm.get("is_jewellery"):
+			continue
+		if not frappe.db.exists("Account", {"name": j_acc, "company": company, "disabled": 0}):
+			continue
+		tot_g = max(0.0, flt(jm.get("total_grams")))
+		ex_g = max(0.0, min(tot_g, flt(jm.get("exempt_grams"))))
+		karat = max(1.0, min(24.0, flt(jm.get("purity_karat") or 22.0)))
+		zak_g = max(0.0, tot_g - ex_g)
+		owner = _zakaath_owner_from_account(j_acc, primary, known_owners, holder_mappings, account_owner_map)
+		b = buckets.setdefault(owner, _blank_bucket())
+		pure_zak_g = zak_g * (karat / 24.0)
+		pure_tot_g = tot_g * (karat / 24.0)
+		zak_val = pure_zak_g * gold_24k
+		live_val = pure_tot_g * gold_24k
+		book_val = flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(debit - credit), 0)
+				   FROM `tabGL Entry`
+				   WHERE company = %s AND account = %s AND is_cancelled = 0""",
+				(company, j_acc),
+			)[0][0]
+		)
+		b["jewellery_pure_grams"] += pure_zak_g
+		b["jewellery_value"] += zak_val
+		if prof.get("include_personal_jewellery"):
+			b["jewellery_included"] += zak_val
+		jewellery_accounts.append({
+			"account": j_acc,
+			"owner": owner,
+			"total_grams": round(tot_g, 2),
+			"exempt_grams": round(ex_g, 2),
+			"zakatable_grams": round(zak_g, 2),
+			"purity_karat": round(karat, 1),
+			"book_value": round(book_val, 2),
+			"live_value": round(live_val, 2),
+			"zakatable_value": round(zak_val, 2),
+		})
+		if not any(ar.get("account") == j_acc for ar in account_rows):
+			account_rows.append({
+				"account": j_acc,
+				"balance": round(book_val, 2),
+				"owner": owner,
+				"explicit": j_acc in account_owner_map,
+			})
+
+	# 5b. Personal Jewellery Memo Items (optional fallback for items not linked to a Jewellery account)
 	for item in prof.get("jewellery_items") or []:
 		if not isinstance(item, dict):
+			continue
+		linked_acc = str(item.get("account") or "").strip()
+		if linked_acc and linked_acc in jewel_meta:
 			continue
 		wt = max(0.0, flt(item.get("weight_grams")))
 		karat = max(1.0, min(24.0, flt(item.get("purity_karat") or 22.0)))
@@ -2003,6 +2072,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 		"profile": prof,
 		"nisab_value": nisab_val,
 		"by_person": by_person,
+		"jewellery_accounts": jewellery_accounts,
 		"gross_zakatable": round(tot_gross, 2),
 		"deductible_liab": round(tot_liab, 2),
 		"net_zakatable": round(tot_net, 2),
@@ -2116,6 +2186,7 @@ _PORTAL_ACCOUNT_TYPES = [
 	"Direct Expense",
 	"Indirect Expense",
 	"Fixed Asset",
+	"Jewellery",
 	"Current Asset",
 	"Current Liability",
 	"Equity",
@@ -2148,6 +2219,9 @@ def get_portal_account_meta(account):
 	known = [m["name"] for m in members]
 	cur_owner = aom.get(doc.name) or _zakaath_owner_from_account(doc.name, primary, known, prof.get("holder_mappings") or {}, aom)
 	has_gl = bool(frappe.db.exists("GL Entry", {"account": doc.name, "is_cancelled": 0}))
+	jewel_meta = _load_jewellery_meta(company)
+	jm = jewel_meta.get(doc.name) if isinstance(jewel_meta.get(doc.name), dict) else {}
+	is_jewel = bool(jm.get("is_jewellery"))
 
 	return {
 		"ok": True,
@@ -2157,9 +2231,15 @@ def get_portal_account_meta(account):
 			"account_name": doc.account_name,
 			"parent_account": doc.parent_account,
 			"root_type": doc.root_type,
-			"account_type": doc.account_type or "",
+			"account_type": "Jewellery" if is_jewel else (doc.account_type or ""),
 			"disabled": cint(doc.disabled),
 			"has_gl": has_gl,
+		},
+		"jewellery_meta": {
+			"is_jewellery": is_jewel,
+			"total_grams": flt(jm.get("total_grams") or 0),
+			"exempt_grams": flt(jm.get("exempt_grams") or 0),
+			"purity_karat": flt(jm.get("purity_karat") or 22.0),
 		},
 		"parent_options": parents,
 		"account_types": _PORTAL_ACCOUNT_TYPES,
@@ -2170,7 +2250,17 @@ def get_portal_account_meta(account):
 
 
 @frappe.whitelist(methods=["POST"])
-def update_portal_account(account, new_account_name=None, parent_account=None, account_type=None, owner_member=None, disabled=None):
+def update_portal_account(
+	account,
+	new_account_name=None,
+	parent_account=None,
+	account_type=None,
+	owner_member=None,
+	disabled=None,
+	jewel_total_grams=None,
+	jewel_exempt_grams=None,
+	jewel_karat=None,
+):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -2192,9 +2282,13 @@ def update_portal_account(account, new_account_name=None, parent_account=None, a
 		doc.parent_account = p_acc
 		changed = True
 
-	if account_type is not None and str(account_type).strip() != (doc.account_type or ""):
-		doc.account_type = str(account_type).strip()
-		changed = True
+	is_jewel_req = str(account_type or "").strip() == "Jewellery"
+	if account_type is not None:
+		# ERPNext Account.account_type does not include "Jewellery"; store it in family_jewellery_meta instead
+		eff_type = "" if is_jewel_req else str(account_type).strip()
+		if eff_type != (doc.account_type or ""):
+			doc.account_type = eff_type
+			changed = True
 
 	if disabled is not None and cint(disabled) != cint(doc.disabled):
 		doc.disabled = cint(disabled)
@@ -2225,6 +2319,25 @@ def update_portal_account(account, new_account_name=None, parent_account=None, a
 			aom.pop(final_name, None)
 		prof["account_owner_map"] = aom
 		frappe.db.set_default(_zakaath_key(company), json.dumps(prof))
+
+	# Persist Jewellery metadata (total grams, exempt wear grams, purity karat)
+	if account_type is not None:
+		jmeta = _load_jewellery_meta(company)
+		if acc_name != final_name and acc_name in jmeta:
+			jmeta.pop(acc_name, None)
+		if is_jewel_req:
+			tot_g = max(0.0, flt(jewel_total_grams if jewel_total_grams is not None else 0))
+			ex_g = max(0.0, min(tot_g, flt(jewel_exempt_grams if jewel_exempt_grams is not None else 0)))
+			karat = max(1.0, min(24.0, flt(jewel_karat if jewel_karat is not None else 22.0)))
+			jmeta[final_name] = {
+				"is_jewellery": True,
+				"total_grams": round(tot_g, 2),
+				"exempt_grams": round(ex_g, 2),
+				"purity_karat": round(karat, 1),
+			}
+		else:
+			jmeta.pop(final_name, None)
+		_save_jewellery_meta(company, jmeta)
 
 	frappe.db.commit()
 	return {"ok": True, "account": final_name}

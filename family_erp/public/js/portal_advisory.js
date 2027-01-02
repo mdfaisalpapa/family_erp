@@ -466,6 +466,26 @@
       ? `Deferred obligation / Mehr (${esc(p.mehr_tolas || 0)} tolas): ${esc(p.mehr_settlement_note || '')}. `
       : '';
 
+    const jewelAccs = Array.isArray(s.jewellery_accounts) ? s.jewellery_accounts : [];
+    const jewelAccHtml = jewelAccs.length
+      ? `<div style="border:1px solid var(--border-color);border-radius:8px;padding:0.45rem 0.6rem;">
+          <div style="font-size:0.74rem;font-weight:600;color:var(--text-main);margin-bottom:0.3rem;">Jewellery Accounts (Auto-synced to Zakaath)</div>
+          <div style="display:grid;gap:0.28rem;">${jewelAccs.map((ja) => {
+            const label = String(ja.account || '').replace(/\s*-\s*FH$/i, '');
+            const diff = Math.round(Number(ja.live_value || 0) - Number(ja.book_value || 0));
+            return `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.45rem;font-size:0.74rem;padding:0.2rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));">
+              <div>
+                <strong>${esc(label)}</strong> <span style="color:var(--text-muted);">· ${esc(ja.owner)} · ${esc(ja.purity_karat)}K</span>
+                <div style="font-size:0.69rem;color:var(--text-muted);">${esc(ja.zakatable_grams)}g zakatable / ${esc(ja.total_grams)}g total (${esc(ja.exempt_grams)}g exempt) · Book ${esc(inr(ja.book_value))}${Math.abs(diff) > 100 ? ` · Live ${esc(inr(ja.live_value))}` : ''}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.4rem;">
+                <strong style="font-variant-numeric:tabular-nums;">${esc(inr(ja.zakatable_value))}</strong>
+                <button type="button" class="btn btn-outline" style="padding:0.12rem 0.42rem;font-size:0.68rem;" onclick="window.openEditAccountModal('${escJs(ja.account)}')">Edit</button>
+              </div>
+            </div>`;
+          }).join('')}</div>
+        </div>`
+      : '';
     let modal = document.getElementById('zakaath-calc-modal');
     if (!modal) {
       modal = document.createElement('div');
@@ -487,13 +507,14 @@
           <div class="form-field"><label>Nisab (g 24K)</label><input id="zk-nisab-g" type="number" step="0.01" min="1" class="form-control" value="${esc(p.nisab_gold_grams ?? 87.48)}"></div>
           <div class="form-field"><label>Equity Zakatable (%)</label><input id="zk-eq-pct" type="number" step="1" min="0" max="100" class="form-control" value="${esc(p.equity_zakatable_pct ?? 100)}"></div>
         </div>
-        <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.6rem;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.35rem;">
-            <span style="font-size:0.74rem;font-weight:600;color:var(--text-main);">Jewellery Memo Items (Owner · Grams · Karat)</span>
+        ${jewelAccHtml}
+        <details${jewelAccs.length ? '' : ' open'} style="border:1px solid var(--border-color);border-radius:8px;padding:0.42rem 0.6rem;">
+          <summary style="font-size:0.74rem;font-weight:600;color:var(--text-main);cursor:pointer;">${jewelAccs.length ? 'Manual Jewellery Memo Items (optional fallback)' : 'Jewellery Memo Items (Owner · Grams · Karat)'}</summary>
+          <div style="display:flex;align-items:center;justify-content:flex-end;margin:0.35rem 0 0.25rem;">
             <button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.69rem;" onclick="window._zkAddJewel()">+ Add</button>
           </div>
           <div id="zk-jewel-rows" style="display:grid;gap:0.35rem;">${_renderZkJewelRows(knownOwners)}</div>
-        </div>
+        </details>
         <details style="border:1px solid var(--border-color);border-radius:8px;padding:0.42rem 0.6rem;">
           <summary style="font-size:0.74rem;font-weight:600;color:var(--text-main);cursor:pointer;">Account &rarr; Owner Mapping (${accRows.length} accounts)</summary>
           <div style="display:grid;gap:0.32rem;max-height:190px;overflow-y:auto;margin-top:0.45rem;padding-right:0.2rem;">${_renderZkAccountRows(accRows)}</div>
@@ -657,6 +678,8 @@
       return;
     }
     const a = meta.account;
+    const jm = meta.jewellery_meta || {};
+    const isJewel = a.account_type === 'Jewellery' || Boolean(jm.is_jewellery);
     const parentOpts = (meta.parent_options || []).map((p) => `<option value="${esc(p.name)}"${p.name === a.parent_account ? ' selected' : ''}>${esc(p.account_name || p.name)}</option>`).join('');
     const typeOpts = (meta.account_types || ['']).map((t) => `<option value="${esc(t)}"${t === (a.account_type || '') ? ' selected' : ''}>${esc(t || '(None)')}</option>`).join('');
     const memberOpts = (meta.members || []).map((m) => `<option value="${esc(m.name)}"${m.name === meta.current_owner ? ' selected' : ''}>${esc(m.name)}${m.is_primary ? ' (Primary)' : ''}</option>`).join('');
@@ -679,8 +702,13 @@
         <div class="form-field" style="margin:0;"><label>Account Name</label><input id="ea-name" type="text" class="form-control" required value="${esc(a.account_name || '')}"></div>
         <div class="form-field" style="margin:0;"><label>Parent Group (${esc(a.root_type)})</label><select id="ea-parent" class="form-control">${parentOpts}</select></div>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;">
-          <div class="form-field" style="margin:0;"><label>Account Type</label><select id="ea-type" class="form-control">${typeOpts}</select></div>
+          <div class="form-field" style="margin:0;"><label>Account Type</label><select id="ea-type" class="form-control" onchange="document.getElementById('ea-jewel-fields').style.display=this.value==='Jewellery'?'grid':'none'">${typeOpts}</select></div>
           <div class="form-field" style="margin:0;"><label>Owner (Member)</label><select id="ea-owner" class="form-control">${memberOpts}</select></div>
+        </div>
+        <div id="ea-jewel-fields" style="display:${isJewel ? 'grid' : 'none'};grid-template-columns:1fr 1fr 1fr;gap:0.45rem;padding:0.5rem;border:1px solid var(--border-color);border-radius:8px;">
+          <div class="form-field" style="margin:0;"><label>Total Grams</label><input id="ea-j-total" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.total_grams ?? 0)}"></div>
+          <div class="form-field" style="margin:0;"><label>Exempt Wear (g)</label><input id="ea-j-exempt" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.exempt_grams ?? 0)}"></div>
+          <div class="form-field" style="margin:0;"><label>Purity (Karat)</label><input id="ea-j-karat" type="number" step="0.5" min="1" max="24" class="form-control" value="${esc(jm.purity_karat ?? 22)}"></div>
         </div>
         <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.8rem;cursor:pointer;">
           <input id="ea-disabled" type="checkbox"${a.disabled ? ' checked' : ''}> Archive / Disable this account
@@ -704,6 +732,9 @@
       account_type: document.getElementById('ea-type').value,
       owner_member: document.getElementById('ea-owner').value,
       disabled: document.getElementById('ea-disabled').checked ? 1 : 0,
+      jewel_total_grams: Number((document.getElementById('ea-j-total') || {}).value || 0),
+      jewel_exempt_grams: Number((document.getElementById('ea-j-exempt') || {}).value || 0),
+      jewel_karat: Number((document.getElementById('ea-j-karat') || {}).value || 22),
     };
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.update_portal_account'), {
