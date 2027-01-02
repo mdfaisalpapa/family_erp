@@ -1769,6 +1769,7 @@
       <div class="settings-modal-tabs" role="tablist">
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="tags" onclick="switchSettingsTab('tags')">Tags</button>
         <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="preferences" onclick="switchSettingsTab('preferences')">General</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="household-members" onclick="switchSettingsTab('household-members')">Household Members</button>
         <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="family-group" onclick="switchSettingsTab('family-group')">Family Group</button>
       </div>
       <div class="settings-modal-body">
@@ -1832,6 +1833,12 @@
                 <button type="submit" id="pref-save-btn" class="btn btn-primary">Save Preferences</button>
               </div>
             </form>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-settings-panel="household-members" hidden>
+          <div id="household-members-settings-root">
+            <div style="color: var(--text-muted); font-size: 0.85rem;">Loading household members...</div>
           </div>
         </div>
 
@@ -3101,7 +3108,7 @@
     }
 
     const REPORT_SUBTABS = new Set(['balance-sheet', 'income-expense']);
-    const SETTINGS_SUBTABS = new Set(['tags', 'preferences', 'family-group']);
+    const SETTINGS_SUBTABS = new Set(['tags', 'preferences', 'household-members', 'family-group']);
     const AUTOMATION_SUBTABS = new Set(['pending', 'statement-logs', 'email-rules', 'statements', 'automation', 'recurring', 'templates']);
     let stmtDataLoadedOnce = false;
     let recurringRulesCache = [];
@@ -3151,6 +3158,9 @@
       document.querySelectorAll('#tab-settings .settings-panel').forEach(p => {
         p.hidden = p.dataset.settingsPanel !== tabKey;
       });
+      if (tabKey === 'household-members' && typeof window.loadHouseholdMembersTab === 'function') {
+        window.loadHouseholdMembersTab();
+      }
       if (tabKey === 'family-group' && typeof window.loadFamilyGroupTab === 'function') {
         window.loadFamilyGroupTab();
       }
@@ -13930,7 +13940,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=13"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=14"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
 </body>

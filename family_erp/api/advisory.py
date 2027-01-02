@@ -1609,9 +1609,82 @@ def _load_zakaath_profile(company):
 	return base
 
 
+def _household_members_key(company):
+	return f"family_household_members::{company}"
+
+
+def _load_household_members(company):
+	raw = frappe.db.get_default(_household_members_key(company)) or ""
+	if raw:
+		try:
+			parsed = json.loads(raw)
+			if isinstance(parsed, list):
+				cleaned = []
+				seen = set()
+				for m in parsed:
+					if not isinstance(m, dict):
+						continue
+					nm = str(m.get("name") or "").strip()
+					if not nm or nm in seen:
+						continue
+					seen.add(nm)
+					cleaned.append({
+						"id": str(m.get("id") or f"hm-{re.sub(r'[^a-z0-9]+', '-', nm.lower()).strip('-')}"),
+						"name": nm,
+						"relation": str(m.get("relation") or "").strip(),
+						"is_primary": bool(m.get("is_primary")),
+					})
+				if cleaned:
+					return cleaned
+		except Exception:
+			pass
+	default_name = str(company or "Primary").replace(" Household", "").strip() or "Primary"
+	return [{"id": f"hm-{default_name.lower().replace(' ', '-')}", "name": default_name, "relation": "Self", "is_primary": True}]
+
+
+@frappe.whitelist()
+def get_household_members():
+	company, can_write = _resolve_portal_company()
+	return {"ok": True, "company": company, "can_write": can_write, "members": _load_household_members(company)}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_household_members(members_json):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	raw = json.loads(members_json) if isinstance(members_json, str) else (members_json or [])
+	if not isinstance(raw, list):
+		frappe.throw(_("members_json must be a JSON array."))
+	cleaned = []
+	seen = set()
+	for m in raw:
+		if not isinstance(m, dict):
+			continue
+		nm = str(m.get("name") or "").strip()[:32]
+		if not nm or nm in seen:
+			continue
+		seen.add(nm)
+		cleaned.append({
+			"id": str(m.get("id") or f"hm-{re.sub(r'[^a-z0-9]+', '-', nm.lower()).strip('-')}"),
+			"name": nm,
+			"relation": str(m.get("relation") or "").strip()[:32],
+			"is_primary": bool(m.get("is_primary")),
+		})
+	if not cleaned:
+		default_name = str(company or "Primary").replace(" Household", "").strip() or "Primary"
+		cleaned = [{"id": f"hm-{default_name.lower().replace(' ', '-')}", "name": default_name, "relation": "Self", "is_primary": True}]
+	if not any(m["is_primary"] for m in cleaned):
+		cleaned[0]["is_primary"] = True
+	frappe.db.set_default(_household_members_key(company), json.dumps(cleaned))
+	return {"ok": True, "company": company, "members": cleaned}
+
+
 def _discover_zakaath_members(company, holdings, prof):
-	"""Return (primary_owner, known_owners_list) dynamically from company, members, holdings & jewellery."""
-	primary = str(company or "Primary").replace(" Household", "").strip() or "Primary"
+	"""Return (primary_owner, known_owners_list) from Household Members, holdings & jewellery.
+	Intentionally does NOT read Family Group Member (which tracks separate inter-company entities)."""
+	hm = _load_household_members(company)
+	primary = next((m["name"] for m in hm if m.get("is_primary")), hm[0]["name"])
 	known = [primary]
 
 	def _add_name(nm):
@@ -1619,19 +1692,9 @@ def _discover_zakaath_members(company, holdings, prof):
 		if n and n not in known and len(n) <= 32:
 			known.append(n)
 
-	# 1. Family Group Member display names linked to this company (first word)
-	try:
-		for r in frappe.db.sql(
-			"""SELECT display_name FROM `tabFamily Group Member`
-			   WHERE company = %s AND display_name IS NOT NULL AND display_name != ''""",
-			(company,),
-			as_dict=True,
-		):
-			first = str(r.display_name).strip().split()[0]
-			if first and first.lower() not in ("family", "member", "admin"):
-				_add_name(first)
-	except Exception:
-		pass
+	# 1. Explicit Household Members inside this company
+	for m in hm:
+		_add_name(m.get("name"))
 
 	# 2. Holdings holder tags
 	for h in holdings or []:

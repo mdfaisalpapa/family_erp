@@ -4921,6 +4921,8 @@ from family_erp.api.advisory import (  # noqa: F401
 	save_advisory_settings,
 	get_zakaath_profile,
 	save_zakaath_profile,
+	get_household_members,
+	save_household_members,
 )
 
 from family_erp.api.groups import (  # noqa: F401

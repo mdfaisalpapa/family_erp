@@ -560,6 +560,89 @@
     }
   };
 
+  // ===== Household Members (people sharing THIS company ledger — distinct from Family Group inter-company entities) =====
+  let _hmDraft = [];
+  let _hmCanWrite = false;
+
+  function _renderHouseholdMembersTab() {
+    const root = document.getElementById('household-members-settings-root');
+    if (!root) return;
+    const rows = _hmDraft.map((m, idx) => `
+      <div style="display:grid;grid-template-columns:1fr 120px 80px auto;gap:0.4rem;align-items:center;padding:0.35rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));">
+        <input type="text" class="form-control" style="font-size:0.8rem;padding:0.28rem 0.45rem;" placeholder="Name (e.g. Faisal, Saba)" value="${esc(m.name || '')}" ${_hmCanWrite ? '' : 'disabled'} oninput="window._hmUpdate(${idx},'name',this.value)">
+        <input type="text" class="form-control" style="font-size:0.8rem;padding:0.28rem 0.45rem;" placeholder="Relation" value="${esc(m.relation || '')}" ${_hmCanWrite ? '' : 'disabled'} oninput="window._hmUpdate(${idx},'relation',this.value)">
+        <label style="display:flex;align-items:center;gap:0.25rem;font-size:0.74rem;cursor:pointer;white-space:nowrap;">
+          <input type="radio" name="hm-primary" ${m.is_primary ? 'checked' : ''} ${_hmCanWrite ? '' : 'disabled'} onchange="window._hmSetPrimary(${idx})"> Primary
+        </label>
+        ${_hmCanWrite ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.48rem;font-size:0.74rem;" title="Remove" onclick="window._hmRemove(${idx})">&times;</button>` : '<span></span>'}
+      </div>`).join('');
+    root.innerHTML = `
+      <div class="panel-header" style="margin-bottom:0.5rem;">
+        <h3 class="panel-title" style="margin:0;">Household Members</h3>
+        ${_hmCanWrite ? `<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.74rem;" onclick="window._hmAdd()">+ Add Member</button>` : ''}
+      </div>
+      <div style="font-size:0.76rem;color:var(--text-muted);margin-bottom:0.65rem;line-height:1.42;">
+        People living in or sharing <strong>this</strong> company ledger (used for <strong>Zakaath</strong>, <strong>Account &rarr; Owner Mapping</strong>, and jewellery). Separate from <strong>Family Group</strong>, which links independent companies via inter-company clearing accounts.
+      </div>
+      <div style="display:grid;gap:0.15rem;margin-bottom:0.75rem;">${rows || '<div style="font-size:0.78rem;color:var(--text-muted);">No members yet.</div>'}</div>
+      ${_hmCanWrite ? `<div style="display:flex;justify-content:flex-end;gap:0.45rem;"><button type="button" class="btn btn-primary" style="padding:0.36rem 0.85rem;font-size:0.8rem;" onclick="window.saveHouseholdMembersUI()">Save Members</button></div>` : ''}`;
+  }
+
+  window._hmUpdate = function (idx, field, val) {
+    if (_hmDraft[idx]) _hmDraft[idx][field] = val;
+  };
+  window._hmSetPrimary = function (idx) {
+    _hmDraft.forEach((m, i) => { m.is_primary = (i === idx); });
+  };
+  window._hmRemove = function (idx) {
+    if (_hmDraft.length <= 1) { toast('Keep at least one household member.', 'info'); return; }
+    _hmDraft.splice(idx, 1);
+    if (!_hmDraft.some((m) => m.is_primary)) _hmDraft[0].is_primary = true;
+    _renderHouseholdMembersTab();
+  };
+  window._hmAdd = function () {
+    _hmDraft.push({ id: 'hm-' + Date.now(), name: '', relation: '', is_primary: _hmDraft.length === 0 });
+    _renderHouseholdMembersTab();
+  };
+
+  window.loadHouseholdMembersTab = async function () {
+    const root = document.getElementById('household-members-settings-root');
+    if (!root) return;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_household_members'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        _hmDraft = (j.message.members || []).map((m) => Object.assign({}, m));
+        _hmCanWrite = Boolean(j.message.can_write);
+        _renderHouseholdMembersTab();
+      }
+    } catch (_) {}
+  };
+
+  window.saveHouseholdMembersUI = async function () {
+    const clean = _hmDraft.filter((m) => String(m.name || '').trim());
+    if (!clean.length) { toast('Enter at least one member name.', 'error'); return; }
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_household_members'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ members_json: JSON.stringify(clean) }),
+      });
+      const j = await r.json();
+      if (r.ok && !j.exc && j.message && j.message.ok) {
+        _hmDraft = j.message.members || clean;
+        _renderHouseholdMembersTab();
+        toast('Household members saved', 'success');
+        if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories();
+      } else {
+        toast('Failed to save household members', 'error');
+      }
+    } catch (_) {
+      toast('Network error saving household members', 'error');
+    }
+  };
+
   document.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => { if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories(); }, 250);
   });
