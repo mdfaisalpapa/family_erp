@@ -117,9 +117,83 @@
       });
       if (r.ok) {
         if (typeof window.showToast === 'function') window.showToast('Insight preference saved', 'success');
-        window.loadInsightsTab();
+        await window.loadInsightsTab();
+        if (document.getElementById('insights-rules-modal')?.classList.contains('open')) {
+          window.openInsightRulesModal();
+        }
       }
     } catch (_) {}
+  };
+
+  let _lastInsightsPrefs = { category_buckets: {}, cycle_years: {}, muted_notes: [] };
+
+  window.openInsightRulesModal = function () {
+    const p = _lastInsightsPrefs || { category_buckets: {}, cycle_years: {}, muted_notes: [] };
+    const buckets = Object.entries(p.category_buckets || {});
+    const cycles = Object.entries(p.cycle_years || {});
+    const muted = Array.isArray(p.muted_notes) ? p.muted_notes : [];
+
+    const bucketRows = buckets.length
+      ? buckets.map(([cat, b]) => {
+          const catJs = esc(cat).replace(/'/g, '&#39;');
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.28rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));font-size:0.78rem;">
+            <span><strong>${esc(cat)}</strong> &rarr; <span style="text-transform:capitalize;color:var(--primary,#2563eb);font-weight:600;">${esc(b)}</span></span>
+            <button type="button" class="btn btn-outline" style="padding:0.1rem 0.42rem;font-size:0.7rem;" onclick="window._saveInsightPref('set_bucket','${catJs}','auto')">Remove</button>
+          </div>`;
+        }).join('')
+      : '<div style="font-size:0.76rem;color:var(--text-muted);">No category overrides yet. Change any dropdown in <em>Where Your Money Goes</em> to add one.</div>';
+
+    const cycleRows = cycles.length
+      ? cycles.map(([cat, yrs]) => {
+          const catJs = esc(cat).replace(/'/g, '&#39;');
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;padding:0.28rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));font-size:0.78rem;">
+            <span><strong>${esc(cat)}</strong> &rarr; smoothed over <strong>${esc(yrs)} year(s)</strong></span>
+            <button type="button" class="btn btn-outline" style="padding:0.1rem 0.42rem;font-size:0.7rem;" onclick="window._saveInsightPref('set_cycle','${catJs}','1')">Remove</button>
+          </div>`;
+        }).join('')
+      : '<div style="font-size:0.76rem;color:var(--text-muted);">No cycle smoothing rules yet. Pick <em>2y–5y</em> on any category to spread spikes.</div>';
+
+    const mutedHtml = muted.length
+      ? `<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;">
+          <span>${muted.length} muted tip(s): ${esc(muted.join(', '))}</span>
+          <button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.7rem;" onclick="window._saveInsightPref('unmute_all')">Restore All</button>
+        </div>`
+      : '<div style="font-size:0.76rem;color:var(--text-muted);">No muted tips.</div>';
+
+    let modal = document.getElementById('insights-rules-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'insights-rules-modal';
+      modal.className = 'modal-backdrop';
+      modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
+      document.body.appendChild(modal);
+    }
+    const totalCount = buckets.length + cycles.length;
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
+      <div class="modal-header">
+        <h3 style="margin:0;">Insight Rules (${totalCount})</h3>
+        <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('insights-rules-modal').classList.remove('open')">&times;</button>
+      </div>
+      <div style="display:grid;gap:0.7rem;">
+        <div>
+          <div style="font-size:0.74rem;font-weight:600;color:var(--text-main);margin-bottom:0.25rem;">Category Classifications</div>
+          ${bucketRows}
+        </div>
+        <div>
+          <div style="font-size:0.74rem;font-weight:600;color:var(--text-main);margin-bottom:0.25rem;">Multi-Year Cycle Smoothing</div>
+          ${cycleRows}
+        </div>
+        <div>
+          <div style="font-size:0.74rem;font-weight:600;color:var(--text-main);margin-bottom:0.25rem;">Muted Tips</div>
+          ${mutedHtml}
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:0.45rem;margin-top:0.25rem;">
+          ${totalCount > 0 ? `<button type="button" class="btn btn-outline" style="font-size:0.76rem;color:var(--danger-text,#b91c1c);" onclick="if(confirm('Reset all Insight rules and muted tips?')){window._saveInsightPref('reset_all');}">Reset All</button>` : '<span></span>'}
+          <button type="button" class="btn btn-primary" style="font-size:0.78rem;" onclick="document.getElementById('insights-rules-modal').classList.remove('open')">Done</button>
+        </div>
+      </div>
+    </div>`;
+    modal.classList.add('open');
   };
 
   function _noteBox(text, key) {
@@ -161,6 +235,7 @@
       const k = d.kpis || {};
       const n = d.narrative || {};
       const prefs = d.prefs || { category_buckets: {}, cycle_years: {}, muted_notes: [] };
+      _lastInsightsPrefs = prefs;
       const customRuleCount = Object.keys(prefs.category_buckets || {}).length + Object.keys(prefs.cycle_years || {}).length;
       const mutedCount = (prefs.muted_notes || []).length;
       const alloc = d.allocation || [];
@@ -198,7 +273,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
             ${mutedCount > 0 ? `<button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.72rem;" onclick="window._saveInsightPref('unmute_all')">Restore ${mutedCount} tip(s)</button>` : ''}
-            ${customRuleCount > 0 ? `<button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.72rem;" title="Reset learned category/cycle rules" onclick="if(confirm('Reset all ${customRuleCount} learned Insight rules?'))window._saveInsightPref('reset_all')">Reset ${customRuleCount} rule(s)</button>` : ''}
+            <button type="button" class="btn btn-outline" style="padding:0.25rem 0.65rem;font-size:0.74rem;" onclick="window.openInsightRulesModal()">Rules (${customRuleCount})</button>
             <button type="button" class="btn btn-outline" style="padding:0.28rem 0.7rem;font-size:0.76rem;" onclick="window.loadInsightsTab()">Refresh</button>
           </div>
         </div>
