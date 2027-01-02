@@ -369,6 +369,29 @@ def _build_perf_payload(company, holdings, market_by_key, errors):
 		cost = flt(h.get("cost_basis"))
 		mval = flt(h.get("current_value"))
 		base["gain_pct"] = round(((mval - cost) / cost) * 100.0, 2) if cost > 0 else None
+		xirr_val = None
+		if isinstance(h.get("cash_flows"), list) and h.get("cash_flows") and mval > 0:
+			h_cfs = []
+			for f in h["cash_flows"]:
+				if isinstance(f, dict):
+					f_dt = _to_date(f.get("date"))
+					f_amt = flt(f.get("amount"))
+					if f_dt and abs(f_amt) >= 0.01:
+						h_cfs.append((f_dt, f_amt))
+			if h_cfs:
+				t_dt = _to_date(today())
+				if (t_dt - min(d for d, _ in h_cfs)).days >= 30:
+					h_cfs.append((t_dt, mval))
+					xirr_val = compute_xirr(h_cfs)
+		elif h.get("purchase_date") and cost > 0 and mval > 0:
+			p_dt = _to_date(h.get("purchase_date"))
+			t_dt = _to_date(today())
+			if p_dt and (t_dt - p_dt).days >= 30:
+				xirr_val = compute_xirr([(p_dt, -cost), (t_dt, mval)])
+		elif h.get("xirr_pct") is not None:
+			xirr_val = round(flt(h.get("xirr_pct")), 2)
+		if xirr_val is not None:
+			base["xirr_pct"] = xirr_val
 		if base:
 			by_holding[hid] = base
 

@@ -331,7 +331,12 @@
       const g = Number(h.current_value || 0) - c;
       const gp = (g / c) * 100;
       const col = g >= 0 ? 'var(--success-text)' : 'var(--danger-text)';
-      return `<div style="color:${col};">${g >= 0 ? '+' : ''}${esc(inr(g))}</div><div style="font-size:0.68rem;color:${col};opacity:0.9;">${gp >= 0 ? '+' : ''}${gp.toFixed(1)}%</div>`;
+      const p = perfMap[h.id];
+      const hx = (p && p.xirr_pct !== null && p.xirr_pct !== undefined) ? Number(p.xirr_pct) : null;
+      const hxHtml = (hx !== null && isFinite(hx))
+        ? `<div style="font-size:0.62rem;color:var(--text-muted);font-weight:500;">XIRR <span style="color:${hx >= 0 ? 'var(--success-text)' : 'var(--danger-text)'};">${hx >= 0 ? '+' : ''}${hx.toFixed(1)}%</span></div>`
+        : '';
+      return `<div style="color:${col};">${g >= 0 ? '+' : ''}${esc(inr(g))}</div><div style="font-size:0.68rem;color:${col};opacity:0.9;">${gp >= 0 ? '+' : ''}${gp.toFixed(1)}%</div>${hxHtml}`;
     };
     const fmtDay = (h) => {
       const p = perfMap[h.id];
@@ -422,6 +427,7 @@
         const gp = c > 0 ? ((Number(h.current_value || 0) - c) / c) * 100 : null;
         const chips = [
           gp !== null ? `Gain ${fmtPct(gp)}` : '',
+          (pf.xirr_pct !== null && pf.xirr_pct !== undefined) ? `XIRR ${fmtPct(pf.xirr_pct)}` : '',
           pf.d1_pct !== null && pf.d1_pct !== undefined ? `1D ${fmtPct(pf.d1_pct)}` : '',
           pf.m1_pct !== null && pf.m1_pct !== undefined ? `1M ${fmtPct(pf.m1_pct)}` : '',
           pf.y1_pct !== null && pf.y1_pct !== undefined ? `1Y ${fmtPct(pf.y1_pct)}` : '',
