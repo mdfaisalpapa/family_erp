@@ -385,6 +385,26 @@
 
   let _zkProfileCache = null;
   let _zkJewelDraft = [];
+  let _zkAccountOwnerDraft = {};
+
+  function _renderZkAccountRows(accountRows) {
+    if (!accountRows || !accountRows.length) return '<div style="font-size:0.72rem;color:var(--text-muted);">No active bank, cash, wallet, or gold accounts found.</div>';
+    return accountRows.map((ar) => {
+      const curOwner = _zkAccountOwnerDraft[ar.account] !== undefined ? _zkAccountOwnerDraft[ar.account] : (ar.owner || '');
+      const shortName = String(ar.account || '').replace(/\s*-\s*[A-Z0-9]+$/, '');
+      return `
+        <div style="display:grid;grid-template-columns:1fr 86px 108px;gap:0.35rem;align-items:center;font-size:0.73rem;">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-main);" title="${esc(ar.account)}">${esc(shortName)}</span>
+          <span style="text-align:right;font-variant-numeric:tabular-nums;color:var(--text-muted);">${_fmtZkInr(ar.balance)}</span>
+          <input type="text" class="form-control" style="font-size:0.72rem;padding:0.18rem 0.36rem;" list="zk-owners-list" value="${esc(curOwner)}" data-zk-acc="${esc(ar.account)}" oninput="window._zkUpdateAccOwner(this.dataset.zkAcc,this.value)">
+        </div>`;
+    }).join('');
+  }
+
+  window._zkUpdateAccOwner = function (acc, val) {
+    if (!acc) return;
+    _zkAccountOwnerDraft[acc] = String(val || '').trim();
+  };
 
   function _renderZkJewelRows(knownOwners) {
     const opts = (knownOwners && knownOwners.length ? knownOwners : ['Primary']).slice();
@@ -434,6 +454,13 @@
     _zkJewelDraft = Array.isArray(p.jewellery_items)
       ? p.jewellery_items.map((x) => Object.assign({}, x))
       : [];
+    const accRows = Array.isArray(s.account_rows) ? s.account_rows : [];
+    _zkAccountOwnerDraft = Object.assign({}, p.account_owner_map || {});
+    accRows.forEach((ar) => {
+      if (_zkAccountOwnerDraft[ar.account] === undefined) {
+        _zkAccountOwnerDraft[ar.account] = ar.owner || (s.primary_owner || 'Primary');
+      }
+    });
     const ownerDatalist = knownOwners.map((o) => `<option value="${esc(o)}"></option>`).join('');
     const noteLine = Number(p.mehr_tolas || 0) > 0 || p.mehr_settlement_note
       ? `Deferred obligation / Mehr (${esc(p.mehr_tolas || 0)} tolas): ${esc(p.mehr_settlement_note || '')}. `
@@ -467,6 +494,10 @@
           </div>
           <div id="zk-jewel-rows" style="display:grid;gap:0.35rem;">${_renderZkJewelRows(knownOwners)}</div>
         </div>
+        <details style="border:1px solid var(--border-color);border-radius:8px;padding:0.42rem 0.6rem;">
+          <summary style="font-size:0.74rem;font-weight:600;color:var(--text-main);cursor:pointer;">Account &rarr; Owner Mapping (${accRows.length} accounts)</summary>
+          <div style="display:grid;gap:0.32rem;max-height:190px;overflow-y:auto;margin-top:0.45rem;padding-right:0.2rem;">${_renderZkAccountRows(accRows)}</div>
+        </details>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.78rem;padding:0.15rem 0;">
           <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-jewel" type="checkbox"${p.include_personal_jewellery ? ' checked' : ''}> Include jewellery items</label>
           <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-recv" type="checkbox"${p.include_receivables ? ' checked' : ''}> Include family receivables</label>
@@ -489,6 +520,11 @@
     ev.preventDefault();
     const prev = _zkProfileCache || {};
     const cleanJewels = _zkJewelDraft.filter((x) => Number(x.weight_grams || 0) > 0);
+    const cleanAccMap = {};
+    Object.entries(_zkAccountOwnerDraft || {}).forEach(([k, v]) => {
+      const val = String(v || '').trim();
+      if (k && val) cleanAccMap[k] = val;
+    });
     const payload = Object.assign({}, prev, {
       enabled: true,
       gold_rate_24k: Number(document.getElementById('zk-gold-rate').value || 10000),
@@ -499,6 +535,7 @@
       include_pf: document.getElementById('zk-inc-pf').checked,
       deduct_long_term_debt: document.getElementById('zk-ded-lt').checked,
       jewellery_items: cleanJewels,
+      account_owner_map: cleanAccMap,
     });
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_zakaath_profile'), {

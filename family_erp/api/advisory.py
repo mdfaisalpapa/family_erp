@@ -1576,6 +1576,7 @@ def _default_zakaath_profile():
 		"include_receivables": True,
 		"deduct_long_term_debt": False,
 		"holder_mappings": {},  # optional e.g. {"Ibbu": "Ibbu"} or {"Child": "Parent"}
+		"account_owner_map": {},  # explicit {"Bank - SBI Faisal - FH": "Faisal", ...}
 		"ibbu_beneficial_owner": "",  # legacy alias mapped into holder_mappings["Ibbu"] if set
 		"mehr_tolas": 0.0,  # optional memo note (e.g. deferred Mehr)
 		"mehr_settlement_note": "",
@@ -1597,6 +1598,8 @@ def _load_zakaath_profile(company):
 		base["jewellery_items"] = []
 	if not isinstance(base.get("holder_mappings"), dict):
 		base["holder_mappings"] = {}
+	if not isinstance(base.get("account_owner_map"), dict):
+		base["account_owner_map"] = {}
 	# Preserve legacy ibbu_beneficial_owner smoothly
 	if base.get("ibbu_beneficial_owner") and "Ibbu" not in base["holder_mappings"]:
 		base["holder_mappings"]["Ibbu"] = str(base["ibbu_beneficial_owner"]).strip()
@@ -1635,18 +1638,24 @@ def _discover_zakaath_members(company, holdings, prof):
 		if isinstance(h, dict) and h.get("holder"):
 			_add_name(h.get("holder"))
 
-	# 3. Jewellery item owners & holder mappings
+	# 3. Jewellery item owners, holder mappings & explicit account owners
 	for item in prof.get("jewellery_items") or []:
 		if isinstance(item, dict) and item.get("owner"):
 			_add_name(item.get("owner"))
 	for k, v in (prof.get("holder_mappings") or {}).items():
 		_add_name(k)
 		_add_name(v)
+	for _, v in (prof.get("account_owner_map") or {}).items():
+		_add_name(v)
 
 	return primary, known
 
 
-def _zakaath_owner_from_account(account_name, primary, known_owners, holder_mappings):
+def _zakaath_owner_from_account(account_name, primary, known_owners, holder_mappings, account_owner_map=None):
+	explicit = (account_owner_map or {}).get(account_name)
+	if explicit:
+		ex = str(explicit).strip()
+		return str((holder_mappings or {}).get(ex) or ex).strip() or primary
 	al = str(account_name or "").lower()
 	# Skip parent/in-law loan/contact labels that happen to contain a member's name
 	if any(skip in al for skip in ("abba", "ammi", "loan -", "due from", "due to")):
@@ -1673,6 +1682,8 @@ def _compute_zakaath_summary(company, fy_label=None):
 	nisab_val = round(flt(prof["nisab_gold_grams"]) * gold_24k, 2)
 	eq_pct = flt(prof["equity_zakatable_pct"]) / 100.0
 	holder_mappings = prof.get("holder_mappings") or {}
+	account_owner_map = prof.get("account_owner_map") or {}
+	account_rows = []
 
 	# Load holdings once so member discovery can use holder tags
 	holdings = []
@@ -1716,8 +1727,15 @@ def _compute_zakaath_summary(company, fy_label=None):
 		(company,),
 		as_dict=True,
 	):
-		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings, account_owner_map)
 		buckets.setdefault(owner, _blank_bucket())["liquid"] += flt(r.bal)
+		if abs(flt(r.bal)) > 0.01 or r.account in account_owner_map:
+			account_rows.append({
+				"account": r.account,
+				"balance": round(flt(r.bal), 2),
+				"owner": owner,
+				"explicit": r.account in account_owner_map,
+			})
 
 	# 2. Investments from live holdings JSON (split dynamically by holder)
 	for h in holdings:
@@ -1749,7 +1767,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 			(company,),
 			as_dict=True,
 		):
-			owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+			owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings, account_owner_map)
 			buckets.setdefault(owner, _blank_bucket())["arb_debt"] += max(0.0, flt(r.bal))
 
 	# Add GL Gold Coins per owner
@@ -1762,8 +1780,15 @@ def _compute_zakaath_summary(company, fy_label=None):
 		(company,),
 		as_dict=True,
 	):
-		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings, account_owner_map)
 		buckets.setdefault(owner, _blank_bucket())["gold_coins"] += max(0.0, flt(r.bal))
+		if abs(flt(r.bal)) > 0.01 or r.account in account_owner_map:
+			account_rows.append({
+				"account": r.account,
+				"balance": round(flt(r.bal), 2),
+				"owner": owner,
+				"explicit": r.account in account_owner_map,
+			})
 
 	# 3. Optional Provident Fund (primary owner)
 	if prof.get("include_pf"):
@@ -1906,10 +1931,12 @@ def _compute_zakaath_summary(company, fy_label=None):
 	)
 	remaining_due = round(max(0.0, tot_due - paid_fy), 2)
 
+	account_rows.sort(key=lambda x: (-abs(flt(x.get("balance"))), x.get("account") or ""))
 	return {
 		"fy": fy_lbl,
 		"primary_owner": primary,
 		"known_owners": known_owners,
+		"account_rows": account_rows,
 		"profile": prof,
 		"nisab_value": nisab_val,
 		"by_person": by_person,
