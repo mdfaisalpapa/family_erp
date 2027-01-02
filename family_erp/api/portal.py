@@ -4937,6 +4937,7 @@ from family_erp.api.advisory import (  # noqa: F401
 
 from family_erp.api.financial_insights import (  # noqa: F401
 	get_financial_insights,
+	save_insight_preference,
 )
 
 from family_erp.api.groups import (  # noqa: F401

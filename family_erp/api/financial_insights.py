@@ -10,6 +10,64 @@ from frappe import _
 from frappe.utils import add_months, flt, getdate, today
 
 
+def _prefs_key(company: str) -> str:
+	return f"family_insights_prefs::{company}"
+
+
+def _load_insights_prefs(company: str) -> dict:
+	try:
+		data = json.loads(frappe.db.get_default(_prefs_key(company)) or "{}") or {}
+	except Exception:
+		data = {}
+	return {
+		"category_buckets": data.get("category_buckets") if isinstance(data.get("category_buckets"), dict) else {},
+		"cycle_years": data.get("cycle_years") if isinstance(data.get("cycle_years"), dict) else {},
+		"muted_notes": data.get("muted_notes") if isinstance(data.get("muted_notes"), list) else [],
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_insight_preference(action: str, key: str = "", value: str = ""):
+	"""Persist user feedback on Insights categories, multi-year cycles, and muted advice notes."""
+	from family_erp.api.portal import _resolve_portal_company
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+
+	prefs = _load_insights_prefs(company)
+	act = str(action or "").strip().lower()
+	k = str(key or "").strip()
+	v = str(value or "").strip().lower()
+
+	if act == "set_bucket" and k:
+		if v in ("", "auto", "default"):
+			prefs["category_buckets"].pop(k, None)
+		elif v in ("needs", "wants", "fixed", "exclude"):
+			prefs["category_buckets"][k] = v
+	elif act == "set_cycle" and k:
+		try:
+			yrs = int(float(v or 1))
+		except Exception:
+			yrs = 1
+		if yrs <= 1:
+			prefs["cycle_years"].pop(k, None)
+		else:
+			prefs["cycle_years"][k] = min(10, yrs)
+	elif act == "mute_note" and k:
+		if k not in prefs["muted_notes"]:
+			prefs["muted_notes"].append(k)
+	elif act == "unmute_all":
+		prefs["muted_notes"] = []
+	elif act == "reset_all":
+		prefs = {"category_buckets": {}, "cycle_years": {}, "muted_notes": []}
+	else:
+		frappe.throw(_("Invalid insight preference action."))
+
+	frappe.db.set_default(_prefs_key(company), json.dumps(prefs))
+	frappe.db.commit()
+	return {"ok": True, "prefs": prefs}
+
+
 def _cagr(start_val: float, end_val: float, years: int) -> float | None:
 	if years <= 0 or start_val <= 0 or end_val <= 0:
 		return None
@@ -257,6 +315,11 @@ def get_financial_insights(company=None):
 	excess_cash = round(max(0.0, tier1_instant - opt_cash_high), 2)
 
 	# 5. Industry-Standard Spending Breakdown: Needs / Wants / Fixed Obligations / Savings + Top Categories (T12m)
+	prefs = _load_insights_prefs(company)
+	cat_overrides = prefs["category_buckets"]
+	cycle_overrides = prefs["cycle_years"]
+	muted_notes = set(prefs["muted_notes"])
+
 	t12_exp_rows = frappe.db.sql(
 		"""SELECT a.account_name, a.account_type,
 		          SUM(CASE WHEN g.posting_date > %s AND g.posting_date <= %s THEN g.debit - g.credit ELSE 0 END) AS t12,
@@ -282,37 +345,60 @@ def get_financial_insights(company=None):
 		nm_l = (r.account_name or "").lower()
 		is_tax = (r.account_type or "") == "Tax" or nm_l in ("income tax", "taxes", "property tax", "tds", "gst")
 		is_salary_ded = "salary deduction" in nm_l
-		is_employer_paid = "domestic help" in nm_l or "maid" in nm_l
-		is_oblig = is_tax or is_salary_ded or any(
-			k in nm_l for k in ("zakaath", "zakat", "sadaqa", "charity", "education", "loan interest", "interest", "emi")
-		)
 		if is_tax:
 			tax_total_t12 += t12
-		if is_employer_paid:
+
+		override = str(cat_overrides.get(r.account_name) or "").lower()
+		if override in ("needs", "wants", "fixed", "exclude"):
+			bucket = override
+		elif "domestic help" in nm_l or "maid" in nm_l:
+			bucket = "exclude"
+		elif is_tax or is_salary_ded or any(
+			k in nm_l for k in ("zakaath", "zakat", "sadaqa", "charity", "education", "loan interest", "interest", "emi")
+		):
+			bucket = "fixed"
+		elif any(
+			k in nm_l
+			for k in ("travel", "entertainment", "dining", "eating out", "restaurant", "gift", "pocket money", "vacation", "holiday", "hobby", "movie", "shopping")
+		):
+			bucket = "wants"
+		else:
+			bucket = "needs"
+
+		cycle_yrs = max(1, min(10, int(cycle_overrides.get(r.account_name) or 1)))
+		eff_t12 = round(t12 / cycle_yrs, 2)
+
+		if bucket == "exclude":
 			employer_paid_t12 += t12
 			continue
-		if is_oblig:
-			fixed_t12 += t12
+		if bucket == "fixed":
+			fixed_t12 += eff_t12
 			if (t12 > 0 or p12 > 0) and not is_salary_ded:
 				pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
-				non_controllable.append({"category": r.account_name, "t12": t12, "p12": p12, "delta": delta, "pct": pct})
+				non_controllable.append({
+					"category": r.account_name,
+					"bucket": "fixed",
+					"t12": t12,
+					"p12": p12,
+					"delta": delta,
+					"pct": pct,
+					"cycle_years": cycle_yrs,
+				})
 			continue
 		if t12 <= 0:
 			continue
-		is_want = any(
-			k in nm_l
-			for k in ("travel", "entertainment", "dining", "eating out", "restaurant", "gift", "pocket money", "vacation", "holiday", "hobby", "movie", "shopping")
-		)
-		if is_want:
-			wants_t12 += t12
+		if bucket == "wants":
+			wants_t12 += eff_t12
 		else:
-			needs_t12 += t12
+			needs_t12 += eff_t12
 		top_categories.append({
 			"category": r.account_name,
-			"bucket": "Wants" if is_want else "Needs",
+			"bucket": "Wants" if bucket == "wants" else "Needs",
+			"raw_bucket": bucket,
 			"t12": t12,
-			"monthly_avg": round(t12 / 12.0, 2),
-			"pct_of_income": round((t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0,
+			"monthly_avg": round(eff_t12 / 12.0, 2),
+			"pct_of_income": round((eff_t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0,
+			"cycle_years": cycle_yrs,
 		})
 
 	non_controllable.sort(key=lambda x: x["t12"], reverse=True)
@@ -431,7 +517,8 @@ def get_financial_insights(company=None):
 			"expense_cagr_pct": expense_cagr,
 			"cagr_span_years": cagr_span,
 		},
-		"narrative": narrative,
+		"narrative": {k: v for k, v in narrative.items() if k not in muted_notes},
+		"prefs": prefs,
 		"annual_series": annual_series,
 		"net_worth_series": net_worth_series,
 		"allocation": alloc_list,

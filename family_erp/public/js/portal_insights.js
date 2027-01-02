@@ -103,9 +103,31 @@
     </div>`;
   }
 
-  function _noteBox(text) {
+  function _getCsrf() {
+    return (window.frappe && frappe.csrf_token) || (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  }
+
+  window._saveInsightPref = async function (action, key, value) {
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_insight_preference'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Frappe-CSRF-Token': _getCsrf() },
+        credentials: 'same-origin',
+        body: JSON.stringify({ action, key: key || '', value: String(value == null ? '' : value) }),
+      });
+      if (r.ok) {
+        if (typeof window.showToast === 'function') window.showToast('Insight preference saved', 'success');
+        window.loadInsightsTab();
+      }
+    } catch (_) {}
+  };
+
+  function _noteBox(text, key) {
     if (!text) return '';
-    return `<div style="margin-top:0.55rem;padding:0.45rem 0.65rem;border-radius:7px;background:var(--bg-muted,rgba(59,130,246,0.06));border-left:3px solid var(--primary,#2563eb);font-size:0.73rem;line-height:1.42;color:var(--text-main);">${esc(text)}</div>`;
+    const muteBtn = key
+      ? `<button type="button" title="Hide this tip" onclick="window._saveInsightPref('mute_note','${esc(key)}','1')" style="border:none;background:transparent;color:var(--text-muted);cursor:pointer;font-size:0.85rem;padding:0 0.15rem;line-height:1;flex-shrink:0;">&times;</button>`
+      : '';
+    return `<div style="margin-top:0.55rem;padding:0.45rem 0.65rem;border-radius:7px;background:var(--bg-muted,rgba(59,130,246,0.06));border-left:3px solid var(--primary,#2563eb);font-size:0.73rem;line-height:1.42;color:var(--text-main);display:flex;justify-content:space-between;align-items:flex-start;gap:0.4rem;"><span>${esc(text)}</span>${muteBtn}</div>`;
   }
 
   function _renderMoversList(items, isIncrease) {
@@ -138,6 +160,9 @@
       }
       const k = d.kpis || {};
       const n = d.narrative || {};
+      const prefs = d.prefs || { category_buckets: {}, cycle_years: {}, muted_notes: [] };
+      const customRuleCount = Object.keys(prefs.category_buckets || {}).length + Object.keys(prefs.cycle_years || {}).length;
+      const mutedCount = (prefs.muted_notes || []).length;
       const alloc = d.allocation || [];
       const debt = d.debt_breakdown || [];
       const srTone = k.savings_rate_12m_pct >= 25 ? 'good' : (k.savings_rate_12m_pct >= 10 ? 'warn' : 'bad');
@@ -171,7 +196,11 @@
             <h2 style="margin:0;font-size:1.05rem;">Financial Insights &amp; Trends</h2>
             <div style="font-size:0.74rem;color:var(--text-muted);">Multi-year health snapshot as of ${esc(d.as_of || '')}</div>
           </div>
-          <button type="button" class="btn btn-outline" style="padding:0.28rem 0.7rem;font-size:0.76rem;" onclick="window.loadInsightsTab()">Refresh</button>
+          <div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            ${mutedCount > 0 ? `<button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.72rem;" onclick="window._saveInsightPref('unmute_all')">Restore ${mutedCount} tip(s)</button>` : ''}
+            ${customRuleCount > 0 ? `<button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.72rem;" title="Reset learned category/cycle rules" onclick="if(confirm('Reset all ${customRuleCount} learned Insight rules?'))window._saveInsightPref('reset_all')">Reset ${customRuleCount} rule(s)</button>` : ''}
+            <button type="button" class="btn btn-outline" style="padding:0.28rem 0.7rem;font-size:0.76rem;" onclick="window.loadInsightsTab()">Refresh</button>
+          </div>
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:0.65rem;margin-bottom:1rem;">
@@ -206,19 +235,19 @@
               <strong>${esc(inrShort(k.tier3_short_term))}</strong>
             </div>
           </div>
-          ${_noteBox(n.runway)}
+          ${_noteBox(n.runway, 'runway')}
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:0.85rem;margin-bottom:0.9rem;">
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Net Worth Trajectory</h3>
             ${_lineChartSvg(d.net_worth_series || [])}
-            ${_noteBox(n.net_worth)}
+            ${_noteBox(n.net_worth, 'net_worth')}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Annual Income vs Expenditure</h3>
             ${_barChartSvg(d.annual_series || [])}
-            ${_noteBox(n.income_expense)}
+            ${_noteBox(n.income_expense, 'income_expense')}
           </div>
         </div>
 
@@ -227,13 +256,13 @@
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Asset Allocation</h3>
             <div style="display:flex;border-radius:6px;overflow:hidden;margin-bottom:0.55rem;background:var(--border-color);">${stackedBar}</div>
             ${allocRows}
-            ${_noteBox(n.allocation)}
+            ${_noteBox(n.allocation, 'allocation')}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Debt &amp; Liabilities</h3>
             <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:0.45rem;">Total: <strong>${esc(inrShort(k.total_liabilities))}</strong></div>
             ${debtRows}
-            ${_noteBox(n.debt)}
+            ${_noteBox(n.debt, 'debt')}
           </div>
         </div>
 
@@ -245,7 +274,7 @@
               <span style="display:flex;align-items:center;gap:0.4rem;"><span style="width:9px;height:9px;border-radius:2px;background:${b.color};display:inline-block;"></span>${esc(b.label)} <span style="font-size:0.68rem;color:var(--text-muted);">(${esc(b.target)})</span></span>
               <span style="font-variant-numeric:tabular-nums;white-space:nowrap;"><strong>${esc(inrShort(b.monthly))}/mo</strong> <span style="color:var(--text-muted);font-size:0.72rem;">(${b.pct}%)</span></span>
             </div>`).join('')}
-            ${_noteBox(n.split)}
+            ${_noteBox(n.split, 'split')}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
             <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Where Your Money Goes (T12m Avg / Month)</h3>
@@ -256,16 +285,33 @@
               return cats.map((c) => {
                 const w = Math.max(3, Math.round((c.monthly_avg / maxM) * 100));
                 const clr = c.bucket === 'Wants' ? '#d97706' : '#2563eb';
-                return `<div style="margin-bottom:0.42rem;">
-                  <div style="display:flex;justify-content:space-between;font-size:0.77rem;margin-bottom:0.12rem;">
-                    <span><strong>${esc(c.category)}</strong> <span style="font-size:0.67rem;color:var(--text-muted);">${esc(c.bucket)}</span></span>
+                const catJs = esc(c.category).replace(/'/g, '&#39;');
+                const cy = Number(c.cycle_years || 1);
+                return `<div style="margin-bottom:0.48rem;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.76rem;margin-bottom:0.14rem;gap:0.35rem;flex-wrap:wrap;">
+                    <span style="display:flex;align-items:center;gap:0.35rem;">
+                      <strong>${esc(c.category)}</strong>
+                      <select aria-label="Classify ${esc(c.category)}" style="font-size:0.65rem;padding:0.05rem 0.2rem;border-radius:4px;border:1px solid var(--border-color);background:var(--card-bg,#fff);color:var(--text-muted);cursor:pointer;" onchange="window._saveInsightPref('set_bucket','${catJs}',this.value)">
+                        <option value="needs"${c.raw_bucket === 'needs' ? ' selected' : ''}>Needs</option>
+                        <option value="wants"${c.raw_bucket === 'wants' ? ' selected' : ''}>Wants</option>
+                        <option value="fixed">Fixed</option>
+                        <option value="exclude">Exclude</option>
+                      </select>
+                      <select aria-label="Cycle years ${esc(c.category)}" title="Spread over N years (e.g. 4y LTC)" style="font-size:0.65rem;padding:0.05rem 0.2rem;border-radius:4px;border:1px solid var(--border-color);background:var(--card-bg,#fff);color:var(--text-muted);cursor:pointer;" onchange="window._saveInsightPref('set_cycle','${catJs}',this.value)">
+                        <option value="1"${cy === 1 ? ' selected' : ''}>1y</option>
+                        <option value="2"${cy === 2 ? ' selected' : ''}>2y</option>
+                        <option value="3"${cy === 3 ? ' selected' : ''}>3y</option>
+                        <option value="4"${cy === 4 ? ' selected' : ''}>4y</option>
+                        <option value="5"${cy === 5 ? ' selected' : ''}>5y</option>
+                      </select>
+                    </span>
                     <span style="font-variant-numeric:tabular-nums;"><strong>${esc(inrShort(c.monthly_avg))}/mo</strong> <span style="color:var(--text-muted);font-size:0.7rem;">(${c.pct_of_income}%)</span></span>
                   </div>
                   <div style="height:6px;border-radius:999px;background:var(--border-color);overflow:hidden;"><div style="width:${w}%;height:100%;background:${clr};"></div></div>
                 </div>`;
               }).join('');
             })()}
-            ${_noteBox(n.top_cats)}
+            ${_noteBox(n.top_cats, 'top_cats')}
           </div>
         </div>
 
