@@ -4541,10 +4541,10 @@
                 <button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.75rem;" onclick="document.getElementById('stmt-email-modal').style.display='none'">✕</button>
               </div>
             </div>
-            <div id="sem-attachments" style="display:none;flex-wrap:wrap;gap:0.35rem;font-size:0.74rem;padding:0.4rem 0.55rem;background:var(--bg-muted,#f8fafc);border:1px solid var(--border-color);border-radius:6px;max-height:76px;overflow-y:auto;"></div>
+            <div id="sem-attachments" style="display:none;flex-wrap:wrap;gap:0.35rem;font-size:0.74rem;padding:0.4rem 0.55rem;background:var(--bg-soft,#f8fafc);border:1px solid var(--border-color);border-radius:6px;max-height:76px;overflow-y:auto;"></div>
             <div style="flex:1;min-height:0;border:1px solid var(--border-color);border-radius:6px;overflow:hidden;background:#fff;">
               <iframe id="sem-html-frame" sandbox="" style="width:100%;height:100%;border:0;display:none;background:#fff;"></iframe>
-              <pre id="sem-text-pre" style="margin:0;padding:0.75rem;width:100%;height:100%;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:0.82rem;line-height:1.45;color:var(--text-primary,#111);background:var(--bg-card,#fff);display:block;">Loading email content...</pre>
+              <pre id="sem-text-pre" style="margin:0;padding:0.75rem;width:100%;height:100%;overflow:auto;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:0.82rem;line-height:1.45;color:var(--text-main);background:var(--card-bg,#fff);display:block;">Loading email content...</pre>
             </div>
           </div>`;
         modal.addEventListener('click', (ev) => {
@@ -4652,7 +4652,7 @@
         modal.id = 'stmt-link-accounts-modal';
         modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.45);display:none;align-items:center;justify-content:center;z-index:9999;padding:1rem;';
         modal.innerHTML = `
-          <div style="background:var(--bg-card,#fff);color:var(--text-primary,#111);border-radius:10px;padding:1.1rem;max-width:680px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,0.25);max-height:85vh;overflow-y:auto;">
+          <div style="background:var(--card-bg,#fff);color:var(--text-main);border-radius:10px;padding:1.1rem;max-width:680px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,0.25);max-height:85vh;overflow-y:auto;">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.75rem;">
               <strong style="font-size:0.95rem;">Link Multi-Account Statement</strong>
               <button type="button" class="btn btn-outline" style="padding:0.15rem 0.45rem;font-size:0.75rem;" onclick="document.getElementById('stmt-link-accounts-modal').style.display='none'">✕</button>
@@ -7789,7 +7789,7 @@ function _hasRuleForLog(log) {
         st.filteredItems = null;
         st.filteredTotal = 0;
       }
-      triggerAcctStmtServerFilter(false);
+      loadMoreAccountStatement(50, true);
     }
     async function triggerAcctStmtServerFilter(append) {
       const st = window._acctStmtState;
@@ -8190,7 +8190,7 @@ function _hasRuleForLog(log) {
     }
 
     async function loadRecentTransactions() {
-      const el = document.getElementById('dash-recent-tx');
+      const el = document.getElementById('home-recent-tx-list') || document.getElementById('dash-recent-tx');
       if (!el) return;
       try {
         const res = await fetch(apiUrl('get_transactions', { limit: 5, offset: 0 }), { credentials: 'same-origin' });
@@ -8716,7 +8716,7 @@ function _hasRuleForLog(log) {
 
       const searchHtml = '<input id="' + safeId + '-search" type="search" value="' + escHtml(st.q || '') + '"'
         + ' placeholder="Search ' + tagsCache.length + ' tags..."'
-        + ' style="flex:1 1 140px;max-width:200px;padding:0.2rem 0.5rem;font-size:0.74rem;border-radius:999px;border:1px solid var(--border-color);background:var(--bg-card,#fff);color:var(--text-primary,#111);"'
+        + ' class="form-control" style="flex:1 1 140px;max-width:200px;padding:0.2rem 0.5rem;font-size:0.74rem;border-radius:999px;"'
         + ' oninput="_onTagPickerSearch(\'' + safeId + '\',\'' + safeFn + '\',\'' + safeKey + '\',this.value)">';
       el.innerHTML = searchHtml + '<span id="' + safeId + '-chips" style="display:contents;">' + chipsHtml + toggleHtml + '</span>';
     }
@@ -13744,20 +13744,20 @@ function _hasRuleForLog(log) {
         }
 
         html += `<details open style="margin-bottom:10px;border:1px solid var(--border-color,#ddd);border-radius:8px;overflow:hidden;">
-          <summary style="cursor:pointer;padding:10px 12px;background:var(--bg-subtle,#f8fafc);display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:0.9rem;">
+          <summary style="cursor:pointer;padding:10px 12px;background:var(--bg-soft,#f8fafc);display:flex;justify-content:space-between;align-items:center;font-weight:600;font-size:0.9rem;">
             <span>▸ ${escHtml(propName)}${grp.owner ? ' <span style="font-weight:400;color:var(--text-muted);">(' + escHtml(grp.owner) + ')</span>' : ''}</span>
             <span style="font-size:0.85rem;">${meterEntries.length} meters</span>
           </summary>
           <div style="overflow-x:auto;">
             <table style="width:100%;border-collapse:collapse;font-size:0.82rem;">
               <thead>
-                <tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-subtle,#f8fafc);">
+                <tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-soft,#f8fafc);">
                   <th rowspan="2" style="padding:6px 8px;text-align:left;">Service No</th>
                   <th rowspan="2" style="padding:6px 8px;text-align:left;">Label</th>`;
         for (const pk of periods) {
           html += `<th colspan="3" style="padding:6px 8px;text-align:center;border-left:1px solid var(--border-color,#ddd);">${fmtPeriod(pk)}</th>`;
         }
-        html += `</tr><tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-subtle,#f8fafc);">`;
+        html += `</tr><tr style="border-bottom:1px solid var(--border-color,#ddd);background:var(--bg-soft,#f8fafc);">`;
         for (const pk of periods) {
           html += `<th style="padding:4px 6px;text-align:right;border-left:1px solid var(--border-color,#ddd);">Units</th>
                    <th style="padding:4px 6px;text-align:right;">Amount</th>

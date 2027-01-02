@@ -518,7 +518,13 @@
     if (e.key === 'Escape') {
       const openModals = Array.from(document.querySelectorAll('.modal-backdrop.open'));
       if (openModals.length) {
-        openModals[openModals.length - 1].classList.remove('open');
+        openModals.sort((a, b) => (parseInt(getComputedStyle(a).zIndex, 10) || 0) - (parseInt(getComputedStyle(b).zIndex, 10) || 0));
+        const topModal = openModals[openModals.length - 1];
+        if (topModal.id === 'portal-dialog-modal') {
+          topModal.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        } else {
+          topModal.classList.remove('open');
+        }
       } else {
         const em = document.getElementById('stmt-email-modal');
         const lm = document.getElementById('stmt-link-accounts-modal');

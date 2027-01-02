@@ -244,7 +244,10 @@ def _resolve_local_path(file_path_or_url: str) -> str:
         cand = os.path.realpath(file_path_or_url)
     else:
         rel = file_path_or_url.lstrip("/")
-        cand = os.path.realpath(frappe.get_site_path(rel))
+        if rel.startswith("files/"):
+            cand = os.path.realpath(frappe.get_site_path("public", rel))
+        else:
+            cand = os.path.realpath(frappe.get_site_path(rel))
     if not cand.lower().endswith(".pdf"):
         return ""
     allowed_roots = [

@@ -149,12 +149,9 @@ def _group_query_condition(doctype, user, company_field=None):
 	table = f"`tab{doctype}`"
 	if company_field and doctype in PROPERTY_DOCTYPES:
 		allowed_cos = get_property_accessible_companies(u)
-		allowed_groups = get_user_allowed_family_groups(u)
 		if allowed_cos is None:
 			return ""
 		clauses = []
-		if allowed_groups:
-			clauses.append(f"{table}.`family_group` IN ({_sql_in_list(allowed_groups)})")
 		if allowed_cos:
 			clauses.append(f"{table}.`{company_field}` IN ({_sql_in_list(allowed_cos)})")
 		return f"({' OR '.join(clauses)})" if clauses else "1=0"
@@ -186,6 +183,16 @@ def _check_doc_tenant_permission(doc, user=None, company_field=None):
 	doc_group = getattr(doc, "family_group", None)
 	doc_company = getattr(doc, company_field, None) if company_field else None
 
+	# Resolve owner_company from linked property / lease_agreement before fetch_from runs on insert()
+	if not doc_company and dt in PROPERTY_DOCTYPES:
+		prop_name = getattr(doc, "property", None)
+		lease_name = getattr(doc, "lease_agreement", None)
+		if not prop_name and lease_name:
+			prop_name = frappe.db.get_value("Lease Agreement", lease_name, "property")
+			doc_company = frappe.db.get_value("Lease Agreement", lease_name, "owner_company")
+		if not doc_company and prop_name:
+			doc_company = frappe.db.get_value("Property", prop_name, "owner_company")
+
 	# Fallback for child/linked documents that haven't had family_group populated yet
 	if not doc_group and doc_company:
 		fg = get_family_group_for_company(doc_company)
@@ -196,9 +203,6 @@ def _check_doc_tenant_permission(doc, user=None, company_field=None):
 		if allowed_cos is None:
 			return True
 		if doc_company and doc_company in allowed_cos:
-			return True
-		allowed_groups = get_user_allowed_family_groups(u) or []
-		if doc_group and doc_group in allowed_groups:
 			return True
 		return False
 

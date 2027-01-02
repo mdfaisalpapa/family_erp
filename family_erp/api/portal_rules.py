@@ -39,13 +39,14 @@ def _caller_family_group(company=None):
 
 
 def _assert_doc_in_group(doc, family_group, label="Record"):
-	doc_group = getattr(doc, "family_group", None)
-	if family_group and doc_group != family_group:
+	doc_group = (getattr(doc, "family_group", None) or "").strip() or None
+	req_group = (family_group or "").strip() or None
+	if doc_group != req_group:
 		frappe.throw(_("You do not have permission to access this {0}.").format(label), frappe.PermissionError)
 
 
 def _load_all_serialized_rules(family_group=None):
-	filters = {"family_group": family_group} if family_group else {}
+	filters = {"family_group": family_group} if family_group else {"family_group": ["in", ["", None]]}
 	rules = frappe.get_all(
 		"Family Automation Rule",
 		filters=filters,
@@ -112,7 +113,7 @@ def get_automation_rules():
 	"""
 	company = require_rules_manager()
 	fg_name = _caller_family_group(company)
-	group_filters = {"family_group": fg_name} if fg_name else {}
+	group_filters = {"family_group": fg_name} if fg_name else {"family_group": ["in", ["", None]]}
 
 	groups = frappe.get_all(
 		"Family Rule Group",

@@ -186,7 +186,7 @@ def create_automation_rule_from_tx(
 
 	tag_list = parse_tags(tags)
 	grp = (rule_group or "").strip()
-	grp_scope = {"family_group": fg_name} if fg_name else {}
+	grp_scope = {"family_group": fg_name} if fg_name else {"family_group": ["in", ["", None]]}
 	if not grp:
 		grp = (
 			frappe.db.get_value("Family Rule Group", {**grp_scope, "is_active": 1}, "name")

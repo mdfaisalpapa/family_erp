@@ -214,9 +214,12 @@ def get_tneb_readings(limit=500, month=None, company=None):
 
 	portal_company, _can_write = _resolve_portal_company()
 	filters = {}
-	if has_cross_company_property_access(company=company):
-		if company:
-			filters["owner_company"] = str(company).strip()
+	if company:
+		req_co = str(company).strip()
+		if has_cross_company_property_access(company=req_co) or req_co == portal_company:
+			filters["owner_company"] = req_co
+		else:
+			frappe.throw(_("You do not have permission to view TNEB readings for '{0}'.").format(req_co), frappe.PermissionError)
 	elif portal_company:
 		filters["owner_company"] = portal_company
 

@@ -622,9 +622,9 @@ def get_fire_projection(monthly_expense=0, swr_pct=4.0, return_pct=10.0, inflati
 			as_dict=True,
 		)
 		if exp_rows:
-			actual_months = lb_months
-			m_exp = sum(flt(r.net_exp) for r in exp_rows) / float(lb_months)
-			exp_basis_label = f"{lb_months}m avg"
+			actual_months = len(exp_rows)
+			m_exp = sum(flt(r.net_exp) for r in exp_rows) / float(actual_months)
+			exp_basis_label = f"{actual_months}m avg"
 		else:
 			pred = predict_monthly_expense(lb_months)
 			m_exp = flt(pred.get("unfiltered_median") or pred.get("avg_monthly") or pred.get("median_monthly") or 100000)

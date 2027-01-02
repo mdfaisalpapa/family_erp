@@ -59,6 +59,7 @@ _REGEX_FIELD_KEYS = (
 	"stop_regex",
 	"value_date_regex",
 	"opening_balance_regex",
+	"summary_opening_balance_regex",
 	"trailing_fragment_regex",
 	"trailing_exclude_regex",
 	"prev_title_name_regex",

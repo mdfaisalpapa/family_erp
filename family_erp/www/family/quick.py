@@ -6,7 +6,11 @@ def get_context(context):
 	if frappe.session.user == "Guest":
 		frappe.local.flags.redirect_location = "/login?redirect-to=/family/quick"
 		raise frappe.Redirect
-	company, can_write = resolve_portal_company()
+	try:
+		company, can_write = resolve_portal_company()
+	except frappe.PermissionError:
+		frappe.local.flags.redirect_location = "/family/signup"
+		raise frappe.Redirect
 	context.no_cache = 1
 	context.company = company
 	context.can_write = can_write

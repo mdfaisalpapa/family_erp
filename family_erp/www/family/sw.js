@@ -116,16 +116,20 @@ self.addEventListener('fetch', (event) => {
 
   // 2. App shell HTML (/family, /family/quick) and portal JS/CSS: network-first, cache fallback
   if (SHELL_PATH_SET.has(url.pathname) || _isPortalAsset(url.pathname)) {
-    const cacheKey = SHELL_PATH_SET.has(url.pathname) ? url.pathname.replace(/\/$/, '') || '/family' : req.url;
+    const isShell = SHELL_PATH_SET.has(url.pathname);
+    const cacheKey = isShell ? ((url.pathname.replace(/\/$/, '') || '/family') + url.search) : req.url;
     event.respondWith(
       fetch(req).then((res) => {
-        if (res && res.ok && res.type === 'basic') {
+        const samePath = !res.redirected && (() => {
+          try { return new URL(res.url).pathname === url.pathname; } catch (_) { return false; }
+        })();
+        if (res && res.ok && res.type === 'basic' && (!isShell || samePath)) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(cacheKey, clone)).catch(() => {});
         }
         return res;
       }).catch(() =>
-        caches.match(cacheKey, { ignoreSearch: SHELL_PATH_SET.has(url.pathname) })
+        caches.match(cacheKey, { ignoreSearch: false })
           .then((cached) => cached || Response.error())
       )
     );

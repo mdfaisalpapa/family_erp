@@ -222,7 +222,8 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 				merged["scheme_code"] = prev.get("scheme_code") or entry.get("scheme_code") or ""
 				if prev.get("linked_account"):
 					merged["linked_account"] = prev["linked_account"]
-				if prev.get("institution") and not entry.get("institution"):
+				if prev.get("institution"):
+					merged["institution"] = prev["institution"]
 					merged["institution"] = prev["institution"]
 				if prev.get("isin") and not entry.get("isin"):
 					merged["isin"] = prev["isin"]

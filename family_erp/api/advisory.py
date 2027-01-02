@@ -782,7 +782,16 @@ def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
 	try:
 		from family_erp.api.strategic import get_indian_tax_pack
 
-		tp = get_indian_tax_pack(fy=fy_label)
+		prev_fd_co = frappe.form_dict.get("company")
+		try:
+			if company:
+				frappe.form_dict["company"] = company
+			tp = get_indian_tax_pack(fy=fy_label)
+		finally:
+			if prev_fd_co is None:
+				frappe.form_dict.pop("company", None)
+			else:
+				frappe.form_dict["company"] = prev_fd_co
 		if tp and tp.get("ok"):
 			reg_cmp = _compute_regime_advice(tp)
 			if reg_cmp:
@@ -1082,7 +1091,16 @@ def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
 	try:
 		from family_erp.api.tier2 import get_loans
 
-		ln_res = get_loans() or {}
+		prev_fd_co_ln = frappe.form_dict.get("company")
+		try:
+			if company:
+				frappe.form_dict["company"] = company
+			ln_res = get_loans() or {}
+		finally:
+			if prev_fd_co_ln is None:
+				frappe.form_dict.pop("company", None)
+			else:
+				frappe.form_dict["company"] = prev_fd_co_ln
 		high_loans = [
 			l for l in (ln_res.get("loans") or [])
 			if flt(l.get("principal") or l.get("live_balance")) > 50000 and flt(l.get("annual_rate") or l.get("implied_rate")) >= 8.5

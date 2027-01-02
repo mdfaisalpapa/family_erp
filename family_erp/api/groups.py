@@ -326,6 +326,9 @@ def create_family_group(group_name, head_company_name=None, default_currency="IN
 			frappe.throw(_("Company '{0}' already exists. Choose a unique name.").format(req_co), frappe.PermissionError)
 		primary_company = _ensure_company(req_co, default_currency=default_currency)
 	elif existing_co:
+		user_roles = set(frappe.get_roles(user))
+		if "Family Portal User" not in user_roles and "System Manager" not in user_roles:
+			frappe.throw(_("Read-only Family Viewer cannot create a Family Group on an existing company."), frappe.PermissionError)
 		primary_company = existing_co[0]
 	else:
 		primary_company = _ensure_company(gname, default_currency=default_currency)
@@ -400,7 +403,9 @@ def join_family_group(invite_code, member_company_name=None, can_head_manage=1):
 	if existing_fg and existing_fg.name != fg.name:
 		frappe.throw(_("Company '{0}' already belongs to another active Family Group.").format(member_co), frappe.PermissionError)
 
-	_grant_company_user_perm(user, member_co, role_name="Family Portal User")
+	user_roles = set(frappe.get_roles(user))
+	reusing_readonly_co = bool(user_cos and member_co in user_cos and "Family Portal User" not in user_roles and "System Manager" not in user_roles)
+	_grant_company_user_perm(user, member_co, role_name=None if reusing_readonly_co else "Family Portal User")
 
 	# Auto-create paired inter-company clearing accounts & mapping if not already mapped
 	if not any(m.family_company == member_co for m in (fg.company_mappings or [])):

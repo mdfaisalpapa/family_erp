@@ -640,7 +640,7 @@ def _handle_hdfc_billpay_message(msg, inbox_company, rules, outer_email, subj_tx
         "target_account": from_acct or "",
         "suggested_account": to_acct or "",
         "stage_status": "Duplicate" if dup_why else "Pending",
-        "notes": notes[:250],
+        "notes": (_merge_row_note(notes, dup_why) if dup_why else notes)[:250],
         "row_hash": rh,
     }
     log_doc = frappe.get_doc({
@@ -679,7 +679,7 @@ def _handle_alert_message(msg, inbox_company, rules, outer_email, subj_txt, mid)
     body_low = body_txt.lower()
     is_cc_tx_alert = (
         "credit card transaction alert" in subj_low
-        or "were spent on your" in body_low
+        or ("were spent on your" in body_low and "credit card" in body_low and "gift voucher" not in subj_low)
     )
     is_gyftr_email = (not is_cc_tx_alert) and (
         "gyftr" in outer_email
@@ -2001,7 +2001,7 @@ def _reparse_existing_staged_rows(log_doc):
         orig_tx_type = row.orig_tx_type or row.tx_type
         ref_no = (row.reference_no or "").strip()
         row_note_str = str(row.notes or "")
-        is_unipay_row = row_note_str.startswith("Alert: SBI UniPay")
+        is_unipay_row = row_note_str.startswith("Alert: SBI UniPay") or row_note_str.startswith("Alert: HDFC BillPay")
         hash_tx_type = (row.tx_type or "Transfer") if is_unipay_row else orig_tx_type
         item_dict = {
             "tx_date": row.tx_date,
@@ -2888,6 +2888,7 @@ def retry_error_rows(log_name):
                 row.row_hash,
                 occurrence=occ,
                 exclude_log=log_name,
+                company=log_doc.company,
             )
             if dup:
                 row.stage_status = "Duplicate"
@@ -4262,7 +4263,11 @@ def _create_ledger_entry_for_row(log_doc, row):
 
     mut = {}
     util_match_import = None
-    if (orig_tx_type or tx_type) == "Expense":
+    # Do not overwrite explicit manual user edits to suggested_account/tx_type on Pending rows
+    has_manual_override = bool(counter_acc) and (
+        ("Rule:" not in row_notes_str) or bool(getattr(row, "is_manual_override", 0))
+    )
+    if not is_linked_refund and not has_manual_override and (orig_tx_type or tx_type) == "Expense":
         util_match_import = _resolve_property_utility_row(
             row.narration, row.tx_date, amt, "Expense", company, ref_no
         )
@@ -4275,8 +4280,6 @@ def _create_ledger_entry_for_row(log_doc, row):
             if util_match_import["property"] and f"[{util_match_import['property']}]" not in desc:
                 desc = f"{desc} [{util_match_import['property']}]"
 
-    # Do not overwrite explicit manual user edits to suggested_account/tx_type on Pending rows
-    has_manual_override = bool(counter_acc) and ("Rule:" not in row_notes_str)
     if not is_linked_refund and not util_match_import and not has_manual_override:
         payload = {
             "transaction_type": tx_type,
@@ -4506,6 +4509,8 @@ def _unpack_eml_attachments(filename, content, _depth=0, _max_depth=2, _max_file
                 out.append({"filename": decoded_fn, "content": payload})
     except Exception:
         return []
+    if not out and _depth == 0:
+        return [{"filename": fn_clean, "content": raw}]
     return out
 
 
@@ -4531,7 +4536,8 @@ def _fetch_unread_statement_messages(email_account=None, include_attachments=Tru
              AND c.email_account = %s
              AND NOT EXISTS (
                  SELECT 1 FROM `tabEmail Statement Log` l
-                 WHERE l.message_id = COALESCE(NULLIF(TRIM(c.message_id), ''), c.name)
+                 WHERE l.message_id = COALESCE(NULLIF(TRIM(BOTH '<>' FROM TRIM(c.message_id)), ''), c.name)
+                    OR l.message_id LIKE CONCAT(COALESCE(NULLIF(TRIM(BOTH '<>' FROM TRIM(c.message_id)), ''), c.name), '::%%')
              )
              {att_sql}
            ORDER BY c.creation DESC
@@ -4541,7 +4547,7 @@ def _fetch_unread_statement_messages(email_account=None, include_attachments=Tru
     )
     messages = []
     for c in comms:
-        mid = (c.get("message_id") or "").strip() or (c.get("name") or "").strip()
+        mid = (c.get("message_id") or "").strip().strip("<>").strip() or (c.get("name") or "").strip()
         if not mid or frappe.db.exists("Email Statement Log", {"message_id": mid}):
             continue
 
@@ -4669,10 +4675,10 @@ def cleanup_old_statement_pdfs(days=60, dry_run=0):
                 target_files[f.name] = f
 
         # 3. Duplicate PDF attachments on the matching Communication
-        mid = (log.message_id or "").strip()
+        mid = (log.message_id or "").strip().split("::", 1)[0].strip()
         if mid:
             inbox_name = get_company_inbox_name(log.company) if log.company else None
-            comm_filters = {"message_id": mid, "sent_or_received": "Received"}
+            comm_filters = {"message_id": ["in", [mid, f"<{mid}>"]], "sent_or_received": "Received"}
             if inbox_name:
                 comm_filters["email_account"] = inbox_name
             comm_name = frappe.db.get_value("Communication", comm_filters, "name")
@@ -4815,7 +4821,7 @@ def refetch_statement_pdf_from_email(log_name):
             "file_url": log_doc.attachment_file,
         }
 
-    raw_mid = (log_doc.message_id or "").strip()
+    raw_mid = (log_doc.message_id or "").strip().split("::", 1)[0].strip()
     clean_mid = re.sub(r'[\r\n"]', "", raw_mid).strip()
     if not clean_mid or "@" not in clean_mid:
         frappe.throw(frappe._("This statement log does not have a valid email Message-ID to re-fetch from."))

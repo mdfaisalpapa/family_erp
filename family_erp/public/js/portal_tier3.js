@@ -72,6 +72,13 @@
                 <td class="num">${pctBadge(t.amount_pct, true)}</td>
               </tr>`).join('')}</tbody>
             </table></div>
+            <div class="stmt-rows-mobile-cards">${m.tneb_variance.map((t) => `<div class="stmt-mobile-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;"><strong>${esc(t.property)}</strong>${pctBadge(t.amount_pct, true)}</div>
+              <div style="display:flex;justify-content:space-between;font-size:0.76rem;color:var(--text-muted);margin-top:0.25rem;">
+                <span>${esc(m.fy)}: ${t.cur_units}u · ${esc(inr(t.cur_amount))}</span>
+                <span>${esc(m.prev_fy)}: ${t.prev_units}u · ${esc(inr(t.prev_amount))}</span>
+              </div>
+            </div>`).join('')}</div>
           </div>`
         : '';
 

@@ -103,7 +103,7 @@ def parse_hdfc_billpay_email(subject="", body="", received_on=""):
 
 	source_last4 = ms.group(1) if ms else ""
 	dest_last4 = mc.group(1) if mc else ""
-	tx_date = _parse_date(md.group(1), md.group(2), md.group(3)) if md else str(received_on or "")[:10]
+	tx_date = (_parse_date(md.group(1), md.group(2), md.group(3)) if md else "") or str(received_on or "")[:10]
 	ref_no = mr.group(1).strip().upper() if mr else ""
 
 	narration = f"HDFC BillPay: {biller}"

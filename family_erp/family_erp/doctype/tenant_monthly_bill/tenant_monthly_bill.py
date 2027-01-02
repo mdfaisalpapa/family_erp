@@ -95,6 +95,9 @@ class TenantMonthlyBill(Document):
 		for fieldname, label in (
 			("rent_amount", "Rent Amount"),
 			("eb_amount", "EB Amount"),
+			("eb_rate", "EB Rate Per Unit"),
+			("eb_prev_reading", "EB Previous Reading"),
+			("eb_curr_reading", "EB Current Reading"),
 			("water_amount", "Water Amount"),
 			("other_charges", "Other Charges"),
 		):

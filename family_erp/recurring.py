@@ -317,7 +317,9 @@ def run_daily_recurring_transactions(target_date=None):
 				day_of_month=rule.day_of_month,
 				anchor_day=anchor_day,
 			)
+			rule.last_run_date = rule.next_run_date
 			rule.next_run_date = next_date
+			rule.repetitions_done = cint(rule.repetitions_done) + 1
 			if _should_deactivate(rule, next_date):
 				rule.is_active = 0
 			rule.save(ignore_permissions=True)
@@ -369,17 +371,40 @@ def run_daily_recurring_transactions(target_date=None):
 			single_rules.append(rule)
 
 	for (company, post_date, clr_acct), grp in clearing_groups.items():
-		balanced, _ = _build_clearing_batch_accounts(grp, clr_acct)
+		# Re-lock and re-validate each rule inside its own batch transaction
+		fresh_grp = []
+		for rule in grp:
+			locked = frappe.db.sql(
+				"""SELECT name, is_active, next_run_date, last_run_date
+				   FROM `tabFamily Recurring Rule`
+				   WHERE name = %s FOR UPDATE""",
+				(rule.name,),
+				as_dict=True,
+			)
+			if not locked or not cint(locked[0].is_active):
+				continue
+			if not locked[0].next_run_date or str(getdate(locked[0].next_run_date)) != post_date:
+				continue
+			fresh_grp.append(frappe.get_doc("Family Recurring Rule", rule.name))
+		if not fresh_grp:
+			frappe.db.rollback()
+			continue
+		balanced, _ = _build_clearing_batch_accounts(fresh_grp, clr_acct)
 		if not balanced:
-			single_rules.extend(grp)
+			frappe.db.rollback()
+			single_rules.extend(fresh_grp)
 			continue
 		try:
-			created_doctype, created_name = _execute_clearing_batch(grp, clr_acct, post_date)
-			for rule in grp:
+			created_doctype, created_name = _execute_clearing_batch(fresh_grp, clr_acct, post_date)
+			for rule in fresh_grp:
 				_advance_rule_after_run(rule, created_doctype, created_name)
 			frappe.db.commit()
 		except Exception:
 			frappe.db.rollback()
+			for rule in fresh_grp:
+				fail_key = f"family_recurring_fail_count::{rule.name}"
+				fails = cint(frappe.cache.get_value(fail_key) or 0) + 1
+				frappe.cache.set_value(fail_key, fails, expires_in_sec=86400 * 7)
 			frappe.log_error(
 				title=f"Clearing batch failed ({clr_acct}, {post_date})",
 				message=frappe.get_traceback(),
@@ -389,8 +414,19 @@ def run_daily_recurring_transactions(target_date=None):
 		name = rule.name
 		fail_key = f"family_recurring_fail_count::{name}"
 		try:
-			created_doctype, created_name = execute_recurring_rule(rule, posting_date=rule.next_run_date)
-			_advance_rule_after_run(rule, created_doctype, created_name)
+			locked = frappe.db.sql(
+				"""SELECT name, is_active, next_run_date, last_run_date, last_created_doctype, last_created_docname
+				   FROM `tabFamily Recurring Rule`
+				   WHERE name = %s FOR UPDATE""",
+				(name,),
+				as_dict=True,
+			)
+			if not locked or not cint(locked[0].is_active) or not locked[0].next_run_date or getdate(locked[0].next_run_date) > run_date:
+				frappe.db.rollback()
+				continue
+			fresh_rule = frappe.get_doc("Family Recurring Rule", name)
+			created_doctype, created_name = execute_recurring_rule(fresh_rule, posting_date=fresh_rule.next_run_date)
+			_advance_rule_after_run(fresh_rule, created_doctype, created_name)
 			frappe.db.commit()
 		except Exception:
 			frappe.db.rollback()

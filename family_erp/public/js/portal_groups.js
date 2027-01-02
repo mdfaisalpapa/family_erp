@@ -83,7 +83,7 @@
     const manageable = g.manageable_companies || [];
 
     const membersHtml = members.map((mb) => {
-      const canToggle = isHead || (mb.user && curUser && mb.user === curUser);
+      const canToggle = (mb.user && curUser && mb.user === curUser) || (isHead && Boolean(mb.can_head_manage));
       const isActive = mb.status === 'Active';
       const roleBadge = mb.role === 'Head'
         ? '<span class="acct-group-badge" style="background:#eff6ff;color:#1d4ed8;font-size:0.65rem;">Head</span>'
@@ -180,7 +180,7 @@
           <h4 class="panel-title" style="font-size:0.9rem;">Members (${members.length})</h4>
         </div>
         <div style="overflow-x:auto;">
-          <table class="data-table" style="width:100%;font-size:0.8rem;">
+          <table class="statement-table" style="width:100%;font-size:0.8rem;">
             <thead>
               <tr>
                 <th>Member</th>

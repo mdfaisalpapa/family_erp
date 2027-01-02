@@ -74,7 +74,7 @@ class FamilyGroup(Document):
 		if self.head_user and self.primary_company:
 			for mb in self.members or []:
 				if mb.role == "Head" and mb.user != self.head_user:
-					mb.role = "Member"
+					mb.role = "Member Editor"
 			has_head = any(
 				(mb.user == self.head_user and mb.company == self.primary_company and mb.role == "Head" and mb.status == "Active")
 				for mb in (self.members or [])

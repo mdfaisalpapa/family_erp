@@ -118,7 +118,7 @@ def _get_property_match_index(company=None, companies=None):
 			_register_ids(p.get(f_key), label)
 
 	try:
-		prop_names = [str(p.get("name") or "").strip() for p in properties if p.get("name")]
+		prop_names = [str(p.get("name") or "").strip() for p in props if p.get("name")]
 		if prop_names:
 			eb_rows = frappe.get_all(
 				"Property EB Service",
@@ -1619,7 +1619,7 @@ def create_transaction(
 				je, planned_mirrors, posting_date, description
 			)
 			applied_tags = _apply_tags_to_je(je.name, tags_list)
-			return {
+			res = {
 				"doctype": "Journal Entry",
 				"name": je.name,
 				"journal_entry": je.name,
@@ -1628,6 +1628,9 @@ def create_transaction(
 				"tags": applied_tags,
 				"mirrored_entries": mirrored_entries,
 			}
+			if req_key:
+				frappe.db.set_default(req_key, json.dumps(res))
+			return res
 
 	if tx_type != "Family":
 		from_fam = _resolve_family_mapping_for_account(company, from_account)
@@ -1687,13 +1690,16 @@ def create_transaction(
 
 		applied_tags = _apply_tags_to_je(ft.primary_journal_entry, tags_list)
 
-		return {
+		res = {
 			"doctype": "Family Transaction",
 			"name": ft.name,
 			"journal_entry": ft.primary_journal_entry,
 			"counterparty_journal_entry": ft.counterparty_journal_entry,
 			"tags": applied_tags,
 		}
+		if req_key:
+			frappe.db.set_default(req_key, json.dumps(res))
+		return res
 
 	_validate_account_belongs_to(from_account, company, "From Account")
 	to_acc_doc = _validate_account_belongs_to(to_account, company, "To Account")
@@ -1752,12 +1758,15 @@ def create_transaction(
 
 	applied_tags = _apply_tags_to_je(je.name, tags_list)
 
-	return {
+	res = {
 		"doctype": "Journal Entry",
 		"name": je.name,
 		"journal_entry": je.name,
 		"tags": applied_tags,
 	}
+	if req_key:
+		frappe.db.set_default(req_key, json.dumps(res))
+	return res
 
 
 @frappe.whitelist()

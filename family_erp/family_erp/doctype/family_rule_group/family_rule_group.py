@@ -11,9 +11,14 @@ class FamilyRuleGroup(Document):
 	def autoname(self):
 		title = (self.title or "").strip()
 		fg = (self.family_group or "").strip()
+		if not fg:
+			from family_erp.utils.family_group import get_user_allowed_family_groups
+			allowed = get_user_allowed_family_groups(frappe.session.user)
+			if isinstance(allowed, list) and len(allowed) == 1:
+				fg = allowed[0]
+				self.family_group = fg
 		if fg:
-			candidate = f"{fg}::{title}"
-			self.name = candidate if not frappe.db.exists("Family Rule Group", candidate) else title
+			self.name = f"{fg}::{title}"
 		else:
 			self.name = title
 

@@ -7,6 +7,13 @@ class PlannedTransaction(Document):
     def validate(self):
         if flt(self.amount) <= 0:
             frappe.throw("Amount must be greater than zero.")
+        if self.company:
+            for fld, label in (("target_account", "Target Account"), ("preferred_payment_account", "Preferred Payment Account")):
+                acct = getattr(self, fld, None)
+                if acct:
+                    info = frappe.db.get_value("Account", acct, ["company", "is_group"], as_dict=True)
+                    if not info or info.company != self.company or info.is_group:
+                        frappe.throw(f"{label} '{acct}' must be a non-group account belonging to {self.company}.")
 
     @frappe.whitelist()
     def create_journal_entry(self, payment_account: str, posting_date: str | None = None):

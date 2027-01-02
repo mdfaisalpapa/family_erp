@@ -198,6 +198,7 @@ def get_consolidated_family_overview():
 		for k in totals:
 			totals[k] = round(totals[k] + row[k], 2)
 
+	can_multi = len(companies) > 1 or has_cross_company_property_access()
 	return {
 		"ok": True,
 		"can_multi": can_multi,

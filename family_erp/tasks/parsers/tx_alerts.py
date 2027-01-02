@@ -106,7 +106,7 @@ _SBI_DC_TXN_RE = re.compile(r"Transaction\s+Number\s+([A-Z0-9]{6,32})", re.I)
 _SBI_DC_AMT_RE = re.compile(r"Amount\s*\((?:INR|Rs\.?)\)\s*([\d,]+(?:\.\d{1,2})?)", re.I)
 _SBI_DC_LAST4_RE = re.compile(r"Last\s+4\s+Digit\s+of\s+Card\s*[X*]*(\d{4})\b", re.I)
 _SBI_DC_TYPE_RE = re.compile(r"Transaction\s+Type\s+([A-Za-z_ ]+?)(?=\s+Channel\b|\s+City\b|$)", re.I)
-_NEXT_MSG_HDR_RE = re.compile(r"\bFrom:\s+(?:HDFC|alerts|\"|[^\n<]*<[^>]*@)", re.I)
+_NEXT_MSG_HDR_RE = re.compile(r"\bFrom:\s+(?:HDFC|alerts|\"|[^<\n]{0,80}<[^>\s@]{1,64}@[^>\s]{1,80}>)", re.I)
 
 
 def _parse_sbi_debit_card_alert(clean_body, received_on=""):
@@ -356,7 +356,15 @@ def parse_tx_alert_email(subject="", body="", from_address="", received_on=""):
 			continue
 		m = pat.search(clean_body or subj)
 		if m:
-			cand = re.sub(r"\s+", " ", m.group(1)).strip(" -_.,:")[:80]
+			raw_cand = re.sub(r"\s+", " ", m.group(1)).strip(" -_.,:")
+			vpa_m = re.search(r"(\(VPA:[^)]*\))", raw_cand, re.I)
+			if vpa_m and len(raw_cand) > 80:
+				suffix = vpa_m.group(1)
+				prefix = raw_cand[: vpa_m.start()].strip()
+				keep_len = max(10, 79 - len(suffix))
+				cand = f"{prefix[:keep_len].strip()} {suffix}"
+			else:
+				cand = raw_cand[:80]
 			if cand.lower() not in ("your", "the", "inr", "rs", "upi", "more details", "check your", "view recent", "modify or"):
 				merchant = cand
 				break

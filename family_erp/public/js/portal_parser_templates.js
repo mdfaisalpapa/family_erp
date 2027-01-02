@@ -176,7 +176,7 @@
       const rows = res.rows || [];
       const table = rows.slice(0, 20).map((r) => `<tr><td>${esc(r.tx_date)}</td><td>${esc(r.tx_type)}</td><td style="text-align:right;">₹${Number(r.amount || 0).toFixed(2)}</td><td>${esc(r.narration)}</td></tr>`).join('');
       out.innerHTML = `<div style="margin-bottom:0.3rem;color:#059669;font-weight:600;">Parsed ${res.count} row(s) across ${res.pages} page(s)${res.detected_suffixes && res.detected_suffixes.length ? ' &middot; Suffixes: ' + esc(res.detected_suffixes.join(', ')) : ''}</div>`
-        + (rows.length ? `<table class="data-table" style="width:100%;font-size:0.72rem;"><thead><tr><th>Date</th><th>Type</th><th style="text-align:right;">Amount</th><th>Narration</th></tr></thead><tbody>${table}</tbody></table>` : '');
+        + (rows.length ? `<table class="statement-table" style="width:100%;font-size:0.72rem;"><thead><tr><th>Date</th><th>Type</th><th style="text-align:right;">Amount</th><th>Narration</th></tr></thead><tbody>${table}</tbody></table>` : '');
     } catch (e) {
       out.innerHTML = `<div style="color:#dc2626;">${esc(e.message)}</div>`;
     }

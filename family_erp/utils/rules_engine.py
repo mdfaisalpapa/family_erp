@@ -252,7 +252,7 @@ def _match_trigger(trigger, payload):
 		matched = _match_expr_contains(notes_l, raw_val, collapse_ws=False)
 	elif t_type == "amount_is":
 		amt_raw = payload.get("amount")
-		if amt_raw is not None and raw_val:
+		if amt_raw not in (None, "") and raw_val:
 			try:
 				target = float(raw_val)
 				matched = abs(flt(amt_raw) - target) < 0.005
@@ -260,7 +260,8 @@ def _match_trigger(trigger, payload):
 				matched = str(amt_raw).strip().lower() == val_l
 	elif t_type == "tag_is":
 		tags_l = {t.lower() for t in _normalize_tags(payload.get("tags"))}
-		matched = val_l in tags_l
+		tokens = _pipe_tokens(raw_val)
+		matched = any(tok in tags_l for tok in tokens) if tokens else (val_l in tags_l)
 
 	return (not matched) if negated else matched
 
@@ -349,6 +350,10 @@ def _apply_rule_actions(rule, payload):
 				if cur_src_l and cur_src_l in matched_acct_vals:
 					payload["source_account"] = a_val
 				elif cur_dst_l and cur_dst_l in matched_acct_vals:
+					payload["destination_account"] = a_val
+				elif not cur_src_l and (matched_acct_vals & {"blank", "empty", "none", "(blank)"}):
+					payload["source_account"] = a_val
+				elif not cur_dst_l and (matched_acct_vals & {"blank", "empty", "none", "(blank)"}):
 					payload["destination_account"] = a_val
 				elif "uncategorized" in cur_src_l:
 					payload["source_account"] = a_val

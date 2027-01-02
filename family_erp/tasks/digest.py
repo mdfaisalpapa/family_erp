@@ -233,9 +233,14 @@ def _send_monthly_snapshot_for_company(company):
 	if not valid:
 		return {"ok": False, "company": company, "reason": "No enabled recipients."}
 	snap = build_monthly_snapshot_html(company)
+	sent = []
 	for rcpt in valid:
-		frappe.sendmail(recipients=[rcpt], subject=snap["subject"], message=snap["html"])
-	return {"ok": True, "company": company, "recipients": valid, "subject": snap["subject"]}
+		try:
+			frappe.sendmail(recipients=[rcpt], subject=snap["subject"], message=snap["html"])
+			sent.append(rcpt)
+		except Exception:
+			frappe.log_error(title=f"Monthly snapshot email failed ({company} -> {rcpt})", message=frappe.get_traceback())
+	return {"ok": bool(sent), "company": company, "recipients": sent, "subject": snap["subject"]}
 
 
 def send_monthly_snapshot(company=None):

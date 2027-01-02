@@ -391,6 +391,7 @@ def sync_holdings_statement_log(log_doc, rule):
 			default_inst = "Reliance Money"
 
 		holder = _infer_holder(rule, parsed_name=parsed_name, mapping=mapping)
+		frappe.db.savepoint("holdings_sync")
 		stats = upsert_holdings_snapshot(
 			company=log_doc.company,
 			rows=raw_rows,
@@ -435,6 +436,7 @@ def sync_holdings_statement_log(log_doc, rule):
 			"reval_jes": reval_jes,
 		}
 	except Exception as exc:
+		frappe.db.rollback(save_point="holdings_sync")
 		log_doc.status = "Failed"
 		log_doc.error_log = str(exc)[:1000]
 		log_doc.save(ignore_permissions=True)

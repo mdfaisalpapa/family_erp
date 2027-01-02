@@ -51,7 +51,21 @@
             <td class="num">${esc(inr(c.amount))}</td>
             ${canW ? `<td class="num" style="white-space:nowrap;"><button type="button" class="btn btn-primary" style="padding:0.12rem 0.42rem;font-size:0.69rem;" onclick="advanceComplianceUI('${escJs(c.id)}')">Paid &rarr;</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" title="Book Family Due on behalf of property owner" onclick="typeof openOnBehalfDueModal==='function' && openOnBehalfDueModal('', ${Number(c.amount || 0)}, '${escJs((c.title || '') + (c.property ? ' - ' + c.property : ''))}')">On Behalf</button> <button type="button" class="btn btn-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="openComplianceModal('${escJs(c.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.12rem 0.4rem;font-size:0.69rem;" onclick="deleteComplianceUI('${escJs(c.id)}')">Del</button></td>` : ''}
           </tr>`;
-        }).join('')}</tbody></table></div>`;
+        }).join('')}</tbody></table></div>
+        <div class="stmt-rows-mobile-cards">${_compCache.map((c) => {
+          const stCls = c.urgency === 'overdue' ? 'status-pill-over' : (c.urgency === 'due_soon' ? 'status-pill-warning' : 'status-pill-ok');
+          const stTxt = c.days_left === null ? '-' : (c.days_left < 0 ? `${Math.abs(c.days_left)}d overdue` : `in ${c.days_left}d`);
+          return `<div class="stmt-mobile-card">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
+              <div><strong>${esc(c.title)}</strong><div style="font-size:0.72rem;color:var(--text-muted);">${esc(c.category)} · ${esc(c.frequency)} · ${esc(c.property || 'All / Household')}</div></div>
+              <span class="tx-badge ${stCls}">${esc(stTxt)}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.35rem;font-size:0.78rem;">
+              <span>Due: ${esc(c.due_date)}</span><strong>${esc(inr(c.amount))}</strong>
+            </div>
+            ${canW ? `<div style="display:flex;gap:0.35rem;flex-wrap:wrap;margin-top:0.4rem;"><button type="button" class="btn btn-primary" style="padding:0.15rem 0.45rem;font-size:0.7rem;" onclick="advanceComplianceUI('${escJs(c.id)}')">Paid &rarr;</button><button type="button" class="btn btn-outline" style="padding:0.15rem 0.42rem;font-size:0.7rem;" onclick="openComplianceModal('${escJs(c.id)}')">Edit</button><button type="button" class="btn btn-danger-outline" style="padding:0.15rem 0.42rem;font-size:0.7rem;" onclick="deleteComplianceUI('${escJs(c.id)}')">Del</button></div>` : ''}
+          </div>`;
+        }).join('')}</div>`;
     } catch (_) {
       wrap.innerHTML = 'Error loading compliance items.';
     }
@@ -325,7 +339,16 @@
         <td>${esc(v.contact || '-')}</td>
         <td>${v.expiry_date ? `${esc(v.expiry_date)}${v.days_left !== null && v.days_left <= 60 ? ` <span class="tx-badge status-pill-warning">${v.days_left}d</span>` : ''}` : '-'}</td>
         ${canW ? `<td class="num"><button type="button" class="btn btn-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="openVaultModal('${escJs(v.id)}')">Edit</button> <button type="button" class="btn btn-danger-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="deleteVaultUI('${escJs(v.id)}')">Del</button></td>` : ''}
-      </tr>`).join('')}</tbody></table></div>`;
+      </tr>`).join('')}</tbody></table></div>
+      <div class="stmt-rows-mobile-cards">${_vaultCache.map((v) => `<div class="stmt-mobile-card">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
+          <div><strong>${esc(v.title)}</strong>${v.doc_url && typeof _core.safeUrl === 'function' && _core.safeUrl(v.doc_url) ? ` <a href="${esc(_core.safeUrl(v.doc_url))}" target="_blank" rel="noopener" style="font-size:0.72rem;color:var(--primary);">Open</a>` : ''}</div>
+          <span class="acct-group-badge">${esc(v.category)}</span>
+        </div>
+        <div style="font-size:0.74rem;color:var(--text-muted);margin-top:0.25rem;">Ref: ${esc(v.ref_hint || '-')} · Nominee: ${esc(v.nominee || '-')}</div>
+        <div style="font-size:0.74rem;color:var(--text-muted);">Contact: ${esc(v.contact || '-')}${v.expiry_date ? ` · Exp: ${esc(v.expiry_date)}` : ''}</div>
+        ${canW ? `<div style="display:flex;gap:0.35rem;margin-top:0.4rem;"><button type="button" class="btn btn-outline" style="padding:0.15rem 0.42rem;font-size:0.7rem;" onclick="openVaultModal('${escJs(v.id)}')">Edit</button><button type="button" class="btn btn-danger-outline" style="padding:0.15rem 0.42rem;font-size:0.7rem;" onclick="deleteVaultUI('${escJs(v.id)}')">Del</button></div>` : ''}
+      </div>`).join('')}</div>`;
     } catch (_) {
       el.innerHTML = 'Error loading vault records.';
     }
@@ -554,7 +577,7 @@
     if (!bar) {
       bar = document.createElement('div');
       bar.id = 'quick-learn-rule-bar';
-      bar.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:9998;max-width:420px;padding:0.6rem 0.85rem;border:1px solid var(--primary);border-radius:10px;background:var(--card-bg);color:var(--text-main);box-shadow:0 10px 26px rgba(0,0,0,0.28);display:flex;align-items:center;gap:0.55rem;font-size:0.78rem;';
+      bar.style.cssText = 'position:fixed;bottom:calc(5.2rem + env(safe-area-inset-bottom, 0px));right:16px;left:16px;margin-left:auto;z-index:9998;max-width:420px;padding:0.6rem 0.85rem;border:1px solid var(--primary);border-radius:10px;background:var(--card-bg);color:var(--text-main);box-shadow:0 10px 26px rgba(0,0,0,0.28);display:flex;align-items:center;gap:0.55rem;font-size:0.78rem;';
       document.body.appendChild(bar);
     }
     const shortNarr = narr.slice(0, 28);

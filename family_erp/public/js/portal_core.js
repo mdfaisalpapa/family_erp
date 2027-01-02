@@ -435,11 +435,11 @@
   async function flushOutbox() {
     if (_outboxFlushing) return 0;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return 0;
-    var items = await _outboxListForCurrent();
-    if (!items.length) return 0;
     _outboxFlushing = true;
     var synced = 0;
     try {
+      var items = await _outboxListForCurrent();
+      if (!items.length) return 0;
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         var res = await portalFetch(it.method, { method: 'POST', body: it.body, noCache: true });
@@ -456,6 +456,9 @@
           return synced;
         }
         // Drop permanent validation errors only after alerting user
+        if (typeof root.showToast === 'function') {
+          root.showToast('Could not sync: ' + ((res && res.error) || it.label || it.method), 'error');
+        }
         await _outboxDelete(it.id);
       }
     } finally {
@@ -859,13 +862,13 @@
     else _consumeSharedStatement();
   }
 
-  // Lightweight pull-to-refresh on touch devices when scrolled to top (no open modal)
-  if (typeof document !== 'undefined' && typeof root.addEventListener === 'function') {
+  // Lightweight pull-to-refresh disabled on index.html (handled by portal_extras.js #ptr-indicator)
+  if (typeof document !== 'undefined' && typeof root.addEventListener === 'function' && !document.getElementById('ptr-indicator')) {
     var _ptrStartY = null;
     var _ptrTriggered = false;
     document.addEventListener('touchstart', function (ev) {
       if (root.scrollY > 0 || !ev.touches || ev.touches.length !== 1) { _ptrStartY = null; return; }
-      if (document.querySelector('.modal.show, .modal-backdrop, dialog[open]')) { _ptrStartY = null; return; }
+      if (document.querySelector('.modal.show, .modal-backdrop.open, dialog[open]')) { _ptrStartY = null; return; }
       _ptrStartY = ev.touches[0].clientY;
       _ptrTriggered = false;
     }, { passive: true });
@@ -903,11 +906,6 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', _initSyncBadge);
     else _initSyncBadge();
     setInterval(_initSyncBadge, 60000);
-  }
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', function () {
-      if (document.visibilityState === 'visible') flushOutbox();
-    });
   }
 
   var _rawFetch = (typeof root.fetch === 'function') ? root.fetch.bind(root) : null;

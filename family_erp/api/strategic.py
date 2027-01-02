@@ -225,7 +225,16 @@ def get_indian_tax_pack(fy=None):
 	est_24b_from_loans = 0.0
 	try:
 		from family_erp.api.tier2 import get_loans
-		est_24b_from_loans = flt((get_loans() or {}).get("est_annual_24b_interest", 0))
+		prev_fd_co_ln = frappe.form_dict.get("company")
+		try:
+			if company:
+				frappe.form_dict["company"] = company
+			est_24b_from_loans = flt((get_loans() or {}).get("est_annual_24b_interest", 0))
+		finally:
+			if prev_fd_co_ln is None:
+				frappe.form_dict.pop("company", None)
+			else:
+				frappe.form_dict["company"] = prev_fd_co_ln
 	except Exception:
 		est_24b_from_loans = 0.0
 
