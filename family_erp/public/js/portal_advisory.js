@@ -384,6 +384,34 @@
   }
 
   let _zkProfileCache = null;
+  let _zkJewelDraft = [];
+
+  function _renderZkJewelRows(knownOwners) {
+    const opts = (knownOwners && knownOwners.length ? knownOwners : ['Primary']).slice();
+    return _zkJewelDraft.map((item, idx) => `
+      <div style="display:grid;grid-template-columns:1fr 90px 72px auto;gap:0.35rem;align-items:center;">
+        <input type="text" class="form-control" style="font-size:0.75rem;padding:0.25rem 0.4rem;" placeholder="Owner" list="zk-owners-list" value="${esc(item.owner || opts[0])}" oninput="window._zkUpdateJewel(${idx},'owner',this.value)">
+        <input type="number" step="1" min="0" class="form-control" style="font-size:0.75rem;padding:0.25rem 0.4rem;" placeholder="Grams" value="${esc(item.weight_grams ?? 0)}" oninput="window._zkUpdateJewel(${idx},'weight_grams',this.value)">
+        <input type="number" step="1" min="1" max="24" class="form-control" style="font-size:0.75rem;padding:0.25rem 0.4rem;" placeholder="Karat" value="${esc(item.purity_karat ?? 22)}" oninput="window._zkUpdateJewel(${idx},'purity_karat',this.value)">
+        <button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.72rem;" title="Remove row" onclick="window._zkRemoveJewel(${idx})">&times;</button>
+      </div>`).join('');
+  }
+
+  window._zkUpdateJewel = function (idx, field, val) {
+    if (!_zkJewelDraft[idx]) return;
+    _zkJewelDraft[idx][field] = (field === 'owner') ? val : Number(val || 0);
+  };
+  window._zkRemoveJewel = function (idx) {
+    _zkJewelDraft.splice(idx, 1);
+    const wrap = document.getElementById('zk-jewel-rows');
+    if (wrap) wrap.innerHTML = _renderZkJewelRows((window._zkKnownOwners || []));
+  };
+  window._zkAddJewel = function () {
+    const owners = window._zkKnownOwners || ['Primary'];
+    _zkJewelDraft.push({ id: 'jewel-' + Date.now(), owner: owners[0], description: 'Gold jewellery', weight_grams: 0, purity_karat: 22, use_type: 'stored' });
+    const wrap = document.getElementById('zk-jewel-rows');
+    if (wrap) wrap.innerHTML = _renderZkJewelRows(owners);
+  };
 
   window.openZakaathCalculatorModal = async function () {
     let data = null;
@@ -401,7 +429,15 @@
     const s = data.summary;
     const p = s.profile || {};
     _zkProfileCache = p;
-    const firstJewel = (p.jewellery_items && p.jewellery_items[0]) || { owner: 'Saba', description: 'Stored gold jewellery (22K)', weight_grams: 900, purity_karat: 22, use_type: 'stored' };
+    const knownOwners = Array.isArray(s.known_owners) && s.known_owners.length ? s.known_owners : [s.primary_owner || 'Primary'];
+    window._zkKnownOwners = knownOwners;
+    _zkJewelDraft = Array.isArray(p.jewellery_items)
+      ? p.jewellery_items.map((x) => Object.assign({}, x))
+      : [];
+    const ownerDatalist = knownOwners.map((o) => `<option value="${esc(o)}"></option>`).join('');
+    const noteLine = Number(p.mehr_tolas || 0) > 0 || p.mehr_settlement_note
+      ? `Deferred obligation / Mehr (${esc(p.mehr_tolas || 0)} tolas): ${esc(p.mehr_settlement_note || '')}. `
+      : '';
 
     let modal = document.getElementById('zakaath-calc-modal');
     if (!modal) {
@@ -411,39 +447,36 @@
       modal.onclick = (e) => { if (e.target === modal) modal.classList.remove('open'); };
       document.body.appendChild(modal);
     }
-    modal.innerHTML = `<div class="modal-dialog" style="max-width:560px;width:95%;">
+    modal.innerHTML = `<div class="modal-dialog" style="max-width:580px;width:95%;">
+      <datalist id="zk-owners-list">${ownerDatalist}</datalist>
       <div class="modal-header">
         <h3 style="margin:0;">Zakaath Calculator (${esc(s.fy || '')})</h3>
         <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('zakaath-calc-modal').classList.remove('open')">&times;</button>
       </div>
       <div id="zk-summary-wrap">${_renderZakaathSummaryHtml(s)}</div>
-      <form onsubmit="saveZakaathCalculatorUI(event)" style="display:grid;gap:0.55rem;">
+      <form onsubmit="saveZakaathCalculatorUI(event)" style="display:grid;gap:0.6rem;">
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
           <div class="form-field"><label>24K Gold Rate (₹/g)</label><input id="zk-gold-rate" type="number" step="50" min="100" class="form-control" value="${esc(p.gold_rate_24k ?? 10000)}"></div>
           <div class="form-field"><label>Nisab (g 24K)</label><input id="zk-nisab-g" type="number" step="0.01" min="1" class="form-control" value="${esc(p.nisab_gold_grams ?? 87.48)}"></div>
           <div class="form-field"><label>Equity Zakatable (%)</label><input id="zk-eq-pct" type="number" step="1" min="0" max="100" class="form-control" value="${esc(p.equity_zakatable_pct ?? 100)}"></div>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
-          <div class="form-field"><label>Saba Jewellery (g)</label><input id="zk-jewel-g" type="number" step="1" min="0" class="form-control" value="${esc(firstJewel.weight_grams ?? 0)}"></div>
-          <div class="form-field"><label>Purity (Karat)</label><input id="zk-jewel-k" type="number" step="1" min="1" max="24" class="form-control" value="${esc(firstJewel.purity_karat ?? 22)}"></div>
-          <div class="form-field"><label>Groww Ibbu Owner</label>
-            <select id="zk-ibbu-owner" class="form-control">
-              <option value="Ibbu"${p.ibbu_beneficial_owner === 'Ibbu' ? ' selected' : ''}>Ibbu</option>
-              <option value="Faisal"${p.ibbu_beneficial_owner === 'Faisal' ? ' selected' : ''}>Faisal</option>
-              <option value="Saba"${p.ibbu_beneficial_owner === 'Saba' ? ' selected' : ''}>Saba</option>
-            </select>
+        <div style="border:1px solid var(--border-color);border-radius:8px;padding:0.5rem 0.6rem;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.35rem;">
+            <span style="font-size:0.74rem;font-weight:600;color:var(--text-main);">Jewellery Memo Items (Owner · Grams · Karat)</span>
+            <button type="button" class="btn btn-outline" style="padding:0.12rem 0.45rem;font-size:0.69rem;" onclick="window._zkAddJewel()">+ Add</button>
           </div>
+          <div id="zk-jewel-rows" style="display:grid;gap:0.35rem;">${_renderZkJewelRows(knownOwners)}</div>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.78rem;padding:0.2rem 0;">
-          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-jewel" type="checkbox"${p.include_personal_jewellery ? ' checked' : ''}> Include stored jewellery</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.35rem;font-size:0.78rem;padding:0.15rem 0;">
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-jewel" type="checkbox"${p.include_personal_jewellery ? ' checked' : ''}> Include jewellery items</label>
           <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-recv" type="checkbox"${p.include_receivables ? ' checked' : ''}> Include family receivables</label>
           <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-inc-pf" type="checkbox"${p.include_pf ? ' checked' : ''}> Include Provident Fund</label>
-          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-ded-lt" type="checkbox"${p.deduct_long_term_debt ? ' checked' : ''}> Deduct long-term home loans</label>
+          <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;"><input id="zk-ded-lt" type="checkbox"${p.deduct_long_term_debt ? ' checked' : ''}> Deduct long-term loans</label>
         </div>
         <div style="font-size:0.69rem;color:var(--text-muted);line-height:1.35;">
-          Let-out properties are exempt on asset value (only accumulated rental cash counts). Deferred Mehr (${esc(p.mehr_tolas ?? 39)} tolas) is earmarked via Ambattur flat. Confirm final ruling with your scholar.
+          Members (${esc(knownOwners.join(', '))}) are detected automatically from your company, holdings &amp; jewellery. Let-out/residential properties are exempt on asset value (only accumulated rental cash counts). ${noteLine}Confirm final ruling with your scholar.
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.25rem;">
+        <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.2rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('zakaath-calc-modal').classList.remove('open')">Close</button>
           <button type="submit" class="btn btn-primary">Save &amp; Recalculate</button>
         </div>
@@ -455,24 +488,17 @@
   window.saveZakaathCalculatorUI = async function (ev) {
     ev.preventDefault();
     const prev = _zkProfileCache || {};
-    const jewelItems = Array.isArray(prev.jewellery_items) && prev.jewellery_items.length
-      ? prev.jewellery_items.slice()
-      : [{ id: 'jewel-saba-22k-zakatable', owner: 'Saba', description: 'Stored gold jewellery (22K)', use_type: 'stored' }];
-    jewelItems[0] = Object.assign({}, jewelItems[0], {
-      weight_grams: Number(document.getElementById('zk-jewel-g').value || 0),
-      purity_karat: Number(document.getElementById('zk-jewel-k').value || 22),
-    });
+    const cleanJewels = _zkJewelDraft.filter((x) => Number(x.weight_grams || 0) > 0);
     const payload = Object.assign({}, prev, {
       enabled: true,
       gold_rate_24k: Number(document.getElementById('zk-gold-rate').value || 10000),
       nisab_gold_grams: Number(document.getElementById('zk-nisab-g').value || 87.48),
       equity_zakatable_pct: Number(document.getElementById('zk-eq-pct').value || 100),
-      ibbu_beneficial_owner: document.getElementById('zk-ibbu-owner').value || 'Ibbu',
       include_personal_jewellery: document.getElementById('zk-inc-jewel').checked,
       include_receivables: document.getElementById('zk-inc-recv').checked,
       include_pf: document.getElementById('zk-inc-pf').checked,
       deduct_long_term_debt: document.getElementById('zk-ded-lt').checked,
-      jewellery_items: jewelItems,
+      jewellery_items: cleanJewels,
     });
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.save_zakaath_profile'), {
@@ -484,6 +510,7 @@
       const j = await r.json();
       if (r.ok && !j.exc && j.message && j.message.ok) {
         _zkProfileCache = j.message.summary.profile;
+        window._zkKnownOwners = j.message.summary.known_owners || window._zkKnownOwners;
         const wrap = document.getElementById('zk-summary-wrap');
         if (wrap) wrap.innerHTML = _renderZakaathSummaryHtml(j.message.summary);
         toast('Zakaath calculator updated', 'success');

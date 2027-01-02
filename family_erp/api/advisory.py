@@ -1575,9 +1575,10 @@ def _default_zakaath_profile():
 		"include_pf": False,
 		"include_receivables": True,
 		"deduct_long_term_debt": False,
-		"ibbu_beneficial_owner": "Faisal",  # "Faisal" (rotating edu fund) or "Ibbu" (gifted outright)
-		"mehr_tolas": 39.0,  # deferred Mehr earmarked via Ambattur flat (non-zakatable asset)
-		"mehr_settlement_note": "Planned settlement via Ambattur flat registration in Saba's name.",
+		"holder_mappings": {},  # optional e.g. {"Ibbu": "Ibbu"} or {"Child": "Parent"}
+		"ibbu_beneficial_owner": "",  # legacy alias mapped into holder_mappings["Ibbu"] if set
+		"mehr_tolas": 0.0,  # optional memo note (e.g. deferred Mehr)
+		"mehr_settlement_note": "",
 		"jewellery_items": [],
 	}
 
@@ -1585,31 +1586,77 @@ def _default_zakaath_profile():
 def _load_zakaath_profile(company):
 	raw = frappe.db.get_default(_zakaath_key(company)) or ""
 	base = _default_zakaath_profile()
-	if not raw:
-		return base
-	try:
-		parsed = json.loads(raw)
-		if isinstance(parsed, dict):
-			base.update({k: v for k, v in parsed.items() if k in base})
-	except Exception:
-		pass
+	if raw:
+		try:
+			parsed = json.loads(raw)
+			if isinstance(parsed, dict):
+				base.update({k: v for k, v in parsed.items() if k in base})
+		except Exception:
+			pass
 	if not isinstance(base.get("jewellery_items"), list):
 		base["jewellery_items"] = []
+	if not isinstance(base.get("holder_mappings"), dict):
+		base["holder_mappings"] = {}
+	# Preserve legacy ibbu_beneficial_owner smoothly
+	if base.get("ibbu_beneficial_owner") and "Ibbu" not in base["holder_mappings"]:
+		base["holder_mappings"]["Ibbu"] = str(base["ibbu_beneficial_owner"]).strip()
 	base["gold_rate_24k"] = max(1.0, flt(base.get("gold_rate_24k") or 10000.0))
 	base["nisab_gold_grams"] = max(1.0, flt(base.get("nisab_gold_grams") or 87.48))
 	base["equity_zakatable_pct"] = max(0.0, min(100.0, flt(base.get("equity_zakatable_pct") if base.get("equity_zakatable_pct") is not None else 100.0)))
-	if base.get("ibbu_beneficial_owner") not in ("Faisal", "Ibbu", "Saba"):
-		base["ibbu_beneficial_owner"] = "Faisal"
 	return base
 
 
-def _zakaath_owner_from_account(account_name, ibbu_owner="Faisal"):
+def _discover_zakaath_members(company, holdings, prof):
+	"""Return (primary_owner, known_owners_list) dynamically from company, members, holdings & jewellery."""
+	primary = str(company or "Primary").replace(" Household", "").strip() or "Primary"
+	known = [primary]
+
+	def _add_name(nm):
+		n = str(nm or "").strip()
+		if n and n not in known and len(n) <= 32:
+			known.append(n)
+
+	# 1. Family Group Member display names linked to this company (first word)
+	try:
+		for r in frappe.db.sql(
+			"""SELECT display_name FROM `tabFamily Group Member`
+			   WHERE company = %s AND display_name IS NOT NULL AND display_name != ''""",
+			(company,),
+			as_dict=True,
+		):
+			first = str(r.display_name).strip().split()[0]
+			if first and first.lower() not in ("family", "member", "admin"):
+				_add_name(first)
+	except Exception:
+		pass
+
+	# 2. Holdings holder tags
+	for h in holdings or []:
+		if isinstance(h, dict) and h.get("holder"):
+			_add_name(h.get("holder"))
+
+	# 3. Jewellery item owners & holder mappings
+	for item in prof.get("jewellery_items") or []:
+		if isinstance(item, dict) and item.get("owner"):
+			_add_name(item.get("owner"))
+	for k, v in (prof.get("holder_mappings") or {}).items():
+		_add_name(k)
+		_add_name(v)
+
+	return primary, known
+
+
+def _zakaath_owner_from_account(account_name, primary, known_owners, holder_mappings):
 	al = str(account_name or "").lower()
-	if "saba" in al and "saba abba" not in al and "saba ammi" not in al:
-		return "Saba"
-	if "ibbu" in al:
-		return ibbu_owner
-	return "Faisal"
+	# Skip parent/in-law loan/contact labels that happen to contain a member's name
+	if any(skip in al for skip in ("abba", "ammi", "loan -", "due from", "due to")):
+		return primary
+	# Check longest owner names first (excluding primary so specific names win)
+	for owner in sorted((o for o in known_owners if o != primary), key=len, reverse=True):
+		ol = owner.lower()
+		if len(ol) >= 3 and re.search(rf"\b{re.escape(ol)}\b", al):
+			return str((holder_mappings or {}).get(owner) or owner).strip() or primary
+	return primary
 
 
 def _compute_zakaath_summary(company, fy_label=None):
@@ -1625,7 +1672,18 @@ def _compute_zakaath_summary(company, fy_label=None):
 	gold_24k = flt(prof["gold_rate_24k"])
 	nisab_val = round(flt(prof["nisab_gold_grams"]) * gold_24k, 2)
 	eq_pct = flt(prof["equity_zakatable_pct"]) / 100.0
-	ibbu_owner = prof.get("ibbu_beneficial_owner") or "Faisal"
+	holder_mappings = prof.get("holder_mappings") or {}
+
+	# Load holdings once so member discovery can use holder tags
+	holdings = []
+	try:
+		raw_h = json.loads(frappe.db.get_default(f"family_holdings::{company}") or "[]")
+		if isinstance(raw_h, list):
+			holdings = raw_h
+	except Exception:
+		holdings = []
+
+	primary, known_owners = _discover_zakaath_members(company, holdings, prof)
 
 	def _blank_bucket():
 		return {
@@ -1643,11 +1701,9 @@ def _compute_zakaath_summary(company, fy_label=None):
 			"lt_liab": 0.0,
 		}
 
-	buckets = {"Faisal": _blank_bucket(), "Saba": _blank_bucket()}
-	if ibbu_owner == "Ibbu":
-		buckets["Ibbu"] = _blank_bucket()
+	buckets = {primary: _blank_bucket()}
 
-	# 1. Liquid cash, bank accounts & wallets (split per owner)
+	# 1. Liquid cash, bank accounts & wallets (split dynamically per owner)
 	for r in frappe.db.sql(
 		"""SELECT g.account, COALESCE(SUM(g.debit - g.credit), 0) AS bal
 		   FROM `tabGL Entry` g
@@ -1660,26 +1716,18 @@ def _compute_zakaath_summary(company, fy_label=None):
 		(company,),
 		as_dict=True,
 	):
-		b = buckets.setdefault(_zakaath_owner_from_account(r.account, ibbu_owner), _blank_bucket())
-		b["liquid"] += flt(r.bal)
+		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+		buckets.setdefault(owner, _blank_bucket())["liquid"] += flt(r.bal)
 
-	# 2. Investments from live holdings JSON (split by holder; Ibbu mapped to ibbu_owner)
-	holdings = []
-	try:
-		raw_h = json.loads(frappe.db.get_default(f"family_holdings::{company}") or "[]")
-		if isinstance(raw_h, list):
-			holdings = raw_h
-	except Exception:
-		holdings = []
-
+	# 2. Investments from live holdings JSON (split dynamically by holder)
 	for h in holdings:
 		if not isinstance(h, dict):
 			continue
 		val = max(0.0, flt(h.get("current_value") or h.get("cost_basis")))
 		nm = str(h.get("name") or "").lower()
 		ac = str(h.get("asset_class") or "").lower()
-		raw_holder = str(h.get("holder") or "Faisal").strip()
-		owner = ibbu_owner if raw_holder == "Ibbu" else ("Saba" if raw_holder == "Saba" else "Faisal")
+		raw_holder = str(h.get("holder") or primary).strip() or primary
+		owner = str(holder_mappings.get(raw_holder) or raw_holder).strip() or primary
 		b = buckets.setdefault(owner, _blank_bucket())
 		if "gold" in nm or "gold" in ac or "g etf" in nm:
 			b["gold_coins"] += val
@@ -1701,8 +1749,8 @@ def _compute_zakaath_summary(company, fy_label=None):
 			(company,),
 			as_dict=True,
 		):
-			b = buckets.setdefault(_zakaath_owner_from_account(r.account, ibbu_owner), _blank_bucket())
-			b["arb_debt"] += max(0.0, flt(r.bal))
+			owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+			buckets.setdefault(owner, _blank_bucket())["arb_debt"] += max(0.0, flt(r.bal))
 
 	# Add GL Gold Coins per owner
 	for r in frappe.db.sql(
@@ -1714,10 +1762,10 @@ def _compute_zakaath_summary(company, fy_label=None):
 		(company,),
 		as_dict=True,
 	):
-		b = buckets.setdefault(_zakaath_owner_from_account(r.account, ibbu_owner), _blank_bucket())
-		b["gold_coins"] += max(0.0, flt(r.bal))
+		owner = _zakaath_owner_from_account(r.account, primary, known_owners, holder_mappings)
+		buckets.setdefault(owner, _blank_bucket())["gold_coins"] += max(0.0, flt(r.bal))
 
-	# 3. Optional Provident Fund (Faisal)
+	# 3. Optional Provident Fund (primary owner)
 	if prof.get("include_pf"):
 		pf_bal = max(
 			0.0,
@@ -1732,9 +1780,9 @@ def _compute_zakaath_summary(company, fy_label=None):
 				2,
 			),
 		)
-		buckets["Faisal"]["pf_included"] += pf_bal
+		buckets[primary]["pf_included"] += pf_bal
 
-	# 4. Optional Family Receivables (net recoverable -> Faisal)
+	# 4. Optional Family Receivables (net recoverable -> primary owner)
 	if prof.get("include_receivables"):
 		recv_bal = max(
 			0.0,
@@ -1750,7 +1798,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 				2,
 			),
 		)
-		buckets["Faisal"]["receivables"] += recv_bal
+		buckets[primary]["receivables"] += recv_bal
 
 	# 5. Personal Jewellery Memo Items (split by item owner)
 	for item in prof.get("jewellery_items") or []:
@@ -1758,7 +1806,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 			continue
 		wt = max(0.0, flt(item.get("weight_grams")))
 		karat = max(1.0, min(24.0, flt(item.get("purity_karat") or 22.0)))
-		owner = str(item.get("owner") or "Saba").strip() or "Saba"
+		owner = str(item.get("owner") or primary).strip() or primary
 		b = buckets.setdefault(owner, _blank_bucket())
 		pure_g = wt * (karat / 24.0)
 		val = pure_g * gold_24k
@@ -1767,7 +1815,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 		if prof.get("include_personal_jewellery"):
 			b["jewellery_included"] += val
 
-	# 6. Deductible Liabilities (Credit Cards -> Faisal by default; optional long-term loans)
+	# 6. Deductible Liabilities (Credit Cards -> primary; optional long-term loans)
 	cc_bal = max(
 		0.0,
 		flt(
@@ -1782,7 +1830,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 			2,
 		),
 	)
-	buckets["Faisal"]["cc_liab"] += cc_bal
+	buckets[primary]["cc_liab"] += cc_bal
 	if prof.get("deduct_long_term_debt"):
 		lt_bal = max(
 			0.0,
@@ -1798,9 +1846,9 @@ def _compute_zakaath_summary(company, fy_label=None):
 				2,
 			),
 		)
-		buckets["Faisal"]["lt_liab"] += lt_bal
+		buckets[primary]["lt_liab"] += lt_bal
 
-	# Finalize per-person summary
+	# Finalize per-person summary (drop empty buckets except primary)
 	by_person = {}
 	tot_gross = tot_liab = tot_net = tot_due = 0.0
 	for owner, b in buckets.items():
@@ -1826,6 +1874,8 @@ def _compute_zakaath_summary(company, fy_label=None):
 		net = round(max(0.0, gross - d_liab), 2)
 		meets = net >= nisab_val
 		due = round(net * 0.025, 2) if meets else 0.0
+		if owner != primary and gross <= 0 and b["jewellery_value"] <= 0:
+			continue
 		b.update({
 			"gross_zakatable": gross,
 			"deductible_liab": d_liab,
@@ -1858,6 +1908,8 @@ def _compute_zakaath_summary(company, fy_label=None):
 
 	return {
 		"fy": fy_lbl,
+		"primary_owner": primary,
+		"known_owners": known_owners,
 		"profile": prof,
 		"nisab_value": nisab_val,
 		"by_person": by_person,
@@ -1913,18 +1965,21 @@ def _add_zakaath_advisory(cards, company, fy_label):
 		})
 
 	owner_summary = " · ".join(f"{o}: ₹{b['zakaath_due']:,.0f}" for o, b in s["by_person"].items() if b["zakaath_due"] > 0)
-	mehr_note = (
-		f" Deferred Mehr ({flt(prof.get('mehr_tolas')):g} tolas gold) earmarked for Ambattur flat is not deducted from cash."
-		if flt(prof.get("mehr_tolas")) > 0
-		else ""
-	)
+	mehr_txt = f" Deferred Mehr ({flt(prof.get('mehr_tolas')):g} tolas gold) noted." if flt(prof.get("mehr_tolas")) > 0 else ""
+	guide_parts = [
+		"Per-person Zakaath calculation built automatically from your GL, holdings, and memo jewellery.",
+		"Let-out/residential properties are exempt on asset value (only accumulated rental cash counts).",
+	]
+	if prof.get("mehr_settlement_note"):
+		guide_parts.append(f"Deferred Mehr: {prof.get('mehr_settlement_note')}")
+	guide_parts.append("Confirm final ruling with your scholar.")
 	_add(
 		cards,
 		f"zakaath_advisor_{fy_label}",
 		"info" if s["remaining_due"] <= 0 else "warn",
 		"Zakaath",
 		f"Zakaath ({fy_label}): ₹{s['remaining_due']:,.0f} remaining ({owner_summary})" if s["remaining_due"] > 0 else f"Zakaath ({fy_label}): Paid in full",
-		f"Combined Zakaath due @ 2.5%: ₹{s['zakaath_due']:,.0f} (Nisab: ₹{s['nisab_value']:,.0f} each) · Paid in {fy_label}: ₹{s['paid_fy']:,.0f}. Groww Ibbu counted under {prof.get('ibbu_beneficial_owner')}.{mehr_note}",
+		f"Combined Zakaath due @ 2.5%: ₹{s['zakaath_due']:,.0f} (Nisab: ₹{s['nisab_value']:,.0f} each) · Paid in {fy_label}: ₹{s['paid_fy']:,.0f}.{mehr_txt}",
 		action_label="Review Zakaath",
 		tab="accounts",
 		subtab="accounts-holdings",
@@ -1934,11 +1989,7 @@ def _add_zakaath_advisory(cards, company, fy_label):
 			"columns": ["Component", "Owner", "Amount", "Rule", "Rate / Note"],
 			"rows": rows,
 			"total_value": s["net_zakatable"],
-			"guide": (
-				f"Per-person Zakaath calculation. Groww Ibbu (rotating education fund) is attributed to {prof.get('ibbu_beneficial_owner')}. "
-				"Let-out properties are exempt on asset value (only accumulated rent cash counts). "
-				f"Deferred Mehr: {prof.get('mehr_settlement_note') or 'Confirm with scholar.'}"
-			),
+			"guide": " ".join(guide_parts),
 		},
 	)
 
