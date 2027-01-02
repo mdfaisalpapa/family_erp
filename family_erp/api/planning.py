@@ -546,12 +546,21 @@ def build_liquid_cashflow_events(company, forecast_end_d, monthly_expense=0.0, i
 		],
 		ignore_permissions=True,
 	)
+	cc_accounts = set(
+		frappe.db.sql_list(
+			"""SELECT name FROM `tabAccount`
+			   WHERE company = %s AND is_group = 0
+			     AND (account_type = 'Credit Card' OR parent_account LIKE 'Credit Cards%%')""",
+			(company,),
+		)
+	)
 	for r in rules:
 		from_liq = r.from_account in liquid_accounts
 		to_liq = (r.to_account in liquid_accounts) if r.to_account else False
+		is_cc_expense = (r.tx_type or "") == "Expense" and (r.from_account in cc_accounts)
 		if from_liq and to_liq:
 			continue
-		if not from_liq and not to_liq:
+		if not from_liq and not to_liq and not is_cc_expense:
 			continue
 		is_family_inflow = (
 			(r.tx_type or "") == "Family"
