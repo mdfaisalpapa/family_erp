@@ -1582,6 +1582,137 @@ def _save_jewellery_meta(company, data):
 	frappe.db.set_default(_jewel_meta_key(company), json.dumps(data or {}))
 
 
+def _jewel_tx_log_key(company):
+	return f"family_jewellery_tx_log::{company}"
+
+
+def _load_jewellery_tx_log(company):
+	raw = frappe.db.get_default(_jewel_tx_log_key(company)) or "{}"
+	try:
+		data = json.loads(raw)
+		return data if isinstance(data, dict) else {}
+	except Exception:
+		return {}
+
+
+def _save_jewellery_tx_log(company, data):
+	frappe.db.set_default(_jewel_tx_log_key(company), json.dumps(data or {}))
+
+
+def recompute_jewellery_account_weights(company, account=None):
+	"""Recompute total_grams & exempt_grams from active (submitted) entries in family_jewellery_tx_log."""
+	tx_log = _load_jewellery_tx_log(company)
+	jmeta = _load_jewellery_meta(company)
+	if not tx_log:
+		return jmeta
+
+	# Prune cancelled/deleted vouchers and group active entries by account
+	active_by_acc = {}
+	dirty_log = False
+	for vno, entry in list(tx_log.items()):
+		if not isinstance(entry, dict):
+			tx_log.pop(vno, None)
+			dirty_log = True
+			continue
+		acc = str(entry.get("account") or "").strip()
+		if not acc:
+			continue
+		is_manual_adj = str(vno).startswith("JADJ-")
+		if not is_manual_adj:
+			docstatus = frappe.db.get_value("Journal Entry", vno, "docstatus")
+			if docstatus != 1:
+				tx_log.pop(vno, None)
+				dirty_log = True
+				continue
+		active_by_acc.setdefault(acc, []).append((str(entry.get("posting_date") or ""), vno, entry))
+
+	if dirty_log:
+		_save_jewellery_tx_log(company, tx_log)
+
+	target_accs = [account] if account else list(set(list(active_by_acc.keys()) + list(jmeta.keys())))
+	dirty_meta = False
+	for acc in target_accs:
+		if not acc or acc not in jmeta:
+			continue
+		entries = active_by_acc.get(acc)
+		if not entries:
+			continue
+		entries.sort(key=lambda t: (t[0], t[1]))
+		tot_g = 0.0
+		ex_g = 0.0
+		for _, _, e in entries:
+			act = str(e.get("action") or "buy").lower()
+			wt = max(0.0, flt(e.get("grams")))
+			ex_delta = flt(e.get("exempt_grams")) if "exempt_grams" in e and e.get("exempt_grams") is not None else (wt if cint(e.get("is_exempt_wear")) else 0.0)
+			if act in ("opening", "buy", "adjust"):
+				tot_g += wt
+				ex_g += max(0.0, ex_delta)
+			elif act == "sell":
+				tot_g = max(0.0, tot_g - wt)
+				ex_g = max(0.0, ex_g - max(0.0, ex_delta))
+		ex_g = min(tot_g, ex_g)
+		cur = dict(jmeta.get(acc) or {})
+		cur["total_grams"] = round(tot_g, 2)
+		cur["exempt_grams"] = round(ex_g, 2)
+		jmeta[acc] = cur
+		dirty_meta = True
+
+	if dirty_meta:
+		_save_jewellery_meta(company, jmeta)
+	return jmeta
+
+
+def on_je_cancel_sync_jewellery(doc, method=None):
+	"""Hook called on Journal Entry on_cancel to keep jewellery grams in sync."""
+	try:
+		company = doc.company
+		if not company:
+			return
+		tx_log = _load_jewellery_tx_log(company)
+		if doc.name not in tx_log:
+			return
+		acc = tx_log[doc.name].get("account")
+		recompute_jewellery_account_weights(company, account=acc)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "Jewellery JE cancel sync failed")
+
+
+@frappe.whitelist()
+def get_jewellery_accounts_list():
+	company, _can_write = _resolve_portal_company()
+	jmeta = _load_jewellery_meta(company)
+	accounts = [k for k, v in jmeta.items() if isinstance(v, dict) and v.get("is_jewellery")]
+	return {"ok": True, "accounts": accounts}
+
+
+@frappe.whitelist()
+def get_jewellery_tx_history(account):
+	company, _can_write = _resolve_portal_company()
+	acc_name = str(account or "").strip()
+	tx_log = _load_jewellery_tx_log(company)
+	items = []
+	for vno, e in tx_log.items():
+		if not isinstance(e, dict) or e.get("account") != acc_name:
+			continue
+		if not str(vno).startswith("JADJ-"):
+			if frappe.db.get_value("Journal Entry", vno, "docstatus") != 1:
+				continue
+		items.append({"voucher_no": vno, **e})
+	items.sort(key=lambda x: (str(x.get("posting_date") or ""), str(x.get("voucher_no") or "")), reverse=True)
+	return {"ok": True, "transactions": items}
+
+
+@frappe.whitelist()
+def get_jewellery_tx_detail(voucher_no):
+	company, _can_write = _resolve_portal_company()
+	vno = str(voucher_no or "").strip()
+	tx_log = _load_jewellery_tx_log(company)
+	entry = tx_log.get(vno)
+	if not entry:
+		return {"ok": False}
+	return {"ok": True, "voucher_no": vno, "entry": entry}
+
+
 @frappe.whitelist()
 def fetch_metal_market_rates(force=0):
 	"""Fetch live Gold (24K) and Silver (999) INR/gram rates from Yahoo Finance (cached 12h)."""
@@ -2485,8 +2616,9 @@ def record_jewellery_transaction(
 	is_exempt_wear=0,
 	split_making_charges=1,
 	note="",
+	edit_voucher_no=None,
 ):
-	"""Record a Jewellery Buy / Sell / Adjust transaction in weight, purity & selling deduction %."""
+	"""Record (or edit) a Jewellery Buy / Sell / Adjust transaction in weight, purity & selling deduction %."""
 	company, can_write = _resolve_portal_company()
 	if not can_write:
 		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
@@ -2495,7 +2627,7 @@ def record_jewellery_transaction(
 		frappe.throw(_("Invalid jewellery account."))
 
 	act = str(action or "buy").strip().lower()
-	if act not in ("buy", "sell", "adjust"):
+	if act not in ("buy", "sell", "adjust", "opening"):
 		frappe.throw(_("Action must be buy, sell, or adjust."))
 
 	wt = max(0.0, flt(grams))
@@ -2513,6 +2645,19 @@ def record_jewellery_transaction(
 	else:
 		purity_factor = (karat / 1000.0) if karat > 24 else (karat / 24.0)
 
+	# If editing an existing voucher, cancel/remove the previous entry first
+	edit_vno = str(edit_voucher_no or "").strip()
+	tx_log = _load_jewellery_tx_log(company)
+	if edit_vno:
+		if not edit_vno.startswith("JADJ-") and frappe.db.exists("Journal Entry", edit_vno):
+			old_je = frappe.get_doc("Journal Entry", edit_vno)
+			if old_je.company != company:
+				frappe.throw(_("Permission denied."), frappe.PermissionError)
+			if old_je.docstatus == 1:
+				old_je.flags.ignore_permissions = True
+				old_je.cancel()
+		tx_log.pop(edit_vno, None)
+
 	rates = fetch_metal_market_rates(force=0)
 	rate_per_g = flt(rates.get("gold_24k") or 10000.0) if metal == "Gold" else flt(rates.get("silver_999") or 128.0)
 	ded_pct = max(0.0, min(50.0, flt(selling_deduction_pct or 0.0)))
@@ -2520,6 +2665,7 @@ def record_jewellery_transaction(
 	net_expected = round(gross_val * max(0.0, 1.0 - ded_pct / 100.0), 2)
 	pdate = str(posting_date or frappe.utils.today())[:10]
 	voucher_no = None
+	saved_cash = 0.0
 
 	if act in ("buy", "sell"):
 		c_acc = str(counter_account or "").strip()
@@ -2532,6 +2678,7 @@ def record_jewellery_transaction(
 		je_rows = []
 		if act == "buy":
 			total_paid = round(max(0.0, flt(cash_amount if cash_amount not in (None, "") else gross_val)), 2)
+			saved_cash = total_paid
 			if total_paid <= 0:
 				frappe.throw(_("Total paid amount must be greater than zero."))
 			if cint(split_making_charges) and exp_acc and total_paid > gross_val + 0.5:
@@ -2545,6 +2692,7 @@ def record_jewellery_transaction(
 			remark = f"Jewellery BUY: {wt:g}g {metal} ({karat:g}) @ Rs {rate_per_g:.2f}/g = Rs {gross_val:,.2f} (paid Rs {total_paid:,.2f}). {note}".strip()
 		else:
 			received = round(max(0.0, flt(cash_amount if cash_amount not in (None, "") else net_expected)), 2)
+			saved_cash = received
 			if received <= 0:
 				frappe.throw(_("Amount received must be greater than zero."))
 			if received < gross_val - 0.5 and exp_acc:
@@ -2574,31 +2722,30 @@ def record_jewellery_transaction(
 		je.insert(ignore_permissions=True)
 		je.submit()
 		voucher_no = je.name
-
-	# Update weight metadata on the Jewellery account
-	jmeta = _load_jewellery_meta(company)
-	cur = dict(jmeta.get(acc_name) or {"is_jewellery": True, "metal": metal, "total_grams": 0.0, "exempt_grams": 0.0, "purity_karat": karat, "selling_deduction_pct": ded_pct})
-	cur_tot = max(0.0, flt(cur.get("total_grams") or 0.0))
-	cur_ex = max(0.0, flt(cur.get("exempt_grams") or 0.0))
-	if act == "buy":
-		new_tot = cur_tot + wt
-		new_ex = cur_ex + (wt if cint(is_exempt_wear) else 0.0)
-	elif act == "sell":
-		new_tot = max(0.0, cur_tot - wt)
-		new_ex = max(0.0, cur_ex - (wt if cint(is_exempt_wear) else 0.0))
 	else:
-		# adjust: add/move weight directly (if is_exempt_wear=1 marks those grams exempt)
-		new_tot = cur_tot + wt
-		new_ex = cur_ex + (wt if cint(is_exempt_wear) else 0.0)
-	new_ex = min(new_tot, new_ex)
-	cur.update({
-		"is_jewellery": True,
+		import time as _time
+		voucher_no = f"JADJ-{int(_time.time() * 1000)}"
+
+	# Save structured transaction log entry and recompute account weights from active history
+	tx_log[voucher_no] = {
+		"account": acc_name,
+		"action": act,
+		"posting_date": pdate,
 		"metal": metal,
-		"total_grams": round(new_tot, 2),
-		"exempt_grams": round(new_ex, 2),
+		"grams": round(wt, 2),
+		"exempt_grams": round(wt if cint(is_exempt_wear) else 0.0, 2),
 		"purity_karat": round(karat, 1),
 		"selling_deduction_pct": round(ded_pct, 2),
-	})
+		"counter_account": str(counter_account or "").strip(),
+		"cash_amount": saved_cash,
+		"split_making_charges": cint(split_making_charges),
+		"is_exempt_wear": cint(is_exempt_wear),
+		"note": (note or "").strip()[:240],
+	}
+	_save_jewellery_tx_log(company, tx_log)
+	jmeta = recompute_jewellery_account_weights(company, account=acc_name)
+	cur = dict(jmeta.get(acc_name) or {})
+	cur.update({"is_jewellery": True, "metal": metal, "purity_karat": round(karat, 1), "selling_deduction_pct": round(ded_pct, 2)})
 	jmeta[acc_name] = cur
 	_save_jewellery_meta(company, jmeta)
 	frappe.db.commit()

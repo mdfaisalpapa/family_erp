@@ -749,9 +749,13 @@
             <button type="submit" class="btn btn-primary">Save Account</button>
           </div>
         </div>
+        ${isJewel ? `<div id="ea-jewel-history" style="border-top:1px solid var(--border-color);padding-top:0.5rem;margin-top:0.2rem;font-size:0.74rem;color:var(--text-muted);">Loading jewellery transactions...</div>` : ''}
       </form>
     </div>`;
     modal.classList.add('open');
+    if (isJewel) {
+      window._loadJewelHistoryInModal(a.name);
+    }
   };
 
   window.saveEditAccountUI = async function (ev) {
@@ -796,6 +800,45 @@
 
   // ===== Dedicated Jewellery Transaction Modal (Buy / Sell / Adjust by weight, purity & selling deduction %) =====
   let _jtxRates = { gold_24k: 10000, silver_999: 128 };
+  window._jewelleryAccountSet = window._jewelleryAccountSet || new Set();
+
+  window.refreshJewelleryAccountSet = async function () {
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_jewellery_accounts_list'), { credentials: 'same-origin' });
+      const j = await r.json();
+      if (r.ok && j.message && Array.isArray(j.message.accounts)) {
+        window._jewelleryAccountSet = new Set(j.message.accounts);
+      }
+    } catch (_) {}
+  };
+
+  window._loadJewelHistoryInModal = async function (accountName) {
+    const el = document.getElementById('ea-jewel-history');
+    if (!el) return;
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.get_jewellery_tx_history?account=' + encodeURIComponent(accountName)), { credentials: 'same-origin' });
+      const j = await r.json();
+      const rows = (r.ok && j.message && Array.isArray(j.message.transactions)) ? j.message.transactions : [];
+      if (!rows.length) {
+        el.innerHTML = '<div style="color:var(--text-muted);">No tracked jewellery entries yet.</div>';
+        return;
+      }
+      el.innerHTML = `<div style="font-weight:600;color:var(--text-main);margin-bottom:0.25rem;">Jewellery Entries (${rows.length})</div>` +
+        rows.slice(0, 8).map((tx) => {
+          const sign = tx.action === 'sell' ? '-' : '+';
+          const canEdit = tx.action !== 'opening';
+          return `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.4rem;padding:0.2rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));">
+            <div>
+              <strong style="text-transform:uppercase;font-size:0.68rem;">${esc(tx.action)}</strong> · ${esc(tx.posting_date || '')} · <strong>${sign}${esc(tx.grams)}g</strong> ${esc(tx.metal)} (${esc(tx.purity_karat)}K)
+              ${tx.note ? `<div style="font-size:0.68rem;color:var(--text-muted);">${esc(tx.note)}</div>` : ''}
+            </div>
+            ${canEdit ? `<button type="button" class="btn btn-outline" style="padding:0.1rem 0.38rem;font-size:0.68rem;" onclick="window.openJewelleryTxModal('${escJs(accountName)}', '${escJs(tx.action)}', '${escJs(tx.voucher_no)}')">Edit</button>` : '<span style="font-size:0.66rem;color:var(--text-muted);">Opening</span>'}
+          </div>`;
+        }).join('');
+    } catch (_) {
+      el.innerHTML = '';
+    }
+  };
 
   window._jtxRecalc = function () {
     const act = (document.getElementById('jtx-action') || {}).value || 'buy';
@@ -823,25 +866,43 @@
     if (cashLbl) cashLbl.textContent = act === 'sell' ? 'Amount Received (₹)' : 'Total Paid incl. Making/GST (₹)';
   };
 
-  window.openJewelleryTxModal = async function (accountName) {
+  window.openJewelleryTxModal = async function (accountName, defaultAction, editVoucherNo) {
     if (!accountName) return;
-    let meta = null, opts = null;
+    let meta = null, opts = null, editEntry = null;
     try {
-      const [rm, ro] = await Promise.all([
+      const reqs = [
         fetch(_apiUrl('/api/method/family_erp.api.portal.get_portal_account_meta?account=' + encodeURIComponent(accountName)), { credentials: 'same-origin' }),
         fetch(_apiUrl('/api/method/family_erp.api.portal.get_jewellery_tx_options'), { credentials: 'same-origin' }),
-      ]);
-      const jm = await rm.json();
-      const jo = await ro.json();
-      if (rm.ok && jm.message && jm.message.ok) meta = jm.message;
-      if (ro.ok && jo.message && jo.message.ok) opts = jo.message;
+      ];
+      if (editVoucherNo) {
+        reqs.push(fetch(_apiUrl('/api/method/family_erp.api.portal.get_jewellery_tx_detail?voucher_no=' + encodeURIComponent(editVoucherNo)), { credentials: 'same-origin' }));
+      }
+      const resArr = await Promise.all(reqs);
+      const jm = await resArr[0].json();
+      const jo = await resArr[1].json();
+      if (resArr[0].ok && jm.message && jm.message.ok) meta = jm.message;
+      if (resArr[1].ok && jo.message && jo.message.ok) opts = jo.message;
+      if (resArr[2]) {
+        const jd = await resArr[2].json();
+        if (resArr[2].ok && jd.message && jd.message.ok) editEntry = jd.message.entry;
+      }
     } catch (_) {}
     if (!meta || !opts) { toast('Could not load jewellery transaction options.', 'error'); return; }
     const a = meta.account || {};
     const jm = meta.jewellery_meta || {};
     _jtxRates = opts.rates || _jtxRates;
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const counterOpts = (opts.accounts || []).map((x) => `<option value="${esc(x.name)}">${esc(x.account_name || x.name)}</option>`).join('');
+    const initAct = (editEntry && editEntry.action) || defaultAction || 'buy';
+    const initDate = (editEntry && editEntry.posting_date) || new Date().toISOString().slice(0, 10);
+    const initMetal = (editEntry && editEntry.metal) || jm.metal || 'Gold';
+    const initGrams = editEntry ? (editEntry.grams || '') : '';
+    const initKarat = (editEntry && editEntry.purity_karat) || jm.purity_karat || 22;
+    const initDed = editEntry ? (editEntry.selling_deduction_pct ?? 5) : (jm.selling_deduction_pct ?? 5);
+    const initCounter = (editEntry && editEntry.counter_account) || '';
+    const initCash = editEntry && editEntry.cash_amount ? editEntry.cash_amount : '';
+    const initSplit = editEntry ? Boolean(editEntry.split_making_charges) : true;
+    const initExempt = editEntry ? Boolean(editEntry.is_exempt_wear) : false;
+    const initNote = (editEntry && editEntry.note) || '';
+    const counterOpts = (opts.accounts || []).map((x) => `<option value="${esc(x.name)}"${x.name === initCounter ? ' selected' : ''}>${esc(x.account_name || x.name)}</option>`).join('');
 
     let modal = document.getElementById('jewellery-tx-modal');
     if (!modal) {
@@ -853,32 +914,33 @@
     }
     modal.innerHTML = `<div class="modal-dialog" style="max-width:480px;width:95%;">
       <div class="modal-header">
-        <h3 style="margin:0;">Jewellery Transaction — ${esc(a.account_name || accountName)}</h3>
+        <h3 style="margin:0;">${editVoucherNo ? 'Edit' : 'New'} Jewellery Entry — ${esc(a.account_name || accountName)}</h3>
         <button type="button" class="btn btn-outline" style="padding:0.2rem 0.5rem;" onclick="document.getElementById('jewellery-tx-modal').classList.remove('open')">&times;</button>
       </div>
       <form onsubmit="window.saveJewelleryTxUI(event)" style="display:grid;gap:0.55rem;">
         <input type="hidden" id="jtx-account" value="${esc(accountName)}">
+        <input type="hidden" id="jtx-edit-voucher" value="${esc(editVoucherNo || '')}">
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.45rem;">
-          <div class="form-field" style="margin:0;"><label>Action</label><select id="jtx-action" class="form-control" onchange="window._jtxRecalc()"><option value="buy">Buy Jewellery</option><option value="sell">Sell / Exchange</option><option value="adjust">Gift / Weight Adjust</option></select></div>
-          <div class="form-field" style="margin:0;"><label>Date</label><input id="jtx-date" type="date" class="form-control" value="${esc(todayStr)}" required></div>
+          <div class="form-field" style="margin:0;"><label>Action</label><select id="jtx-action" class="form-control" onchange="window._jtxRecalc()"><option value="buy"${initAct === 'buy' ? ' selected' : ''}>Buy Jewellery</option><option value="sell"${initAct === 'sell' ? ' selected' : ''}>Sell / Exchange</option><option value="adjust"${initAct === 'adjust' ? ' selected' : ''}>Gift / Weight Adjust</option></select></div>
+          <div class="form-field" style="margin:0;"><label>Date</label><input id="jtx-date" type="date" class="form-control" value="${esc(initDate)}" required></div>
         </div>
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
-          <div class="form-field" style="margin:0;"><label>Metal</label><select id="jtx-metal" class="form-control" onchange="window._jtxRecalc()"><option value="Gold"${(jm.metal || 'Gold') === 'Gold' ? ' selected' : ''}>Gold</option><option value="Silver"${jm.metal === 'Silver' ? ' selected' : ''}>Silver</option></select></div>
-          <div class="form-field" style="margin:0;"><label>Weight (g)</label><input id="jtx-grams" type="number" step="0.01" min="0.01" class="form-control" required placeholder="e.g. 20" oninput="window._jtxRecalc()"></div>
-          <div class="form-field" style="margin:0;"><label>Purity (K / 999)</label><input id="jtx-karat" type="number" step="0.5" min="1" max="1000" class="form-control" value="${esc(jm.purity_karat ?? 22)}" oninput="window._jtxRecalc()"></div>
+          <div class="form-field" style="margin:0;"><label>Metal</label><select id="jtx-metal" class="form-control" onchange="window._jtxRecalc()"><option value="Gold"${initMetal === 'Gold' ? ' selected' : ''}>Gold</option><option value="Silver"${initMetal === 'Silver' ? ' selected' : ''}>Silver</option></select></div>
+          <div class="form-field" style="margin:0;"><label>Weight (g)</label><input id="jtx-grams" type="number" step="0.01" min="0.01" class="form-control" required placeholder="e.g. 20" value="${esc(initGrams)}" oninput="window._jtxRecalc()"></div>
+          <div class="form-field" style="margin:0;"><label>Purity (K / 999)</label><input id="jtx-karat" type="number" step="0.5" min="1" max="1000" class="form-control" value="${esc(initKarat)}" oninput="window._jtxRecalc()"></div>
         </div>
-        <div id="jtx-ded-wrap" style="display:none;" class="form-field"><label>Selling Deduction / Wastage (%)</label><input id="jtx-ded" type="number" step="0.5" min="0" max="50" class="form-control" value="${esc(jm.selling_deduction_pct ?? 5)}" oninput="window._jtxRecalc()"></div>
+        <div id="jtx-ded-wrap" style="display:none;" class="form-field"><label>Selling Deduction / Wastage (%)</label><input id="jtx-ded" type="number" step="0.5" min="0" max="50" class="form-control" value="${esc(initDed)}" oninput="window._jtxRecalc()"></div>
         <div id="jtx-preview" style="font-size:0.74rem;padding:0.38rem 0.55rem;border-radius:6px;background:var(--bg-muted,#f8fafc);border:1px solid var(--border-color);color:var(--text-main);"></div>
         <div id="jtx-cash-wrap" style="display:grid;grid-template-columns:1fr 1fr;gap:0.45rem;">
           <div class="form-field" style="margin:0;"><label>Bank / Card Account</label><select id="jtx-counter" class="form-control">${counterOpts}</select></div>
-          <div class="form-field" style="margin:0;"><label id="jtx-cash-label">Total Paid incl. Making/GST (₹)</label><input id="jtx-cash" type="number" step="1" min="0" class="form-control" placeholder="Blank = live metal value"></div>
+          <div class="form-field" style="margin:0;"><label id="jtx-cash-label">Total Paid incl. Making/GST (₹)</label><input id="jtx-cash" type="number" step="1" min="0" class="form-control" value="${esc(initCash)}" placeholder="Blank = live metal value"></div>
         </div>
-        <label id="jtx-split-wrap" style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;cursor:pointer;"><input id="jtx-split" type="checkbox" checked> Book making charges &amp; GST above metal value as expense</label>
-        <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;cursor:pointer;"><input id="jtx-exempt" type="checkbox"> Mark these grams as regular / exempt wear</label>
-        <div class="form-field" style="margin:0;"><label>Note (optional)</label><input id="jtx-note" type="text" class="form-control" placeholder="e.g. Necklace from Malabar / exchange"></div>
+        <label id="jtx-split-wrap" style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;cursor:pointer;"><input id="jtx-split" type="checkbox"${initSplit ? ' checked' : ''}> Book making charges &amp; GST above metal value as expense</label>
+        <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;cursor:pointer;"><input id="jtx-exempt" type="checkbox"${initExempt ? ' checked' : ''}> Mark these grams as regular / exempt wear</label>
+        <div class="form-field" style="margin:0;"><label>Note (optional)</label><input id="jtx-note" type="text" class="form-control" value="${esc(initNote)}" placeholder="e.g. Necklace from Malabar / exchange"></div>
         <div style="display:flex;justify-content:flex-end;gap:0.45rem;margin-top:0.2rem;">
           <button type="button" class="btn btn-outline" onclick="document.getElementById('jewellery-tx-modal').classList.remove('open')">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Transaction</button>
+          <button type="submit" class="btn btn-primary">${editVoucherNo ? 'Update Entry' : 'Save Transaction'}</button>
         </div>
       </form>
     </div>`;
@@ -888,6 +950,7 @@
 
   window.saveJewelleryTxUI = async function (ev) {
     ev.preventDefault();
+    const editVoucher = (document.getElementById('jtx-edit-voucher') || {}).value || '';
     const payload = {
       account: document.getElementById('jtx-account').value,
       action: document.getElementById('jtx-action').value,
@@ -901,6 +964,7 @@
       split_making_charges: (document.getElementById('jtx-split') || {}).checked ? 1 : 0,
       is_exempt_wear: (document.getElementById('jtx-exempt') || {}).checked ? 1 : 0,
       note: (document.getElementById('jtx-note') || {}).value || '',
+      edit_voucher_no: editVoucher || '',
     };
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.record_jewellery_transaction'), {
@@ -912,9 +976,13 @@
       const j = await r.json();
       if (r.ok && !j.exc && j.message && j.message.ok) {
         document.getElementById('jewellery-tx-modal').classList.remove('open');
-        toast(`Jewellery ${payload.action} saved (${payload.grams}g ${payload.metal})`, 'success');
+        toast(`Jewellery ${editVoucher ? 'updated' : payload.action + ' saved'} (${payload.grams}g ${payload.metal})`, 'success');
+        if (typeof window.refreshJewelleryAccountSet === 'function') window.refreshJewelleryAccountSet();
         if (typeof window.loadAccountsOverview === 'function') window.loadAccountsOverview();
         if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories();
+        if (document.getElementById('edit-account-modal')?.classList.contains('open') && typeof window._loadJewelHistoryInModal === 'function') {
+          window._loadJewelHistoryInModal(payload.account);
+        }
         if (document.getElementById('zakaath-calc-modal')?.classList.contains('open') && typeof window.openZakaathCalculator === 'function') {
           window.openZakaathCalculator();
         }
@@ -931,6 +999,9 @@
   };
 
   document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(() => { if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories(); }, 250);
+    setTimeout(() => {
+      if (typeof window.loadHomeAdvisories === 'function') window.loadHomeAdvisories();
+      if (typeof window.refreshJewelleryAccountSet === 'function') window.refreshJewelleryAccountSet();
+    }, 250);
   });
 })();

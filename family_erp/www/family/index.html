@@ -8788,6 +8788,14 @@ function _hasRuleForLog(log) {
     }
 
     function onNewTxAccountChange(side) {
+      const picked = side === 'from'
+        ? (document.getElementById('tx-from-account')?.value || '')
+        : (document.getElementById('tx-to-account')?.value || '');
+      if (picked && window._jewelleryAccountSet && window._jewelleryAccountSet.has(picked) && typeof window.openJewelleryTxModal === 'function') {
+        document.getElementById('new-tx-modal')?.classList.remove('open');
+        window.openJewelleryTxModal(picked, side === 'from' ? 'sell' : 'buy');
+        return;
+      }
       if (modalTxType === 'Family') return;
       const fromVal = document.getElementById('tx-from-account')?.value || '';
       const toVal = document.getElementById('tx-to-account')?.value || '';
@@ -13941,7 +13949,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=18"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=19"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
 </body>

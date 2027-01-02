@@ -183,7 +183,10 @@ doc_events = {
 			"family_erp.api.automation_rules.apply_automation_rules_to_je",
 			"family_erp.utils.ledger_events.on_ledger_doc_change",
 		],
-		"on_cancel": "family_erp.utils.ledger_events.on_ledger_doc_change",
+		"on_cancel": [
+			"family_erp.utils.ledger_events.on_ledger_doc_change",
+			"family_erp.api.advisory.on_je_cancel_sync_jewellery",
+		],
 	},
 	"Family Transaction": {
 		"on_submit": "family_erp.utils.ledger_events.on_ledger_doc_change",
