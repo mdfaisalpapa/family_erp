@@ -2433,3 +2433,181 @@ def update_portal_account(
 
 	frappe.db.commit()
 	return {"ok": True, "account": final_name}
+
+
+def _find_default_pnl_account(company, root_type, preferred_keywords):
+	rows = frappe.db.sql(
+		"""SELECT name, account_name FROM `tabAccount`
+		   WHERE company = %s AND is_group = 0 AND disabled = 0 AND root_type = %s
+		   ORDER BY account_name ASC""",
+		(company, root_type),
+		as_dict=True,
+	)
+	for kw in preferred_keywords:
+		for r in rows:
+			if kw in (r.account_name or "").lower():
+				return r.name
+	return rows[0].name if rows else None
+
+
+@frappe.whitelist()
+def get_jewellery_tx_options():
+	company, can_write = _resolve_portal_company()
+	accts = frappe.db.sql(
+		"""SELECT name, account_name, parent_account, account_type
+		   FROM `tabAccount`
+		   WHERE company = %s AND is_group = 0 AND disabled = 0
+		     AND (
+		       account_type IN ('Bank', 'Cash', 'Credit Card')
+		       OR parent_account LIKE 'Bank Accounts%%'
+		       OR parent_account LIKE 'Cash In Hand%%'
+		       OR parent_account LIKE 'Credit Cards%%'
+		     )
+		   ORDER BY account_name ASC""",
+		(company,),
+		as_dict=True,
+	)
+	rates = fetch_metal_market_rates(force=0)
+	return {"ok": True, "can_write": can_write, "accounts": accts, "rates": rates}
+
+
+@frappe.whitelist(methods=["POST"])
+def record_jewellery_transaction(
+	account,
+	action="buy",
+	posting_date=None,
+	metal="Gold",
+	grams=0,
+	purity_karat=22,
+	selling_deduction_pct=0,
+	counter_account=None,
+	cash_amount=None,
+	is_exempt_wear=0,
+	split_making_charges=1,
+	note="",
+):
+	"""Record a Jewellery Buy / Sell / Adjust transaction in weight, purity & selling deduction %."""
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	acc_name = str(account or "").strip()
+	if not acc_name or not frappe.db.exists("Account", {"name": acc_name, "company": company, "is_group": 0}):
+		frappe.throw(_("Invalid jewellery account."))
+
+	act = str(action or "buy").strip().lower()
+	if act not in ("buy", "sell", "adjust"):
+		frappe.throw(_("Action must be buy, sell, or adjust."))
+
+	wt = max(0.0, flt(grams))
+	if wt <= 0:
+		frappe.throw(_("Weight (grams) must be greater than zero."))
+
+	metal = str(metal or "Gold").strip().title()
+	if metal not in ("Gold", "Silver"):
+		metal = "Gold"
+
+	karat = max(1.0, flt(purity_karat or (925.0 if metal == "Silver" else 22.0)))
+	if metal == "Gold":
+		karat = min(24.0, karat)
+		purity_factor = karat / 24.0
+	else:
+		purity_factor = (karat / 1000.0) if karat > 24 else (karat / 24.0)
+
+	rates = fetch_metal_market_rates(force=0)
+	rate_per_g = flt(rates.get("gold_24k") or 10000.0) if metal == "Gold" else flt(rates.get("silver_999") or 128.0)
+	ded_pct = max(0.0, min(50.0, flt(selling_deduction_pct or 0.0)))
+	gross_val = round(wt * purity_factor * rate_per_g, 2)
+	net_expected = round(gross_val * max(0.0, 1.0 - ded_pct / 100.0), 2)
+	pdate = str(posting_date or frappe.utils.today())[:10]
+	voucher_no = None
+
+	if act in ("buy", "sell"):
+		c_acc = str(counter_account or "").strip()
+		if not c_acc or not frappe.db.exists("Account", {"name": c_acc, "company": company, "is_group": 0}):
+			frappe.throw(_("Select a valid Bank / Cash / Card account."))
+
+		exp_acc = _find_default_pnl_account(company, "Expense", ("jewel", "misc", "other expense", "bank charge", "household"))
+		inc_acc = _find_default_pnl_account(company, "Income", ("capital", "gain", "other income", "misc"))
+
+		je_rows = []
+		if act == "buy":
+			total_paid = round(max(0.0, flt(cash_amount if cash_amount not in (None, "") else gross_val)), 2)
+			if total_paid <= 0:
+				frappe.throw(_("Total paid amount must be greater than zero."))
+			if cint(split_making_charges) and exp_acc and total_paid > gross_val + 0.5:
+				making_diff = round(total_paid - gross_val, 2)
+				je_rows.append({"account": acc_name, "debit_in_account_currency": gross_val, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": exp_acc, "debit_in_account_currency": making_diff, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": c_acc, "debit_in_account_currency": 0.0, "credit_in_account_currency": total_paid})
+			else:
+				je_rows.append({"account": acc_name, "debit_in_account_currency": total_paid, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": c_acc, "debit_in_account_currency": 0.0, "credit_in_account_currency": total_paid})
+			remark = f"Jewellery BUY: {wt:g}g {metal} ({karat:g}) @ Rs {rate_per_g:.2f}/g = Rs {gross_val:,.2f} (paid Rs {total_paid:,.2f}). {note}".strip()
+		else:
+			received = round(max(0.0, flt(cash_amount if cash_amount not in (None, "") else net_expected)), 2)
+			if received <= 0:
+				frappe.throw(_("Amount received must be greater than zero."))
+			if received < gross_val - 0.5 and exp_acc:
+				loss_diff = round(gross_val - received, 2)
+				je_rows.append({"account": c_acc, "debit_in_account_currency": received, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": exp_acc, "debit_in_account_currency": loss_diff, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": acc_name, "debit_in_account_currency": 0.0, "credit_in_account_currency": gross_val})
+			elif received > gross_val + 0.5 and inc_acc:
+				gain_diff = round(received - gross_val, 2)
+				je_rows.append({"account": c_acc, "debit_in_account_currency": received, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": acc_name, "debit_in_account_currency": 0.0, "credit_in_account_currency": gross_val})
+				je_rows.append({"account": inc_acc, "debit_in_account_currency": 0.0, "credit_in_account_currency": gain_diff})
+			else:
+				je_rows.append({"account": c_acc, "debit_in_account_currency": received, "credit_in_account_currency": 0.0})
+				je_rows.append({"account": acc_name, "debit_in_account_currency": 0.0, "credit_in_account_currency": received})
+			remark = f"Jewellery SELL: {wt:g}g {metal} ({karat:g}), ded {ded_pct:g}%, gross Rs {gross_val:,.2f} (received Rs {received:,.2f}). {note}".strip()
+
+		je = frappe.get_doc({
+			"doctype": "Journal Entry",
+			"voucher_type": "Journal Entry",
+			"company": company,
+			"posting_date": pdate,
+			"title": f"{act.title()} {wt:g}g {metal} — {acc_name}",
+			"user_remark": remark[:400],
+			"accounts": je_rows,
+		})
+		je.insert(ignore_permissions=True)
+		je.submit()
+		voucher_no = je.name
+
+	# Update weight metadata on the Jewellery account
+	jmeta = _load_jewellery_meta(company)
+	cur = dict(jmeta.get(acc_name) or {"is_jewellery": True, "metal": metal, "total_grams": 0.0, "exempt_grams": 0.0, "purity_karat": karat, "selling_deduction_pct": ded_pct})
+	cur_tot = max(0.0, flt(cur.get("total_grams") or 0.0))
+	cur_ex = max(0.0, flt(cur.get("exempt_grams") or 0.0))
+	if act == "buy":
+		new_tot = cur_tot + wt
+		new_ex = cur_ex + (wt if cint(is_exempt_wear) else 0.0)
+	elif act == "sell":
+		new_tot = max(0.0, cur_tot - wt)
+		new_ex = max(0.0, cur_ex - (wt if cint(is_exempt_wear) else 0.0))
+	else:
+		# adjust: add/move weight directly (if is_exempt_wear=1 marks those grams exempt)
+		new_tot = cur_tot + wt
+		new_ex = cur_ex + (wt if cint(is_exempt_wear) else 0.0)
+	new_ex = min(new_tot, new_ex)
+	cur.update({
+		"is_jewellery": True,
+		"metal": metal,
+		"total_grams": round(new_tot, 2),
+		"exempt_grams": round(new_ex, 2),
+		"purity_karat": round(karat, 1),
+		"selling_deduction_pct": round(ded_pct, 2),
+	})
+	jmeta[acc_name] = cur
+	_save_jewellery_meta(company, jmeta)
+	frappe.db.commit()
+
+	return {
+		"ok": True,
+		"voucher_no": voucher_no,
+		"account": acc_name,
+		"jewellery_meta": cur,
+		"gross_metal_val": gross_val,
+		"net_expected": net_expected,
+	}

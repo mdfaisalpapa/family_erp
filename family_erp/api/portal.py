@@ -4924,6 +4924,8 @@ from family_erp.api.advisory import (  # noqa: F401
 	get_zakaath_profile,
 	save_zakaath_profile,
 	fetch_metal_market_rates,
+	get_jewellery_tx_options,
+	record_jewellery_transaction,
 	get_household_members,
 	save_household_members,
 	get_portal_account_meta,
