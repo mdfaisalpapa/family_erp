@@ -92,65 +92,102 @@
   }
 
   function _renderAdvisories() {
-    const el = document.getElementById('home-smart-advisory-card');
-    if (!el || !_advCache) return;
+    const homeEl = document.getElementById('home-smart-advisory-card');
+    const pageEl = document.getElementById('advisory-page-root');
+    const navBadge = document.getElementById('nav-advisory-badge');
+    if ((!homeEl && !pageEl) || !_advCache) return;
     const m = _advCache;
     const items = m.items || [];
-    if (!items.length && !m.dismissed_count) {
-      el.style.display = 'none';
-      return;
-    }
-    el.style.display = 'block';
-    const shown = _advShowAll ? items : items.slice(0, 4);
     const canW = Boolean(m.can_write);
     const regime = m.tax_regime || 'New';
+    const highCnt = items.filter((c) => c.severity === 'high').length;
+    const warnCnt = items.filter((c) => c.severity === 'warn').length;
 
-    const rowsHtml = shown.map((c) => {
-      const hasDetails = Boolean(c.details && ((c.details.rows && c.details.rows.length) || c.details.guide));
-      const isOpen = hasDetails && _advExpanded.has(c.id);
-      const detCnt = (c.details && c.details.rows && c.details.rows.length) || 0;
-      return `
-      <div style="padding:0.6rem 0.75rem;border:1px solid var(--border-color);border-radius:8px;${_sevStyle(c.severity)}">
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;">
-          <div style="min-width:220px;flex:1 1 260px;">
-            <div style="display:flex;align-items:center;gap:0.38rem;flex-wrap:wrap;margin-bottom:0.2rem;">
-              ${_sevBadge(c.severity, c.category)}
-              <strong style="font-size:0.83rem;color:var(--text-main);">${esc(c.title)}</strong>
-              ${c.disclaimer ? '<span style="font-size:0.63rem;padding:0.06rem 0.34rem;border-radius:4px;border:1px solid var(--border-color);color:var(--text-muted);white-space:nowrap;">Verify with CA</span>' : ''}
+    if (navBadge) {
+      if (items.length > 0) {
+        navBadge.textContent = String(items.length);
+        navBadge.style.display = 'inline-block';
+        navBadge.style.background = highCnt > 0 ? '#ef4444' : (warnCnt > 0 ? '#f59e0b' : '#3b82f6');
+      } else {
+        navBadge.style.display = 'none';
+      }
+    }
+
+    // Compact 1-line summary bar on Home (moves full advisory feed to dedicated Advisory tab)
+    if (homeEl) {
+      if (!items.length && !m.dismissed_count) {
+        homeEl.style.display = 'none';
+      } else {
+        homeEl.style.display = 'block';
+        homeEl.style.padding = '0.52rem 0.8rem';
+        const parts = [];
+        if (highCnt) parts.push(`<span style="color:#b91c1c;font-weight:700;">${highCnt} urgent</span>`);
+        if (warnCnt) parts.push(`<span style="color:#b45309;font-weight:600;">${warnCnt} review</span>`);
+        const infoCnt = items.length - highCnt - warnCnt;
+        if (infoCnt > 0) parts.push(`<span style="color:var(--text-muted);">${infoCnt} info</span>`);
+        homeEl.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;font-size:0.79rem;">
+              <strong style="color:var(--text-main);">Smart Advisory</strong>
+              <span class="acct-group-badge" style="font-size:0.65rem;">${esc(m.fy || '')}</span>
+              <span style="color:var(--text-muted);">${items.length ? parts.join(' &middot; ') : 'All caught up'}</span>
             </div>
-            <div style="font-size:0.75rem;color:var(--text-muted);line-height:1.42;">${esc(c.message)}</div>
-          </div>
-          <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
-            ${hasDetails ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="toggleAdvisoryDetailsUI('${escJs(c.id)}')">${isOpen ? 'Hide details &#9652;' : `View details${detCnt ? ` (${detCnt})` : ''} &#9662;`}</button>` : ''}
-            ${c.tab && String(c.id || '').startsWith('zakaath_advisor_')
-              ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="openZakaathCalculatorModal()">Calculator &rarr;</button>`
-              : (c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : '')}
-            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.7rem;color:var(--text-muted);" title="Snooze for 30 days" onclick="dismissHomeAdvisoryUI('${escJs(c.id)}')">&times;</button>` : ''}
-          </div>
-        </div>
-        ${isOpen ? _renderDetailsPanel(c.details) : ''}
-      </div>`;
-    }).join('');
+            <div style="display:flex;align-items:center;gap:0.4rem;flex-shrink:0;">
+              ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.16rem 0.5rem;font-size:0.71rem;" onclick="openZakaathCalculatorModal()">Zakaath</button>` : ''}
+              <button type="button" class="btn btn-primary" style="padding:0.16rem 0.58rem;font-size:0.71rem;" onclick="showTab('advisory')">Open Advisory &rarr;</button>
+            </div>
+          </div>`;
+      }
+    }
 
-    el.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.55rem;">
-        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-          <h3 class="panel-title" style="margin:0;font-size:0.92rem;">Smart Advisory</h3>
-          <span class="acct-group-badge" style="font-size:0.66rem;">${esc(m.fy || '')}</span>
-          ${items.length ? `<span style="font-size:0.72rem;color:var(--text-muted);">${items.length} tip${items.length === 1 ? '' : 's'}</span>` : ''}
+    // Full Advisory & Insights page inside #tab-advisory
+    if (pageEl) {
+      const rowsHtml = items.map((c) => {
+        const hasDetails = Boolean(c.details && ((c.details.rows && c.details.rows.length) || c.details.guide));
+        const isOpen = hasDetails && _advExpanded.has(c.id);
+        const detCnt = (c.details && c.details.rows && c.details.rows.length) || 0;
+        return `
+        <div style="padding:0.68rem 0.85rem;border:1px solid var(--border-color);border-radius:8px;${_sevStyle(c.severity)}">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:0.65rem;flex-wrap:wrap;">
+            <div style="min-width:220px;flex:1 1 260px;">
+              <div style="display:flex;align-items:center;gap:0.38rem;flex-wrap:wrap;margin-bottom:0.2rem;">
+                ${_sevBadge(c.severity, c.category)}
+                <strong style="font-size:0.84rem;color:var(--text-main);">${esc(c.title)}</strong>
+                ${c.disclaimer ? '<span style="font-size:0.63rem;padding:0.06rem 0.34rem;border-radius:4px;border:1px solid var(--border-color);color:var(--text-muted);white-space:nowrap;">Verify with CA</span>' : ''}
+              </div>
+              <div style="font-size:0.76rem;color:var(--text-muted);line-height:1.45;">${esc(c.message)}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:0.3rem;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+              ${hasDetails ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="toggleAdvisoryDetailsUI('${escJs(c.id)}')">${isOpen ? 'Hide details &#9652;' : `View details${detCnt ? ` (${detCnt})` : ''} &#9662;`}</button>` : ''}
+              ${c.tab && String(c.id || '').startsWith('zakaath_advisor_')
+                ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="openZakaathCalculatorModal()">Calculator &rarr;</button>`
+                : (c.tab ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.5rem;font-size:0.71rem;white-space:nowrap;" onclick="jumpAdvisoryTarget('${escJs(c.tab)}','${escJs(c.subtab || '')}')">${esc(c.action_label || 'Open')} &rarr;</button>` : '')}
+              ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.42rem;font-size:0.7rem;color:var(--text-muted);" title="Snooze for 30 days" onclick="dismissHomeAdvisoryUI('${escJs(c.id)}')">&times;</button>` : ''}
+            </div>
+          </div>
+          ${isOpen ? _renderDetailsPanel(c.details) : ''}
+        </div>`;
+      }).join('');
+
+      pageEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+          <div style="display:flex;align-items:center;gap:0.48rem;flex-wrap:wrap;">
+            <h2 class="panel-title" style="margin:0;font-size:1.02rem;">Insights &amp; Advisory</h2>
+            <span class="acct-group-badge" style="font-size:0.68rem;">${esc(m.fy || '')}</span>
+            ${items.length ? `<span style="font-size:0.74rem;color:var(--text-muted);">${items.length} tip${items.length === 1 ? '' : 's'}</span>` : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            ${canW ? `<div class="pill-group" title="Tax regime for advisory checks">
+              <button type="button" class="pill-btn${regime === 'New' ? ' active' : ''}" style="padding:0.16rem 0.52rem;font-size:0.7rem;" onclick="switchAdvisoryRegimeUI('New')">New Regime</button>
+              <button type="button" class="pill-btn${regime === 'Old' ? ' active' : ''}" style="padding:0.16rem 0.52rem;font-size:0.7rem;" onclick="switchAdvisoryRegimeUI('Old')">Old Regime</button>
+            </div>` : ''}
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.52rem;font-size:0.71rem;" title="Open interactive Zakaath Calculator" onclick="openZakaathCalculatorModal()">Zakaath Calculator</button>` : ''}
+            ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.18rem 0.52rem;font-size:0.71rem;" title="Configure advisory thresholds" onclick="openAdvisorySettingsModal()">Thresholds</button>` : ''}
+            ${m.dismissed_count > 0 && canW ? `<button type="button" class="acct-link-btn" style="font-size:0.72rem;color:var(--text-muted);" onclick="restoreHomeAdvisoriesUI()">Reset (${m.dismissed_count})</button>` : ''}
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
-          ${canW ? `<div class="pill-group" title="Tax regime for advisory checks">
-            <button type="button" class="pill-btn${regime === 'New' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('New')">New Regime</button>
-            <button type="button" class="pill-btn${regime === 'Old' ? ' active' : ''}" style="padding:0.14rem 0.48rem;font-size:0.68rem;" onclick="switchAdvisoryRegimeUI('Old')">Old Regime</button>
-          </div>` : ''}
-          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.44rem;font-size:0.68rem;" title="Open interactive Zakaath Calculator" onclick="openZakaathCalculatorModal()">Zakaath</button>` : ''}
-          ${canW ? `<button type="button" class="btn btn-outline" style="padding:0.14rem 0.44rem;font-size:0.68rem;" title="Configure advisory thresholds" onclick="openAdvisorySettingsModal()">Thresholds</button>` : ''}
-          ${m.dismissed_count > 0 && canW ? `<button type="button" class="acct-link-btn" style="font-size:0.7rem;color:var(--text-muted);" onclick="restoreHomeAdvisoriesUI()">Reset (${m.dismissed_count})</button>` : ''}
-          ${items.length > 4 ? `<button type="button" class="acct-link-btn" style="font-size:0.72rem;font-weight:600;color:var(--primary);" onclick="toggleAdvisoryShowAll()">${_advShowAll ? 'Show top 4' : `Show all (${items.length})`}</button>` : ''}
-        </div>
-      </div>
-      <div style="display:grid;gap:0.5rem;">${rowsHtml || '<div style="font-size:0.76rem;color:var(--text-muted);">All advisories snoozed. Click Reset to view them again.</div>'}</div>`;
+        <div style="display:grid;gap:0.55rem;">${rowsHtml || '<div style="font-size:0.78rem;color:var(--text-muted);padding:0.5rem 0;">All advisories snoozed. Click Reset to view them again.</div>'}</div>`;
+    }
   }
 
   window.toggleAdvisoryDetailsUI = function (id) {

@@ -105,6 +105,7 @@
       <button class="tab-btn" data-tab="accounts" onclick="showTab('accounts', this)">Accounts</button>
       <button class="tab-btn" data-tab="budget" onclick="showTab('budget', this)">Budget</button>
       <button class="tab-btn" data-tab="reports" onclick="showTab('reports', this)">Reports</button>
+      <button class="tab-btn" data-tab="advisory" onclick="showTab('advisory', this)">Advisory <span id="nav-advisory-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.66rem;font-weight:700;border-radius:999px;padding:0.04rem 0.38rem;margin-left:0.2rem;">0</span></button>
       <button class="tab-btn" data-tab="properties" onclick="showTab('properties', this)">Properties ({{ properties_count }})</button>
       <button class="tab-btn" data-tab="tneb" onclick="showTab('tneb', this)">TNEB</button>
       <button class="tab-btn" data-tab="automation" onclick="showTab('automation', this)">Automation <span id="nav-pending-badge" style="display:none;background:#f59e0b;color:#fff;font-size:0.66rem;font-weight:700;border-radius:999px;padding:0.04rem 0.38rem;margin-left:0.2rem;">0</span></button>
@@ -1110,6 +1111,12 @@
     </div>
 
     <!-- Tab: Properties -->
+    <div id="tab-advisory" class="tab-content">
+      <div id="advisory-page-root" class="panel-card" style="padding:0.95rem 1.05rem;">
+        <div style="font-size:0.82rem;color:var(--text-muted);">Loading Advisory &amp; Insights&hellip;</div>
+      </div>
+    </div>
+
     <div id="tab-properties" class="tab-content">
       <div class="panel-card" id="property-yield-card" style="margin-bottom: 1rem;">
         <details ontoggle="if(this.open && !this.dataset.loaded){this.dataset.loaded='1';if(window.loadPropertyYieldSummary) loadPropertyYieldSummary();}">
@@ -2076,6 +2083,7 @@
     <div class="mobile-more-grid">
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="transactions" onclick="mobileSelectMoreTab('transactions')">Transactions</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="budget" onclick="mobileSelectMoreTab('budget')">Budget</button>
+      <button type="button" class="btn btn-outline mobile-more-item" data-tab="advisory" onclick="mobileSelectMoreTab('advisory')">Advisory</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="properties" onclick="mobileSelectMoreTab('properties')">Properties ({{ properties_count }})</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="tneb" onclick="mobileSelectMoreTab('tneb')">TNEB</button>
       <button type="button" class="btn btn-outline mobile-more-item" data-tab="automation" onclick="mobileSelectMoreTab('automation')">Automation <span id="mobile-more-sheet-badge" class="mobile-sheet-badge" style="display:none;">0</span></button>
@@ -13922,7 +13930,7 @@ function _hasRuleForLog(log) {
   <script src="/assets/family_erp/js/portal_extras_batch.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_ops.js?v=9"></script>
   <script src="/assets/family_erp/js/portal_wealth_alerts.js?v=8"></script>
-  <script src="/assets/family_erp/js/portal_advisory.js?v=9"></script>
+  <script src="/assets/family_erp/js/portal_advisory.js?v=10"></script>
   <script src="/assets/family_erp/js/portal_groups.js?v=1"></script>
   <script src="/assets/family_erp/js/portal_parser_templates.js?v=1"></script>
 </body>
