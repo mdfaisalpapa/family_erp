@@ -279,7 +279,7 @@ def get_financial_insights(company=None):
 		delta = round(t12 - p12, 2)
 		nm_l = (r.account_name or "").lower()
 		is_tax = (r.account_type or "") == "Tax" or nm_l in ("income tax", "taxes", "property tax", "tds", "gst")
-		is_oblig = is_tax or "zakaath" in nm_l or "zakat" in nm_l or "education" in nm_l
+		is_oblig = is_tax or any(k in nm_l for k in ("zakaath", "zakat", "education", "loan interest", "interest", "emi"))
 		if is_tax:
 			tax_total_t12 += t12
 		if is_oblig:
