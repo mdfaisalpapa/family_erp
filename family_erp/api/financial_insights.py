@@ -93,11 +93,12 @@ def get_financial_insights(company=None):
 	t12_start = add_months(today_d, -12)
 	p12_start = add_months(today_d, -24)
 
-	# 1. Annual Income & Expense Series (all years)
+	# 1. Annual Income & Expense Series (all years, auto-detect partial years with <12 active months)
 	yr_rows = frappe.db.sql(
 		"""SELECT YEAR(g.posting_date) AS yr,
 		          a.root_type,
-		          COALESCE(SUM(CASE WHEN a.root_type = 'Income' THEN g.credit - g.debit ELSE g.debit - g.credit END), 0) AS amt
+		          COALESCE(SUM(CASE WHEN a.root_type = 'Income' THEN g.credit - g.debit ELSE g.debit - g.credit END), 0) AS amt,
+		          COUNT(DISTINCT MONTH(g.posting_date)) AS active_months
 		   FROM `tabGL Entry` g
 		   JOIN `tabAccount` a ON a.name = g.account
 		   WHERE g.company = %s AND g.is_cancelled = 0
@@ -111,7 +112,8 @@ def get_financial_insights(company=None):
 	yr_map: dict[int, dict[str, float]] = {}
 	for r in yr_rows:
 		yr = int(r.yr)
-		slot = yr_map.setdefault(yr, {"income": 0.0, "expense": 0.0})
+		slot = yr_map.setdefault(yr, {"income": 0.0, "expense": 0.0, "months": 0})
+		slot["months"] = max(slot["months"], int(r.active_months or 0))
 		if r.root_type == "Income":
 			slot["income"] += flt(r.amt)
 		else:
@@ -119,16 +121,19 @@ def get_financial_insights(company=None):
 
 	annual_series = []
 	prev_inc = prev_exp = None
+	prev_is_partial = True
 	for yr in sorted(yr_map.keys()):
 		inc = round(max(0.0, yr_map[yr]["income"]), 2)
 		exp = round(max(0.0, yr_map[yr]["expense"]), 2)
 		sav = round(inc - exp, 2)
 		sr = round((sav / inc) * 100.0, 1) if inc > 0 else 0.0
-		yoy_inc = round(((inc - prev_inc) / prev_inc) * 100.0, 1) if (prev_inc and prev_inc > 0) else None
-		yoy_exp = round(((exp - prev_exp) / prev_exp) * 100.0, 1) if (prev_exp and prev_exp > 0) else None
+		is_partial = (yr_map[yr]["months"] < 12) or (yr == today_d.year and (today_d.month < 12 or today_d.day < 28))
+		yoy_inc = round(((inc - prev_inc) / prev_inc) * 100.0, 1) if (not is_partial and not prev_is_partial and prev_inc and prev_inc > 0) else None
+		yoy_exp = round(((exp - prev_exp) / prev_exp) * 100.0, 1) if (not is_partial and not prev_is_partial and prev_exp and prev_exp > 0) else None
 		annual_series.append({
 			"year": yr,
-			"is_ytd": yr == today_d.year and (today_d.month < 12 or today_d.day < 28),
+			"is_ytd": is_partial,
+			"active_months": yr_map[yr]["months"],
 			"income": inc,
 			"expense": exp,
 			"savings": sav,
@@ -136,7 +141,7 @@ def get_financial_insights(company=None):
 			"yoy_income_pct": yoy_inc,
 			"yoy_expense_pct": yoy_exp,
 		})
-		prev_inc, prev_exp = inc, exp
+		prev_inc, prev_exp, prev_is_partial = inc, exp, is_partial
 
 	full_years = [x for x in annual_series if not x["is_ytd"] and x["income"] > 1000]
 	income_cagr = expense_cagr = None
