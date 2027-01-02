@@ -4935,6 +4935,10 @@ from family_erp.api.advisory import (  # noqa: F401
 	update_portal_account,
 )
 
+from family_erp.api.financial_insights import (  # noqa: F401
+	get_financial_insights,
+)
+
 from family_erp.api.groups import (  # noqa: F401
 	get_my_family_group,
 	get_group_manageable_companies,

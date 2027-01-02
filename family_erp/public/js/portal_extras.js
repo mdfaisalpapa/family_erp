@@ -538,6 +538,13 @@
   });
 
   window.openTxModalForAccount = async function (acctName) {
+    if (acctName && typeof window.refreshJewelleryAccountSet === 'function' && (!window._jewelleryAccountSet || !window._jewelleryAccountSet.size)) {
+      await window.refreshJewelleryAccountSet();
+    }
+    if (acctName && window._jewelleryAccountSet && window._jewelleryAccountSet.has(acctName) && typeof window.openJewelleryTxModal === 'function') {
+      window.openJewelleryTxModal(acctName, 'buy');
+      return;
+    }
     if (typeof openTxModal !== 'function') return;
     await openTxModal();
     if (typeof setModalAccountValue === 'function') {
