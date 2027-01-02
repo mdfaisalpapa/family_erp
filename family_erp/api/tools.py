@@ -245,7 +245,6 @@ def export_account_statement_csv(account, from_date=None, to_date=None):
 def export_account_statement_pdf(account, from_date=None, to_date=None):
 	"""Download formatted PDF statement for a single Account inside the user's locked company."""
 	from html import escape
-	from frappe.utils.pdf import get_pdf
 
 	company, _can_write = _resolve_portal_company()
 	acc_company = frappe.db.get_value("Account", account, "company")
@@ -296,7 +295,22 @@ def export_account_statement_pdf(account, from_date=None, to_date=None):
 			</tbody>
 		</table>
 	</body></html>"""
-	pdf_bytes = get_pdf(html, options={"orientation": "Landscape", "page-size": "A4", "margin-top": "8mm", "margin-bottom": "8mm", "margin-left": "8mm", "margin-right": "8mm"})
+	import pdfkit
+
+	pdf_bytes = pdfkit.from_string(
+		html,
+		False,
+		options={
+			"orientation": "Landscape",
+			"page-size": "A4",
+			"margin-top": "8mm",
+			"margin-bottom": "8mm",
+			"margin-left": "8mm",
+			"margin-right": "8mm",
+			"encoding": "UTF-8",
+			"quiet": "",
+		},
+	)
 	safe_acc = "".join(c if c.isalnum() else "_" for c in account)[:40]
 	frappe.local.response.filename = f"statement_{safe_acc}_{today()}.pdf"
 	frappe.local.response.filecontent = pdf_bytes
