@@ -225,10 +225,49 @@ def _compute_account_xirrs(company, holdings):
 		return {}
 
 	today_dt = _to_date(today())
+	override_raw = frappe.db.get_default(f"family_account_xirr_flows::{company}") or "{}"
+	try:
+		override_flows = json.loads(override_raw)
+		if not isinstance(override_flows, dict):
+			override_flows = {}
+	except Exception:
+		override_flows = {}
 	out = {}
 	for acct, mval in sorted(linked_vals.items()):
 		if mval <= 0:
 			continue
+		ext_items = override_flows.get(acct)
+		if isinstance(ext_items, list) and ext_items:
+			cfs = []
+			invested = 0.0
+			withdrawn = 0.0
+			for f in ext_items:
+				if not isinstance(f, dict):
+					continue
+				dt = _to_date(f.get("date"))
+				amt = flt(f.get("amount"))
+				if not dt or abs(amt) < 0.01:
+					continue
+				cfs.append((dt, amt))
+				if amt < 0:
+					invested += -amt
+				else:
+					withdrawn += amt
+			if cfs:
+				start_dt = min(d for d, _ in cfs)
+				span_days = (today_dt - start_dt).days
+				cfs.append((today_dt, mval))
+				xirr_pct = compute_xirr(cfs) if span_days >= 30 else None
+				out[acct] = {
+					"xirr_pct": xirr_pct,
+					"xirr_note": "From imported broker order history",
+					"invested": round(invested, 2),
+					"withdrawn": round(withdrawn, 2),
+					"current_value": mval,
+					"start_date": start_dt.isoformat(),
+					"span_days": span_days,
+				}
+				continue
 		rows = frappe.db.sql(
 			"""SELECT gle.voucher_type, gle.voucher_no, gle.posting_date, gle.debit, gle.credit
 			   FROM `tabGL Entry` gle

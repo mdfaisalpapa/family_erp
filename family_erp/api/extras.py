@@ -135,7 +135,17 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 	if not raw:
 		frappe.throw(_("CSV content is empty."))
 
-	reader = csv.DictReader(io.StringIO(raw))
+	# Skip Groww / broker summary preambles (find first row containing recognizable holding headers)
+	all_lines = raw.splitlines()
+	hdr_idx = 0
+	for idx, ln in enumerate(all_lines[:25]):
+		low_ln = ln.lower()
+		if any(k in low_ln for k in ("isin", "stock name", "instrument", "scheme name", "security", "symbol")):
+			if "," in ln or "\t" in ln:
+				hdr_idx = idx
+				break
+	csv_body = "\n".join(all_lines[hdr_idx:])
+	reader = csv.DictReader(io.StringIO(csv_body))
 	if not reader.fieldnames:
 		frappe.throw(_("Could not detect CSV headers."))
 
@@ -159,14 +169,15 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 	key = f"family_holdings::{company}"
 	parsed_rows = []
 	for row in reader:
-		name = _pick(row, ["instrument", "symbol", "scheme name", "scheme", "fund name", "security", "name"])
+		name = _pick(row, ["stock name", "instrument", "symbol", "scheme name", "scheme", "fund name", "security", "name"])
 		if not name:
 			continue
+		isin = _pick(row, ["isin", "isin code", "isin number"]).upper()
 		qty = _num(_pick(row, ["qty", "quantity", "units", "balance units"]))
-		avg_cost = _num(_pick(row, ["avg. cost", "avg cost", "average cost", "cost price", "buy avg"]))
-		cost_total = _num(_pick(row, ["invested", "cost basis", "cost value", "purchase value"]))
-		cur_val = _num(_pick(row, ["cur. val", "current value", "market value", "valuation", "value"]))
-		ltp = _num(_pick(row, ["ltp", "nav", "last price", "price"]))
+		avg_cost = _num(_pick(row, ["average buy price", "avg. cost", "avg cost", "average cost", "cost price", "buy avg"]))
+		cost_total = _num(_pick(row, ["buy value", "invested", "cost basis", "cost value", "purchase value", "invested value"]))
+		cur_val = _num(_pick(row, ["closing value", "cur. val", "current value", "market value", "valuation"]))
+		ltp = _num(_pick(row, ["closing price", "ltp", "nav", "last price"]))
 		if cur_val < 0 or cost_total < 0:
 			frappe.throw(_("Negative value found for holding '{0}' in CSV.").format(name), frappe.ValidationError)
 		if cur_val <= 0 and qty > 0 and ltp > 0:
@@ -182,12 +193,12 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			cls = "Mutual Fund"
 		elif any(k in low_n for k in ("sgb", "gold", "bees")):
 			cls = "Gold / SGB"
-		parsed_rows.append((name[:80], cls, cost_total, cur_val, qty))
+		parsed_rows.append((name[:80], isin, cls, cost_total, cur_val, qty))
 
-	# Aggregate duplicate-named rows inside the uploaded CSV so none overwrite each other
+	# Aggregate duplicate-named/ISIN rows inside the uploaded CSV so none overwrite each other
 	aggregated = {}
-	for name, cls, cost_total, cur_val, qty in parsed_rows:
-		lk = name.lower()
+	for name, isin, cls, cost_total, cur_val, qty in parsed_rows:
+		lk = f"isin:{isin}" if isin else name.lower()
 		if lk in aggregated:
 			aggregated[lk]["cost_basis"] += cost_total
 			aggregated[lk]["current_value"] += cur_val
@@ -196,6 +207,7 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 			aggregated[lk] = {
 				"id": uuid.uuid4().hex[:10],
 				"name": name,
+				"isin": isin,
 				"asset_class": cls,
 				"institution": "CSV Import",
 				"cost_basis": cost_total,
@@ -210,20 +222,22 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 	def _merge(cur):
 		items = cur if isinstance(cur, list) else []
 		by_name = {str(x.get("name") or "").strip().lower(): i for i, x in enumerate(items)}
+		by_isin = {str(x.get("isin") or "").strip().upper(): i for i, x in enumerate(items) if str(x.get("isin") or "").strip()}
 		for lk, entry in aggregated.items():
 			entry["cost_basis"] = round(entry["cost_basis"], 2)
 			entry["current_value"] = round(entry["current_value"], 2)
 			entry["units"] = round(entry["units"], 4) if entry["units"] > 0 else 0
-			if lk in by_name:
-				idx = by_name[lk]
+			isin_key = str(entry.get("isin") or "").strip().upper()
+			idx = by_isin.get(isin_key) if isin_key and isin_key in by_isin else by_name.get(str(entry.get("name") or "").strip().lower())
+			if idx is not None:
 				prev = items[idx] if isinstance(items[idx], dict) else {}
 				merged = {**prev, **entry}
 				merged["id"] = prev.get("id") or entry["id"]
+				merged["name"] = prev.get("name") or entry["name"]
 				merged["scheme_code"] = prev.get("scheme_code") or entry.get("scheme_code") or ""
 				if prev.get("linked_account"):
 					merged["linked_account"] = prev["linked_account"]
 				if prev.get("institution"):
-					merged["institution"] = prev["institution"]
 					merged["institution"] = prev["institution"]
 				if prev.get("isin") and not entry.get("isin"):
 					merged["isin"] = prev["isin"]
@@ -233,7 +247,9 @@ def import_holdings_csv(csv_text, asset_class_hint="Stocks"):
 				stats["updated"] += 1
 			else:
 				items.append(entry)
-				by_name[lk] = len(items) - 1
+				by_name[entry["name"].lower()] = len(items) - 1
+				if isin_key:
+					by_isin[isin_key] = len(items) - 1
 				stats["added"] += 1
 		stats["total"] = len(items)
 		return items
