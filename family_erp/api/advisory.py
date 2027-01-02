@@ -1476,6 +1476,12 @@ def get_home_advisories_for_company(company, tax_regime=None, can_write=False):
 	except Exception:
 		frappe.logger("family_erp").warning(f"Advisory voucher check failed: {frappe.get_traceback()}")
 
+	# Zakaath Advisor (opt-in memo jewellery + reconciled GL/MF holdings)
+	try:
+		_add_zakaath_advisory(cards, company, fy_label)
+	except Exception:
+		frappe.logger("family_erp").warning(f"Advisory Zakaath check failed: {frappe.get_traceback()}")
+
 	# Filter out dismissed cards and rank highest score first
 	visible = [c for c in cards if c["id"] not in dismissed]
 	visible.sort(key=lambda x: -flt(x.get("score")))
@@ -1553,3 +1559,339 @@ def save_advisory_settings(settings_json):
 	cleaned = _clamp_advisory_settings(raw)
 	frappe.db.set_default(_settings_key(company), json.dumps(cleaned))
 	return {"ok": True, "settings": cleaned}
+
+
+def _zakaath_key(company):
+	return f"family_zakaath_profile::{company}"
+
+
+def _default_zakaath_profile():
+	return {
+		"enabled": True,
+		"include_personal_jewellery": True,
+		"gold_rate_24k": 10000.0,  # user-editable INR per gram (24K)
+		"nisab_gold_grams": 87.48,
+		"equity_zakatable_pct": 100.0,  # 100% market value or e.g. 25-33% per scholarly preference
+		"include_pf": False,
+		"include_receivables": True,
+		"deduct_long_term_debt": False,
+		"jewellery_items": [],
+	}
+
+
+def _load_zakaath_profile(company):
+	raw = frappe.db.get_default(_zakaath_key(company)) or ""
+	base = _default_zakaath_profile()
+	if not raw:
+		return base
+	try:
+		parsed = json.loads(raw)
+		if isinstance(parsed, dict):
+			base.update({k: v for k, v in parsed.items() if k in base})
+	except Exception:
+		pass
+	if not isinstance(base.get("jewellery_items"), list):
+		base["jewellery_items"] = []
+	base["gold_rate_24k"] = max(1.0, flt(base.get("gold_rate_24k") or 10000.0))
+	base["nisab_gold_grams"] = max(1.0, flt(base.get("nisab_gold_grams") or 87.48))
+	base["equity_zakatable_pct"] = max(0.0, min(100.0, flt(base.get("equity_zakatable_pct") if base.get("equity_zakatable_pct") is not None else 100.0)))
+	return base
+
+
+def _compute_zakaath_summary(company, fy_label=None):
+	prof = _load_zakaath_profile(company)
+	if not prof.get("enabled"):
+		return None
+
+	d_obj = getdate(today())
+	fy_lbl, fy_start, fy_end = _current_fy(d_obj)
+	if fy_label:
+		fy_lbl = fy_label
+
+	gold_24k = flt(prof["gold_rate_24k"])
+	nisab_val = round(flt(prof["nisab_gold_grams"]) * gold_24k, 2)
+	eq_pct = flt(prof["equity_zakatable_pct"]) / 100.0
+
+	# 1. Liquid cash, bank accounts & wallets
+	liquid = flt(
+		frappe.db.sql(
+			"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+			   FROM `tabGL Entry` g
+			   JOIN `tabAccount` a ON a.name = g.account
+			   WHERE g.is_cancelled = 0 AND g.company = %s AND a.root_type = 'Asset'
+			     AND (a.parent_account LIKE 'Bank Accounts%%'
+			          OR a.parent_account LIKE 'Cash In Hand%%'
+			          OR a.parent_account LIKE 'Wallets%%')""",
+			(company,),
+		)[0][0],
+		2,
+	)
+
+	# 2. Investments from live holdings JSON (fallback to GL Investments group if empty)
+	holdings = []
+	try:
+		raw_h = json.loads(frappe.db.get_default(f"family_holdings::{company}") or "[]")
+		if isinstance(raw_h, list):
+			holdings = raw_h
+	except Exception:
+		holdings = []
+
+	arb_debt_val = 0.0
+	equity_val = 0.0
+	gold_inv_val = 0.0
+	for h in holdings:
+		if not isinstance(h, dict):
+			continue
+		val = max(0.0, flt(h.get("current_value") or h.get("cost_basis")))
+		nm = str(h.get("name") or "").lower()
+		ac = str(h.get("asset_class") or "").lower()
+		if "gold" in nm or "gold" in ac:
+			gold_inv_val += val
+		elif any(k in nm for k in ("arb", "arbitrage", "sdf", "stf", "short term", "liquid", "money market", "debt")):
+			arb_debt_val += val
+		else:
+			equity_val += val
+
+	if not holdings:
+		arb_debt_val = max(
+			0.0,
+			flt(
+				frappe.db.sql(
+					"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+					   FROM `tabGL Entry` g
+					   JOIN `tabAccount` a ON a.name = g.account
+					   WHERE g.is_cancelled = 0 AND g.company = %s
+					     AND a.parent_account LIKE 'Investments%%'
+					     AND a.name NOT LIKE '%%Provident Fund%%'
+					     AND a.name NOT LIKE '%%Gold%%'""",
+					(company,),
+				)[0][0],
+				2,
+			),
+		)
+
+	# Add GL Gold Coins if not already represented in holdings
+	gl_gold_coins = max(
+		0.0,
+		flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+				   FROM `tabGL Entry` g
+				   WHERE g.is_cancelled = 0 AND g.company = %s
+				     AND g.account LIKE '%%Gold Coins%%'""",
+				(company,),
+			)[0][0],
+			2,
+		),
+	)
+	gold_coins_total = gold_inv_val + gl_gold_coins
+
+	# 3. Optional Provident Fund
+	pf_val = 0.0
+	if prof.get("include_pf"):
+		pf_val = max(
+			0.0,
+			flt(
+				frappe.db.sql(
+					"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+					   FROM `tabGL Entry` g
+					   WHERE g.is_cancelled = 0 AND g.company = %s
+					     AND g.account LIKE '%%Provident Fund%%'""",
+					(company,),
+				)[0][0],
+				2,
+			),
+		)
+
+	# 4. Optional Family Receivables (net recoverable)
+	recv_val = 0.0
+	if prof.get("include_receivables"):
+		recv_val = max(
+			0.0,
+			flt(
+				frappe.db.sql(
+					"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+					   FROM `tabGL Entry` g
+					   JOIN `tabAccount` a ON a.name = g.account
+					   WHERE g.is_cancelled = 0 AND g.company = %s
+					     AND a.parent_account LIKE 'Family Receivables%%'""",
+					(company,),
+				)[0][0],
+				2,
+			),
+		)
+
+	# 5. Personal Jewellery Memo Items (optional per madhhab)
+	jewel_pure_g = 0.0
+	jewel_val = 0.0
+	for item in prof.get("jewellery_items") or []:
+		if not isinstance(item, dict):
+			continue
+		wt = max(0.0, flt(item.get("weight_grams")))
+		karat = max(1.0, min(24.0, flt(item.get("purity_karat") or 22.0)))
+		pure_g = wt * (karat / 24.0)
+		jewel_pure_g += pure_g
+		jewel_val += pure_g * gold_24k
+
+	jewel_zakatable = jewel_val if prof.get("include_personal_jewellery") else 0.0
+
+	# 6. Deductible Liabilities
+	cc_liab = max(
+		0.0,
+		flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(g.credit - g.debit), 0)
+				   FROM `tabGL Entry` g
+				   JOIN `tabAccount` a ON a.name = g.account
+				   WHERE g.is_cancelled = 0 AND g.company = %s
+				     AND a.parent_account LIKE 'Credit Cards%%'""",
+				(company,),
+			)[0][0],
+			2,
+		),
+	)
+	lt_liab = 0.0
+	if prof.get("deduct_long_term_debt"):
+		lt_liab = max(
+			0.0,
+			flt(
+				frappe.db.sql(
+					"""SELECT COALESCE(SUM(g.credit - g.debit), 0)
+					   FROM `tabGL Entry` g
+					   JOIN `tabAccount` a ON a.name = g.account
+					   WHERE g.is_cancelled = 0 AND g.company = %s
+					     AND a.parent_account LIKE 'Loans & Mortgages%%'""",
+					(company,),
+				)[0][0],
+				2,
+			),
+		)
+
+	gross_zakatable = round(
+		max(0.0, liquid)
+		+ arb_debt_val
+		+ (equity_val * eq_pct)
+		+ gold_coins_total
+		+ pf_val
+		+ recv_val
+		+ jewel_zakatable,
+		2,
+	)
+	deductible_liab = round(cc_liab + lt_liab, 2)
+	net_zakatable = round(max(0.0, gross_zakatable - deductible_liab), 2)
+	meets_nisab = net_zakatable >= nisab_val
+	zakaath_due = round(net_zakatable * 0.025, 2) if meets_nisab else 0.0
+
+	# Paid in current FY
+	paid_fy = max(
+		0.0,
+		flt(
+			frappe.db.sql(
+				"""SELECT COALESCE(SUM(g.debit - g.credit), 0)
+				   FROM `tabGL Entry` g
+				   WHERE g.is_cancelled = 0 AND g.company = %s
+				     AND g.account LIKE '%%Zakaath%%'
+				     AND g.posting_date BETWEEN %s AND %s""",
+				(company, fy_start, fy_end),
+			)[0][0],
+			2,
+		),
+	)
+	remaining_due = round(max(0.0, zakaath_due - paid_fy), 2)
+
+	return {
+		"fy": fy_lbl,
+		"profile": prof,
+		"nisab_value": nisab_val,
+		"liquid": round(max(0.0, liquid), 2),
+		"arb_debt": round(arb_debt_val, 2),
+		"equity_raw": round(equity_val, 2),
+		"equity_zakatable": round(equity_val * eq_pct, 2),
+		"gold_coins": round(gold_coins_total, 2),
+		"pf_included": round(pf_val, 2),
+		"receivables": round(recv_val, 2),
+		"jewellery_pure_grams": round(jewel_pure_g, 2),
+		"jewellery_value": round(jewel_val, 2),
+		"jewellery_included": round(jewel_zakatable, 2),
+		"cc_liab": round(cc_liab, 2),
+		"lt_liab": round(lt_liab, 2),
+		"gross_zakatable": gross_zakatable,
+		"deductible_liab": deductible_liab,
+		"net_zakatable": net_zakatable,
+		"meets_nisab": meets_nisab,
+		"zakaath_due": zakaath_due,
+		"paid_fy": paid_fy,
+		"remaining_due": remaining_due,
+	}
+
+
+def _add_zakaath_advisory(cards, company, fy_label):
+	s = _compute_zakaath_summary(company, fy_label=fy_label)
+	if not s or s["net_zakatable"] <= 0:
+		return
+	prof = s["profile"]
+	rows = [
+		{"name": "Bank, Cash & Wallets", "holder": "GL", "value": s["liquid"], "c1": "100%", "c1_num": 100, "c2": "", "c2_num": None},
+		{"name": "Arbitrage & Debt MFs", "holder": "Holdings", "value": s["arb_debt"], "c1": "100%", "c1_num": 100, "c2": "", "c2_num": None},
+		{"name": "Equity MFs & Stocks", "holder": "Holdings", "value": s["equity_zakatable"], "c1": f"{flt(prof['equity_zakatable_pct']):.0f}%", "c1_num": flt(prof["equity_zakatable_pct"]), "c2": "", "c2_num": None},
+		{"name": "Gold Coins / Gold ETF", "holder": "GL+Hold", "value": s["gold_coins"], "c1": "100%", "c1_num": 100, "c2": "", "c2_num": None},
+	]
+	if s["jewellery_value"] > 0:
+		rows.append({
+			"name": f"Personal Jewellery ({s['jewellery_pure_grams']:.1f}g 24K eq.)",
+			"holder": "Memo",
+			"value": s["jewellery_included"],
+			"c1": "Included" if prof["include_personal_jewellery"] else "Exempt",
+			"c1_num": 1 if prof["include_personal_jewellery"] else 0,
+			"c2": f"₹{flt(prof['gold_rate_24k']):,.0f}/g",
+			"c2_num": flt(prof["gold_rate_24k"]),
+		})
+	if s["receivables"] > 0:
+		rows.append({"name": "Family Receivables (Net)", "holder": "GL", "value": s["receivables"], "c1": "100%", "c1_num": 100, "c2": "", "c2_num": None})
+	if s["pf_included"] > 0:
+		rows.append({"name": "Provident Fund", "holder": "GL", "value": s["pf_included"], "c1": "Included", "c1_num": 1, "c2": "", "c2_num": None})
+	if s["deductible_liab"] > 0:
+		rows.append({"name": "Deductible Liabilities", "holder": "Less", "value": -s["deductible_liab"], "c1": "Short-term" if not prof["deduct_long_term_debt"] else "Incl. Loans", "c1_num": None, "c2": "", "c2_num": None})
+	rows.append({"name": f"Zakaath Due @ 2.5% ({s['fy']})", "holder": "Summary", "value": s["zakaath_due"], "c1": f"Paid ₹{s['paid_fy']:,.0f}", "c1_num": s["paid_fy"], "c2": f"Rem ₹{s['remaining_due']:,.0f}", "c2_num": s["remaining_due"]})
+
+	_add(
+		cards,
+		f"zakaath_advisor_{fy_label}",
+		"info" if s["remaining_due"] <= 0 else "warn",
+		"Zakaath",
+		f"Zakaath ({fy_label}): ₹{s['remaining_due']:,.0f} remaining" if s["remaining_due"] > 0 else f"Zakaath ({fy_label}): Paid in full",
+		f"Net zakatable wealth: ₹{s['net_zakatable']:,.0f} (Nisab: ₹{s['nisab_value']:,.0f}). Annual 2.5% due: ₹{s['zakaath_due']:,.0f} · Paid in {fy_label}: ₹{s['paid_fy']:,.0f}.",
+		action_label="Review Zakaath",
+		tab="accounts",
+		subtab="accounts-holdings",
+		score=68 if s["remaining_due"] > 0 else 35,
+		disclaimer=True,
+		details={
+			"columns": ["Component", "Source", "Amount", "Rule", "Rate / Note"],
+			"rows": rows,
+			"total_value": s["net_zakatable"],
+			"guide": (
+				"Configurable via family_zakaath_profile (personal jewellery toggle, 24K gold rate, "
+				"equity zakatable %, PF, receivables, and debt deduction). Confirm final ruling with your scholar."
+			),
+		},
+	)
+
+
+@frappe.whitelist()
+def get_zakaath_profile():
+	company, can_write = _resolve_portal_company()
+	return {"ok": True, "can_write": can_write, "summary": _compute_zakaath_summary(company)}
+
+
+@frappe.whitelist(methods=["POST"])
+def save_zakaath_profile(profile_json):
+	company, can_write = _resolve_portal_company()
+	if not can_write:
+		frappe.throw(_("You do not have write permission on this portal."), frappe.PermissionError)
+	raw = json.loads(profile_json) if isinstance(profile_json, str) else (profile_json or {})
+	base = _default_zakaath_profile()
+	if isinstance(raw, dict):
+		base.update({k: v for k, v in raw.items() if k in base})
+	frappe.db.set_default(_zakaath_key(company), json.dumps(base))
+	return {"ok": True, "summary": _compute_zakaath_summary(company)}
