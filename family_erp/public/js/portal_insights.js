@@ -239,13 +239,33 @@
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0.85rem;margin-bottom:0.9rem;">
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
-            <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Top Controllable Increases (T12m vs Prior 12m)</h3>
-            ${_renderMoversList(d.top_increases, true)}
-            ${_noteBox(n.movers)}
+            <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Cash Flow Split (50 / 30 / 20 Framework)</h3>
+            <div style="display:flex;border-radius:6px;overflow:hidden;margin-bottom:0.55rem;background:var(--border-color);">${(d.budget_split || []).filter((b) => b.pct > 0).map((b) => `<div title="${esc(b.label)}: ${esc(inrFull(b.value))} (${b.pct}%)" style="width:${Math.max(1, b.pct)}%;background:${b.color};height:14px;"></div>`).join('')}</div>
+            ${(d.budget_split || []).map((b) => `<div style="display:flex;justify-content:space-between;align-items:center;font-size:0.78rem;padding:0.28rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));gap:0.4rem;">
+              <span style="display:flex;align-items:center;gap:0.4rem;"><span style="width:9px;height:9px;border-radius:2px;background:${b.color};display:inline-block;"></span>${esc(b.label)} <span style="font-size:0.68rem;color:var(--text-muted);">(${esc(b.target)})</span></span>
+              <span style="font-variant-numeric:tabular-nums;white-space:nowrap;"><strong>${esc(inrShort(b.monthly))}/mo</strong> <span style="color:var(--text-muted);font-size:0.72rem;">(${b.pct}%)</span></span>
+            </div>`).join('')}
+            ${_noteBox(n.split)}
           </div>
           <div class="panel-card" style="padding:0.8rem 0.9rem;margin:0;">
-            <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Top Controllable Reductions (T12m vs Prior 12m)</h3>
-            ${_renderMoversList(d.top_decreases, false)}
+            <h3 style="margin:0 0 0.45rem;font-size:0.9rem;">Where Your Money Goes (T12m Avg / Month)</h3>
+            ${(() => {
+              const cats = d.top_categories || [];
+              if (!cats.length) return '<div style="font-size:0.78rem;color:var(--text-muted);">No discretionary categories in last 12m.</div>';
+              const maxM = Math.max(1, ...cats.map((c) => c.monthly_avg));
+              return cats.map((c) => {
+                const w = Math.max(3, Math.round((c.monthly_avg / maxM) * 100));
+                const clr = c.bucket === 'Wants' ? '#d97706' : '#2563eb';
+                return `<div style="margin-bottom:0.42rem;">
+                  <div style="display:flex;justify-content:space-between;font-size:0.77rem;margin-bottom:0.12rem;">
+                    <span><strong>${esc(c.category)}</strong> <span style="font-size:0.67rem;color:var(--text-muted);">${esc(c.bucket)}</span></span>
+                    <span style="font-variant-numeric:tabular-nums;"><strong>${esc(inrShort(c.monthly_avg))}/mo</strong> <span style="color:var(--text-muted);font-size:0.7rem;">(${c.pct_of_income}%)</span></span>
+                  </div>
+                  <div style="height:6px;border-radius:999px;background:var(--border-color);overflow:hidden;"><div style="width:${w}%;height:100%;background:${clr};"></div></div>
+                </div>`;
+              }).join('');
+            })()}
+            ${_noteBox(n.top_cats)}
           </div>
         </div>
 

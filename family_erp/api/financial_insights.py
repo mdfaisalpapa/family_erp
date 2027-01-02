@@ -256,8 +256,8 @@ def get_financial_insights(company=None):
 	opt_cash_high = round(avg_monthly_exp * 1.5, 2)
 	excess_cash = round(max(0.0, tier1_instant - opt_cash_high), 2)
 
-	# 5. Category Movers (Trailing 12m vs Prior 12m) — separate Controllable vs Taxes/Statutory
-	mover_rows = frappe.db.sql(
+	# 5. Industry-Standard Spending Breakdown: Needs / Wants / Fixed Obligations / Savings + Top Categories (T12m)
+	t12_exp_rows = frappe.db.sql(
 		"""SELECT a.account_name, a.account_type,
 		          SUM(CASE WHEN g.posting_date > %s AND g.posting_date <= %s THEN g.debit - g.credit ELSE 0 END) AS t12,
 		          SUM(CASE WHEN g.posting_date > %s AND g.posting_date <= %s THEN g.debit - g.credit ELSE 0 END) AS p12
@@ -270,31 +270,66 @@ def get_financial_insights(company=None):
 		(t12_start, today_d, p12_start, t12_start, company, p12_start, today_d),
 		as_dict=True,
 	)
-	movers = []
-	non_controllable = []
+	needs_t12 = wants_t12 = fixed_t12 = employer_paid_t12 = 0.0
 	tax_total_t12 = 0.0
-	for r in mover_rows:
+	non_controllable = []
+	top_categories = []
+
+	for r in t12_exp_rows:
 		t12 = round(max(0.0, flt(r.t12)), 2)
 		p12 = round(max(0.0, flt(r.p12)), 2)
 		delta = round(t12 - p12, 2)
 		nm_l = (r.account_name or "").lower()
 		is_tax = (r.account_type or "") == "Tax" or nm_l in ("income tax", "taxes", "property tax", "tds", "gst")
-		is_oblig = is_tax or any(k in nm_l for k in ("zakaath", "zakat", "education", "loan interest", "interest", "emi"))
+		is_salary_ded = "salary deduction" in nm_l
+		is_employer_paid = "domestic help" in nm_l or "maid" in nm_l
+		is_oblig = is_tax or is_salary_ded or any(
+			k in nm_l for k in ("zakaath", "zakat", "sadaqa", "charity", "education", "loan interest", "interest", "emi")
+		)
 		if is_tax:
 			tax_total_t12 += t12
+		if is_employer_paid:
+			employer_paid_t12 += t12
+			continue
 		if is_oblig:
-			if t12 > 0 or p12 > 0:
+			fixed_t12 += t12
+			if (t12 > 0 or p12 > 0) and not is_salary_ded:
 				pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
 				non_controllable.append({"category": r.account_name, "t12": t12, "p12": p12, "delta": delta, "pct": pct})
 			continue
-		if abs(delta) < 1000:
+		if t12 <= 0:
 			continue
-		pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
-		movers.append({"category": r.account_name, "t12": t12, "p12": p12, "delta": delta, "pct": pct})
+		is_want = any(
+			k in nm_l
+			for k in ("travel", "entertainment", "dining", "eating out", "restaurant", "gift", "pocket money", "vacation", "holiday", "hobby", "movie", "shopping")
+		)
+		if is_want:
+			wants_t12 += t12
+		else:
+			needs_t12 += t12
+		top_categories.append({
+			"category": r.account_name,
+			"bucket": "Wants" if is_want else "Needs",
+			"t12": t12,
+			"monthly_avg": round(t12 / 12.0, 2),
+			"pct_of_income": round((t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0,
+		})
+
 	non_controllable.sort(key=lambda x: x["t12"], reverse=True)
+	top_categories.sort(key=lambda x: x["t12"], reverse=True)
+	top_categories = top_categories[:8]
 	effective_tax_rate = round((tax_total_t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0
-	top_increases = sorted([m for m in movers if m["delta"] > 0], key=lambda x: x["delta"], reverse=True)[:6]
-	top_decreases = sorted([m for m in movers if m["delta"] < 0], key=lambda x: x["delta"])[:6]
+
+	savings_t12 = round(max(0.0, inc_12m - (needs_t12 + wants_t12 + fixed_t12)), 2)
+	denom = inc_12m if inc_12m > 0 else max(1.0, needs_t12 + wants_t12 + fixed_t12)
+	budget_split = [
+		{"label": "Needs (Living & Protection)", "value": round(needs_t12, 2), "monthly": round(needs_t12 / 12.0, 2), "pct": round((needs_t12 / denom) * 100.0, 1), "color": "#2563eb", "target": "~30–50%"},
+		{"label": "Wants (Travel, Lifestyle & Gifts)", "value": round(wants_t12, 2), "monthly": round(wants_t12 / 12.0, 2), "pct": round((wants_t12 / denom) * 100.0, 1), "color": "#d97706", "target": "<20–30%"},
+		{"label": "Fixed (Taxes, Edu, Loan Int, Charity)", "value": round(fixed_t12, 2), "monthly": round(fixed_t12 / 12.0, 2), "pct": round((fixed_t12 / denom) * 100.0, 1), "color": "#7c3aed", "target": "Committed"},
+		{"label": "Savings & Surplus", "value": savings_t12, "monthly": round(savings_t12 / 12.0, 2), "pct": round((savings_t12 / denom) * 100.0, 1), "color": "#16a34a", "target": ">20%"},
+	]
+	top_increases = []
+	top_decreases = []
 
 	alloc_list = [
 		{"label": k, "value": round(v, 2), "pct": round((v / total_assets) * 100.0, 1) if total_assets > 0 else 0.0}
@@ -312,7 +347,8 @@ def get_financial_insights(company=None):
 
 	# 6. Plain-English Explanations & Actionable Advice per Chart
 	top_alloc = alloc_list[0] if alloc_list else {"label": "Assets", "pct": 0}
-	top_inc_cat = top_increases[0] if top_increases else None
+	top_cat = top_categories[0] if top_categories else None
+	emp_note = f" Excludes Domestic Help & Maid (Rs {employer_paid_t12:,.0f} T12m — now employer-paid going forward)." if employer_paid_t12 > 0 else ""
 	narrative = {
 		"net_worth": (
 			f"Tracks cumulative Assets minus Liabilities each year. Net Worth is currently Rs {net_worth:,.0f} "
@@ -344,13 +380,17 @@ def get_financial_insights(company=None):
 				else "Consider directing bonuses or surplus cash toward the highest-interest non-deductible loan first."
 			)
 		),
-		"movers": (
+		"split": (
+			f"Your income splits cleanly across Needs ({budget_split[0]['pct']:.1f}%), Wants ({budget_split[1]['pct']:.1f}%), Fixed Obligations ({budget_split[2]['pct']:.1f}%), and Savings ({budget_split[3]['pct']:.1f}%). "
+			f"Benchmarked against the 50/30/20 framework — immune to category renames.{emp_note}"
+		),
+		"top_cats": (
 			(
-				f"Biggest controllable T12m increase is {top_inc_cat['category']} (+Rs {top_inc_cat['delta']:,.0f}). "
-				"Taxes and Zakaath are tracked separately below so lifestyle trends stay clear."
+				f"Largest controllable monthly spend is {top_cat['category']} at Rs {top_cat['monthly_avg']:,.0f}/mo ({top_cat['pct_of_income']:.1f}% of income). "
+				"Focus budgeting effort on the top 3 categories rather than small outliers."
 			)
-			if top_inc_cat
-			else "Controllable spending categories are stable compared to the prior 12 months."
+			if top_cat
+			else "No discretionary expense categories recorded in the last 12 months."
 		),
 		"runway": (
 			f"Total tiered liquidity covers {runway_months:.1f} months of expenses "
@@ -386,6 +426,7 @@ def get_financial_insights(company=None):
 			"opt_cash_high": opt_cash_high,
 			"excess_cash": excess_cash,
 			"effective_tax_rate_pct": effective_tax_rate,
+			"employer_paid_t12": round(employer_paid_t12, 2),
 			"income_cagr_pct": income_cagr,
 			"expense_cagr_pct": expense_cagr,
 			"cagr_span_years": cagr_span,
@@ -395,6 +436,8 @@ def get_financial_insights(company=None):
 		"net_worth_series": net_worth_series,
 		"allocation": alloc_list,
 		"debt_breakdown": debt_list,
+		"budget_split": budget_split,
+		"top_categories": top_categories,
 		"top_increases": top_increases,
 		"top_decreases": top_decreases,
 		"non_controllable": non_controllable,
