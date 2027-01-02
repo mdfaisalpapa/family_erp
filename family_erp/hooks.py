@@ -227,7 +227,6 @@ doc_events = {
 
 scheduler_events = {
 	"daily": [
-		"family_erp.tasks.email_statements.poll_and_import_alerts",
 		"family_erp.recurring.run_daily_recurring_transactions",
 		"family_erp.api.portfolio_perf.run_daily_holdings_refresh",
 	],
@@ -239,6 +238,9 @@ scheduler_events = {
 		"family_erp.tasks.digest.send_monthly_snapshot"
 	],
 	"cron": {
+		"*/15 * * * *": [
+			"family_erp.tasks.email_statements.poll_and_import_alerts"
+		],
 		"0 2 1,16 * *": [
 			"family_erp.tasks.email_statements.poll_and_import_statements"
 		]

@@ -89,7 +89,7 @@ _UPI_PAID_TO_RE = re.compile(
 	re.I,
 )
 _UPI_SENDER_RE = re.compile(
-	r"Sender\s*:\s*(.+?)(?=\s*\(VPA|\s+[a-z]\.\s+UPI|\s+UPI\s+Ref|$)",
+	r"Sender\s*:\s*(.+?)(?=\s+[a-z]\.\s+UPI|\s+UPI\s+Ref|\s+Need\s+Help|$)",
 	re.I,
 )
 _NACH_TOWARDS_RE = re.compile(

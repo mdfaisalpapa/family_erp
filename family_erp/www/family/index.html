@@ -4151,19 +4151,22 @@
         modal.id = 'stmt-split-modal';
         modal.className = 'modal-backdrop';
         modal.innerHTML =
-          '<div class="modal-card" style="max-width:520px;">' +
-            '<div class="modal-header"><h3 style="margin:0;">Split Statement Row</h3><button type="button" class="modal-close" onclick="document.getElementById(\'stmt-split-modal\').classList.remove(\'open\')">&times;</button></div>' +
+          '<div class="modal-dialog" style="max-width:560px;">' +
+            '<div class="modal-header"><h3 style="margin:0;">Split Statement Row</h3><button type="button" class="btn btn-outline" style="padding:0.15rem 0.5rem;font-size:1rem;line-height:1;" onclick="document.getElementById(\'stmt-split-modal\').classList.remove(\'open\')">&times;</button></div>' +
             '<div class="modal-body">' +
               '<div id="stmt-split-info" style="font-size:0.82rem;color:var(--text-muted);margin-bottom:0.6rem;"></div>' +
-              '<div id="stmt-split-rows" style="display:grid;gap:0.4rem;margin-bottom:0.5rem;"></div>' +
-              '<div id="stmt-split-summary" style="font-size:0.78rem;font-weight:600;margin-bottom:0.6rem;"></div>' +
-              '<button type="button" class="btn btn-outline" style="padding:0.2rem 0.55rem;font-size:0.76rem;" onclick="addStmtSplitRow()">+ Add Split</button>' +
+              '<div id="stmt-split-rows" style="display:grid;gap:0.45rem;margin-bottom:0.55rem;"></div>' +
+              '<div id="stmt-split-summary" style="font-size:0.78rem;font-weight:600;margin-bottom:0.65rem;"></div>' +
+              '<button type="button" class="btn btn-outline" style="padding:0.25rem 0.6rem;font-size:0.78rem;" onclick="addStmtSplitRow()">+ Add Split</button>' +
             '</div>' +
-            '<div class="modal-footer">' +
+            '<div style="display:flex;justify-content:flex-end;gap:0.5rem;margin-top:0.8rem;padding-top:0.65rem;border-top:1px solid var(--border-color);">' +
               '<button type="button" class="btn btn-outline" onclick="clearStagedRowSplits()">Clear Splits</button>' +
               '<button type="button" class="btn btn-primary" onclick="saveStagedRowSplits()">Save Splits</button>' +
             '</div>' +
           '</div>';
+        modal.addEventListener('click', function(ev) {
+          if (ev.target === modal) modal.classList.remove('open');
+        });
         document.body.appendChild(modal);
       }
       const isInflow = row.tx_type === 'Income' || (row.tx_type === 'Transfer' && row.orig_tx_type === 'Income');
@@ -4383,7 +4386,7 @@
         }
         return true;
       });
-      const loadMoreHtml = stmtLogsHasMore
+      const loadMoreHtml = stmtLogsHasMore && (indexedLogs.length > 0 || showImported || showUnmatched || subjectQuery)
         ? `<div style="padding:0.75rem 0;text-align:center;"><button type="button" id="stmt-logs-load-more-btn" class="btn btn-outline" style="padding:0.35rem 0.9rem;font-size:0.8rem;" onclick="loadMoreStatementLogs()">Load more (showing ${stmtLogsCache.length} of ${stmtLogsTotalCount})</button></div>`
         : '';
       if (!indexedLogs.length) {
