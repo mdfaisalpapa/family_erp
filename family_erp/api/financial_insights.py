@@ -42,7 +42,7 @@ def save_insight_preference(action: str, key: str = "", value: str = ""):
 	if act == "set_bucket" and k:
 		if v in ("", "auto", "default"):
 			prefs["category_buckets"].pop(k, None)
-		elif v in ("needs", "wants", "fixed", "exclude"):
+		elif v in ("needs", "wants", "fixed", "charity", "exclude"):
 			prefs["category_buckets"][k] = v
 	elif act == "set_cycle" and k:
 		try:
@@ -333,7 +333,7 @@ def get_financial_insights(company=None):
 		(t12_start, today_d, p12_start, t12_start, company, p12_start, today_d),
 		as_dict=True,
 	)
-	needs_t12 = wants_t12 = fixed_t12 = employer_paid_t12 = 0.0
+	needs_t12 = wants_t12 = fixed_t12 = charity_t12 = employer_paid_t12 = 0.0
 	tax_total_t12 = 0.0
 	non_controllable = []
 	top_categories = []
@@ -349,12 +349,14 @@ def get_financial_insights(company=None):
 			tax_total_t12 += t12
 
 		override = str(cat_overrides.get(r.account_name) or "").lower()
-		if override in ("needs", "wants", "fixed", "exclude"):
+		if override in ("needs", "wants", "fixed", "charity", "exclude"):
 			bucket = override
 		elif "domestic help" in nm_l or "maid" in nm_l:
 			bucket = "exclude"
+		elif any(k in nm_l for k in ("zakaath", "zakat", "sadaqa", "charity", "donation")):
+			bucket = "charity"
 		elif is_tax or is_salary_ded or any(
-			k in nm_l for k in ("zakaath", "zakat", "sadaqa", "charity", "education", "loan interest", "interest", "emi")
+			k in nm_l for k in ("education", "loan interest", "interest", "emi")
 		):
 			bucket = "fixed"
 		elif any(
@@ -370,6 +372,20 @@ def get_financial_insights(company=None):
 
 		if bucket == "exclude":
 			employer_paid_t12 += t12
+			continue
+		if bucket == "charity":
+			charity_t12 += eff_t12
+			if t12 > 0 or p12 > 0:
+				pct = round((delta / p12) * 100.0, 1) if p12 > 0 else None
+				non_controllable.append({
+					"category": r.account_name,
+					"bucket": "charity",
+					"t12": t12,
+					"p12": p12,
+					"delta": delta,
+					"pct": pct,
+					"cycle_years": cycle_yrs,
+				})
 			continue
 		if bucket == "fixed":
 			fixed_t12 += eff_t12
@@ -406,12 +422,13 @@ def get_financial_insights(company=None):
 	top_categories = top_categories[:8]
 	effective_tax_rate = round((tax_total_t12 / inc_12m) * 100.0, 1) if inc_12m > 0 else 0.0
 
-	savings_t12 = round(max(0.0, inc_12m - (needs_t12 + wants_t12 + fixed_t12)), 2)
-	denom = inc_12m if inc_12m > 0 else max(1.0, needs_t12 + wants_t12 + fixed_t12)
+	savings_t12 = round(max(0.0, inc_12m - (needs_t12 + wants_t12 + fixed_t12 + charity_t12)), 2)
+	denom = inc_12m if inc_12m > 0 else max(1.0, needs_t12 + wants_t12 + fixed_t12 + charity_t12)
 	budget_split = [
 		{"label": "Needs (Living & Protection)", "value": round(needs_t12, 2), "monthly": round(needs_t12 / 12.0, 2), "pct": round((needs_t12 / denom) * 100.0, 1), "color": "#2563eb", "target": "~30–50%"},
 		{"label": "Wants (Travel, Lifestyle & Gifts)", "value": round(wants_t12, 2), "monthly": round(wants_t12 / 12.0, 2), "pct": round((wants_t12 / denom) * 100.0, 1), "color": "#d97706", "target": "<20–30%"},
-		{"label": "Fixed (Taxes, Edu, Loan Int, Charity)", "value": round(fixed_t12, 2), "monthly": round(fixed_t12 / 12.0, 2), "pct": round((fixed_t12 / denom) * 100.0, 1), "color": "#7c3aed", "target": "Committed"},
+		{"label": "Fixed (Taxes, Edu, Loan Int)", "value": round(fixed_t12, 2), "monthly": round(fixed_t12 / 12.0, 2), "pct": round((fixed_t12 / denom) * 100.0, 1), "color": "#7c3aed", "target": "Committed"},
+		{"label": "Charity & Giving (Zakaath, Sadaqa)", "value": round(charity_t12, 2), "monthly": round(charity_t12 / 12.0, 2), "pct": round((charity_t12 / denom) * 100.0, 1), "color": "#0d9488", "target": "Giving"},
 		{"label": "Savings & Surplus", "value": savings_t12, "monthly": round(savings_t12 / 12.0, 2), "pct": round((savings_t12 / denom) * 100.0, 1), "color": "#16a34a", "target": ">20%"},
 	]
 	top_increases = []
@@ -467,7 +484,7 @@ def get_financial_insights(company=None):
 			)
 		),
 		"split": (
-			f"Your income splits cleanly across Needs ({budget_split[0]['pct']:.1f}%), Wants ({budget_split[1]['pct']:.1f}%), Fixed Obligations ({budget_split[2]['pct']:.1f}%), and Savings ({budget_split[3]['pct']:.1f}%). "
+			f"Your income splits across Needs ({budget_split[0]['pct']:.1f}%), Wants ({budget_split[1]['pct']:.1f}%), Fixed ({budget_split[2]['pct']:.1f}%), Charity ({budget_split[3]['pct']:.1f}%), and Savings ({budget_split[4]['pct']:.1f}%). "
 			f"Benchmarked against the 50/30/20 framework — immune to category renames.{emp_note}"
 		),
 		"top_cats": (

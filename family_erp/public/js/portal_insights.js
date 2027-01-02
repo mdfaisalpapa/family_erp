@@ -295,6 +295,7 @@
                         <option value="needs"${c.raw_bucket === 'needs' ? ' selected' : ''}>Needs</option>
                         <option value="wants"${c.raw_bucket === 'wants' ? ' selected' : ''}>Wants</option>
                         <option value="fixed">Fixed</option>
+                        <option value="charity">Charity</option>
                         <option value="exclude">Exclude</option>
                       </select>
                       <select aria-label="Cycle years ${esc(c.category)}" title="Spread over N years (e.g. 4y LTC)" style="font-size:0.65rem;padding:0.05rem 0.2rem;border-radius:4px;border:1px solid var(--border-color);background:var(--card-bg,#fff);color:var(--text-muted);cursor:pointer;" onchange="window._saveInsightPref('set_cycle','${catJs}',this.value)">
