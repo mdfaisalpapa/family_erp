@@ -948,9 +948,12 @@ def predict_monthly_expense(months=6):
 	rec_rules = frappe.get_all(
 		"Family Recurring Rule",
 		filters={"company": company, "is_active": 1, "tx_type": "Expense"},
-		fields=["name", "rule_name", "amount", "frequency", "repeat_interval", "from_account", "to_account"],
+		fields=["name", "rule_name", "amount", "frequency", "repeat_interval", "from_account", "to_account", "start_date", "max_occurrences"],
 		ignore_permissions=True,
 	)
+	n_months = max(1, len(all_months))
+	cat_mo_avg = {acc: max(0.0, flt(c.get("included_total")) / n_months) for acc, c in cats.items()}
+	today_d_pred = getdate(today())
 	rec_monthly = 0.0
 	rec_rules_list = []
 	for rr in rec_rules:
@@ -974,14 +977,25 @@ def predict_monthly_expense(months=6):
 		from_liq = rr.from_account in liquid_accounts
 		to_liq = bool(rr.to_account and rr.to_account in liquid_accounts)
 		non_liquid = not (from_liq or to_liq)
+		is_future = bool(rr.start_date and getdate(rr.start_date) > today_d_pred)
+		is_onetime = cint(rr.max_occurrences or 0) == 1
 		skip_reason = ""
 		if acct_excl:
 			skip_reason = "category excluded"
 		elif non_liquid:
 			skip_reason = "non-liquid"
-		is_r_excl = user_excl or acct_excl or non_liquid
+		elif is_future:
+			skip_reason = "future rule"
+		elif is_onetime:
+			skip_reason = "one-time rule"
+		is_r_excl = user_excl or acct_excl or non_liquid or is_future or is_onetime
 		if not is_r_excl:
-			rec_monthly += mo_eq
+			# Never subtract more than the category's actual monthly average in the analyzed window
+			cap = cat_mo_avg.get(rr.to_account, 0.0) if rr.to_account else mo_eq
+			ded_amt = min(mo_eq, cap)
+			if ded_amt <= 0.01:
+				skip_reason = "not in analyzed months"
+			rec_monthly += ded_amt
 		rec_rules_list.append({
 			"name": rr.name,
 			"rule_name": rr.rule_name or rr.name,
