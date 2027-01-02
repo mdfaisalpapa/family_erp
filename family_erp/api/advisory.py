@@ -1582,6 +1582,62 @@ def _save_jewellery_meta(company, data):
 	frappe.db.set_default(_jewel_meta_key(company), json.dumps(data or {}))
 
 
+@frappe.whitelist()
+def fetch_metal_market_rates(force=0):
+	"""Fetch live Gold (24K) and Silver (999) INR/gram rates from Yahoo Finance (cached 12h)."""
+	import time as _time
+	cache_key = "family_metal_rates_cache"
+	now_ts = int(_time.time())
+	cached = {}
+	try:
+		cached = json.loads(frappe.db.get_default(cache_key) or "{}") or {}
+	except Exception:
+		cached = {}
+
+	if not cint(force) and cached.get("gold_24k") and (now_ts - cint(cached.get("fetched_at") or 0)) < 43200:
+		return {"ok": True, "cached": True, **cached}
+
+	try:
+		import requests
+		hdr = {"User-Agent": "Mozilla/5.0"}
+
+		def _last_px(sym):
+			r = requests.get(
+				f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?range=5d&interval=1d",
+				headers=hdr,
+				timeout=8,
+			)
+			r.raise_for_status()
+			return float(r.json()["chart"]["result"][0]["meta"]["regularMarketPrice"])
+
+		xau = _last_px("GC=F")
+		xag = _last_px("SI=F")
+		usdinr = _last_px("INR=X")
+		troy_oz_g = 31.1034768
+		gold_24k = round(xau * usdinr / troy_oz_g, 2)
+		silver_999 = round(xag * usdinr / troy_oz_g, 2)
+		payload = {
+			"gold_24k": gold_24k,
+			"gold_22k": round(gold_24k * 22.0 / 24.0, 2),
+			"silver_999": silver_999,
+			"usdinr": round(usdinr, 2),
+			"fetched_at": now_ts,
+			"source": "Yahoo Finance (GC=F, SI=F, INR=X)",
+		}
+		frappe.db.set_default(cache_key, json.dumps(payload))
+		frappe.db.commit()
+		return {"ok": True, "cached": False, **payload}
+	except Exception as exc:
+		if cached.get("gold_24k"):
+			return {"ok": True, "cached": True, "stale": True, **cached}
+		return {
+			"ok": False,
+			"error": str(exc),
+			"gold_24k": 10000.0,
+			"silver_999": 128.0,
+		}
+
+
 def _default_zakaath_profile():
 	return {
 		"enabled": True,
@@ -1908,21 +1964,41 @@ def _compute_zakaath_summary(company, fy_label=None):
 	# 5a. Jewellery Accounts (single source of truth linked from Fixed Assets -> Jewellery)
 	jewel_meta = _load_jewellery_meta(company)
 	jewellery_accounts = []
+	silver_999_rate = 128.0
+	try:
+		_mr = json.loads(frappe.db.get_default("family_metal_rates_cache") or "{}") or {}
+		if flt(_mr.get("silver_999")) > 0:
+			silver_999_rate = flt(_mr.get("silver_999"))
+	except Exception:
+		pass
 	for j_acc, jm in jewel_meta.items():
 		if not isinstance(jm, dict) or not jm.get("is_jewellery"):
 			continue
 		if not frappe.db.exists("Account", {"name": j_acc, "company": company, "disabled": 0}):
 			continue
+		metal = str(jm.get("metal") or "Gold").strip().title()
+		if metal not in ("Gold", "Silver"):
+			metal = "Gold"
 		tot_g = max(0.0, flt(jm.get("total_grams")))
 		ex_g = max(0.0, min(tot_g, flt(jm.get("exempt_grams"))))
-		karat = max(1.0, min(24.0, flt(jm.get("purity_karat") or 22.0)))
+		karat = max(1.0, flt(jm.get("purity_karat") or (925.0 if metal == "Silver" else 22.0)))
+		if metal == "Gold":
+			karat = min(24.0, karat)
+			purity_factor = karat / 24.0
+			rate_per_g = gold_24k
+		else:
+			purity_factor = (karat / 1000.0) if karat > 24 else (karat / 24.0)
+			rate_per_g = silver_999_rate
+		ded_pct = max(0.0, min(50.0, flt(jm.get("selling_deduction_pct") or 0.0)))
+		net_factor = max(0.0, 1.0 - (ded_pct / 100.0))
 		zak_g = max(0.0, tot_g - ex_g)
 		owner = _zakaath_owner_from_account(j_acc, primary, known_owners, holder_mappings, account_owner_map)
 		b = buckets.setdefault(owner, _blank_bucket())
-		pure_zak_g = zak_g * (karat / 24.0)
-		pure_tot_g = tot_g * (karat / 24.0)
-		zak_val = pure_zak_g * gold_24k
-		live_val = pure_tot_g * gold_24k
+		pure_zak_g = zak_g * purity_factor
+		pure_tot_g = tot_g * purity_factor
+		gross_live_val = pure_tot_g * rate_per_g
+		live_val = gross_live_val * net_factor
+		zak_val = (pure_zak_g * rate_per_g) * net_factor
 		book_val = flt(
 			frappe.db.sql(
 				"""SELECT COALESCE(SUM(debit - credit), 0)
@@ -1938,10 +2014,14 @@ def _compute_zakaath_summary(company, fy_label=None):
 		jewellery_accounts.append({
 			"account": j_acc,
 			"owner": owner,
+			"metal": metal,
 			"total_grams": round(tot_g, 2),
 			"exempt_grams": round(ex_g, 2),
 			"zakatable_grams": round(zak_g, 2),
 			"purity_karat": round(karat, 1),
+			"selling_deduction_pct": round(ded_pct, 2),
+			"rate_per_gram": round(rate_per_g, 2),
+			"gross_live_value": round(gross_live_val, 2),
 			"book_value": round(book_val, 2),
 			"live_value": round(live_val, 2),
 			"zakatable_value": round(zak_val, 2),
@@ -1949,7 +2029,7 @@ def _compute_zakaath_summary(company, fy_label=None):
 		if not any(ar.get("account") == j_acc for ar in account_rows):
 			account_rows.append({
 				"account": j_acc,
-				"balance": round(book_val, 2),
+				"balance": round(live_val, 2),
 				"owner": owner,
 				"explicit": j_acc in account_owner_map,
 			})
@@ -2237,9 +2317,11 @@ def get_portal_account_meta(account):
 		},
 		"jewellery_meta": {
 			"is_jewellery": is_jewel,
+			"metal": str(jm.get("metal") or "Gold").strip().title(),
 			"total_grams": flt(jm.get("total_grams") or 0),
 			"exempt_grams": flt(jm.get("exempt_grams") or 0),
 			"purity_karat": flt(jm.get("purity_karat") or 22.0),
+			"selling_deduction_pct": flt(jm.get("selling_deduction_pct") or 0.0),
 		},
 		"parent_options": parents,
 		"account_types": _PORTAL_ACCOUNT_TYPES,
@@ -2257,9 +2339,11 @@ def update_portal_account(
 	account_type=None,
 	owner_member=None,
 	disabled=None,
+	jewel_metal=None,
 	jewel_total_grams=None,
 	jewel_exempt_grams=None,
 	jewel_karat=None,
+	jewel_selling_deduction_pct=None,
 ):
 	company, can_write = _resolve_portal_company()
 	if not can_write:
@@ -2326,14 +2410,22 @@ def update_portal_account(
 		if acc_name != final_name and acc_name in jmeta:
 			jmeta.pop(acc_name, None)
 		if is_jewel_req:
+			metal = str(jewel_metal or "Gold").strip().title()
+			if metal not in ("Gold", "Silver"):
+				metal = "Gold"
 			tot_g = max(0.0, flt(jewel_total_grams if jewel_total_grams is not None else 0))
 			ex_g = max(0.0, min(tot_g, flt(jewel_exempt_grams if jewel_exempt_grams is not None else 0)))
-			karat = max(1.0, min(24.0, flt(jewel_karat if jewel_karat is not None else 22.0)))
+			karat = max(1.0, flt(jewel_karat if jewel_karat is not None else (925.0 if metal == "Silver" else 22.0)))
+			if metal == "Gold":
+				karat = min(24.0, karat)
+			ded_pct = max(0.0, min(50.0, flt(jewel_selling_deduction_pct if jewel_selling_deduction_pct is not None else 0)))
 			jmeta[final_name] = {
 				"is_jewellery": True,
+				"metal": metal,
 				"total_grams": round(tot_g, 2),
 				"exempt_grams": round(ex_g, 2),
 				"purity_karat": round(karat, 1),
+				"selling_deduction_pct": round(ded_pct, 2),
 			}
 		else:
 			jmeta.pop(final_name, None)

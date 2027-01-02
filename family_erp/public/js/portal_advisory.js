@@ -473,10 +473,13 @@
           <div style="display:grid;gap:0.28rem;">${jewelAccs.map((ja) => {
             const label = String(ja.account || '').replace(/\s*-\s*FH$/i, '');
             const diff = Math.round(Number(ja.live_value || 0) - Number(ja.book_value || 0));
+            const metalTxt = esc(ja.metal || 'Gold');
+            const dedTxt = Number(ja.selling_deduction_pct || 0) > 0 ? ` · -${esc(ja.selling_deduction_pct)}% selling ded.` : '';
+            const purityTxt = (ja.metal === 'Silver' && Number(ja.purity_karat) > 24) ? `${esc(ja.purity_karat)}` : `${esc(ja.purity_karat)}K`;
             return `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.45rem;font-size:0.74rem;padding:0.2rem 0;border-bottom:1px solid var(--border-subtle,var(--border-color));">
               <div>
-                <strong>${esc(label)}</strong> <span style="color:var(--text-muted);">· ${esc(ja.owner)} · ${esc(ja.purity_karat)}K</span>
-                <div style="font-size:0.69rem;color:var(--text-muted);">${esc(ja.zakatable_grams)}g zakatable / ${esc(ja.total_grams)}g total (${esc(ja.exempt_grams)}g exempt) · Book ${esc(inr(ja.book_value))}${Math.abs(diff) > 100 ? ` · Live ${esc(inr(ja.live_value))}` : ''}</div>
+                <strong>${esc(label)}</strong> <span style="color:var(--text-muted);">· ${esc(ja.owner)} · ${metalTxt} ${purityTxt}${dedTxt}</span>
+                <div style="font-size:0.69rem;color:var(--text-muted);">${esc(ja.zakatable_grams)}g zakatable / ${esc(ja.total_grams)}g total (${esc(ja.exempt_grams)}g exempt) · Net Live ${esc(inr(ja.live_value))}${Math.abs(diff) > 100 ? ` (Book ${esc(inr(ja.book_value))})` : ''}</div>
               </div>
               <div style="display:flex;align-items:center;gap:0.4rem;">
                 <strong style="font-variant-numeric:tabular-nums;">${esc(inr(ja.zakatable_value))}</strong>
@@ -503,7 +506,7 @@
       <div id="zk-summary-wrap">${_renderZakaathSummaryHtml(s)}</div>
       <form onsubmit="saveZakaathCalculatorUI(event)" style="display:grid;gap:0.6rem;">
         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
-          <div class="form-field"><label>24K Gold Rate (₹/g)</label><input id="zk-gold-rate" type="number" step="50" min="100" class="form-control" value="${esc(p.gold_rate_24k ?? 10000)}"></div>
+          <div class="form-field"><label style="display:flex;align-items:center;justify-content:space-between;"><span>24K Gold (₹/g)</span><button type="button" class="btn btn-outline" style="padding:0.04rem 0.35rem;font-size:0.62rem;" onclick="window._zkFetchLiveRates()">Live</button></label><input id="zk-gold-rate" type="number" step="10" min="100" class="form-control" value="${esc(p.gold_rate_24k ?? 10000)}"></div>
           <div class="form-field"><label>Nisab (g 24K)</label><input id="zk-nisab-g" type="number" step="0.01" min="1" class="form-control" value="${esc(p.nisab_gold_grams ?? 87.48)}"></div>
           <div class="form-field"><label>Equity Zakatable (%)</label><input id="zk-eq-pct" type="number" step="1" min="0" max="100" class="form-control" value="${esc(p.equity_zakatable_pct ?? 100)}"></div>
         </div>
@@ -535,6 +538,23 @@
       </form>
     </div>`;
     modal.classList.add('open');
+  };
+
+  window._zkFetchLiveRates = async function () {
+    try {
+      const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.fetch_metal_market_rates?force=1'), { credentials: 'same-origin' });
+      const j = await r.json();
+      const m = j.message || {};
+      if (r.ok && m.ok && m.gold_24k) {
+        const inp = document.getElementById('zk-gold-rate');
+        if (inp) inp.value = Math.round(Number(m.gold_24k));
+        toast(`Live rates: Gold 24K ₹${Math.round(m.gold_24k)}/g · Silver ₹${Math.round(m.silver_999 || 0)}/g (click Save & Recalculate)`, 'success');
+      } else {
+        toast('Could not fetch live metal rates', 'error');
+      }
+    } catch (_) {
+      toast('Network error fetching live metal rates', 'error');
+    }
   };
 
   window.saveZakaathCalculatorUI = async function (ev) {
@@ -705,10 +725,17 @@
           <div class="form-field" style="margin:0;"><label>Account Type</label><select id="ea-type" class="form-control" onchange="document.getElementById('ea-jewel-fields').style.display=this.value==='Jewellery'?'grid':'none'">${typeOpts}</select></div>
           <div class="form-field" style="margin:0;"><label>Owner (Member)</label><select id="ea-owner" class="form-control">${memberOpts}</select></div>
         </div>
-        <div id="ea-jewel-fields" style="display:${isJewel ? 'grid' : 'none'};grid-template-columns:1fr 1fr 1fr;gap:0.45rem;padding:0.5rem;border:1px solid var(--border-color);border-radius:8px;">
-          <div class="form-field" style="margin:0;"><label>Total Grams</label><input id="ea-j-total" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.total_grams ?? 0)}"></div>
-          <div class="form-field" style="margin:0;"><label>Exempt Wear (g)</label><input id="ea-j-exempt" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.exempt_grams ?? 0)}"></div>
-          <div class="form-field" style="margin:0;"><label>Purity (Karat)</label><input id="ea-j-karat" type="number" step="0.5" min="1" max="24" class="form-control" value="${esc(jm.purity_karat ?? 22)}"></div>
+        <div id="ea-jewel-fields" style="display:${isJewel ? 'grid' : 'none'};gap:0.45rem;padding:0.55rem;border:1px solid var(--border-color);border-radius:8px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:0.45rem;">
+            <div class="form-field" style="margin:0;"><label>Metal</label><select id="ea-j-metal" class="form-control"><option value="Gold"${(jm.metal || 'Gold') === 'Gold' ? ' selected' : ''}>Gold</option><option value="Silver"${jm.metal === 'Silver' ? ' selected' : ''}>Silver</option></select></div>
+            <div class="form-field" style="margin:0;"><label>Total Grams</label><input id="ea-j-total" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.total_grams ?? 0)}"></div>
+            <div class="form-field" style="margin:0;"><label>Exempt Wear (g)</label><input id="ea-j-exempt" type="number" step="0.01" min="0" class="form-control" value="${esc(jm.exempt_grams ?? 0)}"></div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.45rem;">
+            <div class="form-field" style="margin:0;"><label>Purity (Karat / 999)</label><input id="ea-j-karat" type="number" step="0.5" min="1" max="1000" class="form-control" value="${esc(jm.purity_karat ?? 22)}"></div>
+            <div class="form-field" style="margin:0;"><label>Selling Ded. (%)</label><input id="ea-j-ded" type="number" step="0.5" min="0" max="50" class="form-control" value="${esc(jm.selling_deduction_pct ?? 0)}" placeholder="Wastage/melting"></div>
+          </div>
+          <div style="font-size:0.68rem;color:var(--text-muted);">Value is computed from weight, purity, live market rate &amp; selling expense % if sold.</div>
         </div>
         <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.8rem;cursor:pointer;">
           <input id="ea-disabled" type="checkbox"${a.disabled ? ' checked' : ''}> Archive / Disable this account
@@ -732,9 +759,11 @@
       account_type: document.getElementById('ea-type').value,
       owner_member: document.getElementById('ea-owner').value,
       disabled: document.getElementById('ea-disabled').checked ? 1 : 0,
+      jewel_metal: (document.getElementById('ea-j-metal') || {}).value || 'Gold',
       jewel_total_grams: Number((document.getElementById('ea-j-total') || {}).value || 0),
       jewel_exempt_grams: Number((document.getElementById('ea-j-exempt') || {}).value || 0),
       jewel_karat: Number((document.getElementById('ea-j-karat') || {}).value || 22),
+      jewel_selling_deduction_pct: Number((document.getElementById('ea-j-ded') || {}).value || 0),
     };
     try {
       const r = await fetch(_apiUrl('/api/method/family_erp.api.portal.update_portal_account'), {
