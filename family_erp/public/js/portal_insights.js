@@ -251,7 +251,7 @@
 
         ${(d.non_controllable && d.non_controllable.length) ? `<div class="panel-card" style="padding:0.75rem 0.9rem;margin:0 0 0.9rem;">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.4rem;margin-bottom:0.3rem;">
-            <h3 style="margin:0;font-size:0.9rem;">Taxes &amp; Statutory Obligations (Non-Controllable)</h3>
+            <h3 style="margin:0;font-size:0.9rem;">Taxes, Education &amp; Fixed Obligations (Non-Controllable)</h3>
             <span style="font-size:0.76rem;color:var(--text-muted);">Effective Tax Rate: <strong>${esc(k.effective_tax_rate_pct)}%</strong></span>
           </div>
           ${_renderMoversList(d.non_controllable, true)}
