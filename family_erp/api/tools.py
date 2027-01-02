@@ -126,38 +126,147 @@ def export_transactions_csv(from_date=None, to_date=None, tx_type=None, search=N
 	)
 
 
+def _fetch_account_statement_rows(company, account, from_date=None, to_date=None):
+	"""Return (opening_bal, rows, closing_bal) with full Journal Entry narration and running balance."""
+	opening_bal = 0.0
+	if from_date:
+		op_row = frappe.db.sql(
+			"""SELECT COALESCE(SUM(debit - credit), 0) AS bal
+			   FROM `tabGL Entry`
+			   WHERE company = %s AND account = %s AND is_cancelled = 0 AND posting_date < %s""",
+			(company, account, str(from_date)),
+			as_dict=True,
+		)
+		opening_bal = flt(op_row[0].bal) if op_row else 0.0
+
+	where = ["gle.company = %s", "gle.account = %s", "gle.is_cancelled = 0"]
+	params = [company, account]
+	if from_date:
+		where.append("gle.posting_date >= %s")
+		params.append(str(from_date))
+	if to_date:
+		where.append("gle.posting_date <= %s")
+		params.append(str(to_date))
+
+	raw_rows = frappe.db.sql(
+		f"""SELECT gle.posting_date, gle.voucher_type, gle.voucher_no, gle.against,
+		           COALESCE(je.cheque_no, '') AS ref_no,
+		           COALESCE(
+		               NULLIF(TRIM(je.user_remark), ''),
+		               CASE WHEN gle.remarks IS NOT NULL AND gle.remarks != '' AND gle.remarks != 'No Remarks' THEN TRIM(gle.remarks) ELSE '' END,
+		               ''
+		           ) AS narration,
+		           gle.debit, gle.credit
+		    FROM `tabGL Entry` gle
+		    LEFT JOIN `tabJournal Entry` je
+		           ON gle.voucher_type = 'Journal Entry' AND je.name = gle.voucher_no
+		    WHERE {' AND '.join(where)}
+		    ORDER BY gle.posting_date ASC, gle.creation ASC
+		    LIMIT 10000""",
+		tuple(params),
+		as_dict=True,
+	)
+	bal = opening_bal
+	rows = []
+	for r in raw_rows:
+		dr = flt(r.debit)
+		cr = flt(r.credit)
+		bal = round(bal + dr - cr, 2)
+		rows.append({
+			"posting_date": str(r.posting_date),
+			"voucher_type": r.voucher_type or "",
+			"voucher_no": r.voucher_no or "",
+			"against": r.against or "",
+			"ref_no": r.ref_no or "",
+			"narration": r.narration or "",
+			"debit": dr,
+			"credit": cr,
+			"balance": bal,
+		})
+	return round(opening_bal, 2), rows, round(bal, 2)
+
+
 @frappe.whitelist()
 def export_account_statement_csv(account, from_date=None, to_date=None):
-	"""Download GL statement for a single Account inside the user's locked company."""
+	"""Download GL statement for a single Account inside the user's locked company (with full narration)."""
 	company, _can_write = _resolve_portal_company()
 	acc_company = frappe.db.get_value("Account", account, "company")
 	if not acc_company or acc_company != company:
 		frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
 
-	where = ["company = %s", "account = %s", "is_cancelled = 0"]
-	params = [company, account]
-	if from_date:
-		where.append("posting_date >= %s")
-		params.append(str(from_date))
-	if to_date:
-		where.append("posting_date <= %s")
-		params.append(str(to_date))
-
-	rows = frappe.db.sql(
-		f"""SELECT posting_date, voucher_type, voucher_no, against, debit, credit, remarks
-		    FROM `tabGL Entry`
-		    WHERE {' AND '.join(where)}
-		    ORDER BY posting_date ASC, creation ASC
-		    LIMIT 10000""",
-		tuple(params),
-		as_list=True,
-	)
+	_opening, rows, _closing = _fetch_account_statement_rows(company, account, from_date=from_date, to_date=to_date)
+	csv_rows = [
+		[r["posting_date"], r["voucher_type"], r["voucher_no"], r["against"], r["ref_no"], r["narration"], r["debit"], r["credit"], r["balance"]]
+		for r in rows
+	]
 	safe_acc = "".join(c if c.isalnum() else "_" for c in account)[:40]
 	_csv_response(
 		f"statement_{safe_acc}_{today()}.csv",
-		["Date", "Voucher Type", "Voucher No", "Against", "Debit", "Credit", "Remarks"],
-		rows,
+		["Date", "Voucher Type", "Voucher No", "Against", "Ref/Cheque", "Narration", "Debit", "Credit", "Balance"],
+		csv_rows,
 	)
+
+
+@frappe.whitelist()
+def export_account_statement_pdf(account, from_date=None, to_date=None):
+	"""Download formatted PDF statement for a single Account inside the user's locked company."""
+	from html import escape
+	from frappe.utils.pdf import get_pdf
+
+	company, _can_write = _resolve_portal_company()
+	acc_company = frappe.db.get_value("Account", account, "company")
+	if not acc_company or acc_company != company:
+		frappe.throw(_("Account does not belong to your company."), frappe.PermissionError)
+
+	opening, rows, closing = _fetch_account_statement_rows(company, account, from_date=from_date, to_date=to_date)
+	tot_dr = sum(r["debit"] for r in rows)
+	tot_cr = sum(r["credit"] for r in rows)
+	period = f"{from_date or 'Beginning'} to {to_date or today()}"
+
+	tr_html = "".join(
+		f"""<tr>
+			<td style="white-space:nowrap;">{escape(r['posting_date'])}</td>
+			<td style="white-space:nowrap;">{escape(r['voucher_no'])}</td>
+			<td>{escape(r['against'])}</td>
+			<td>{escape(r['narration'])}{(' [' + escape(r['ref_no']) + ']') if r['ref_no'] and r['ref_no'] not in r['narration'] else ''}</td>
+			<td style="text-align:right;white-space:nowrap;">{f"{r['debit']:,.2f}" if r['debit'] else ''}</td>
+			<td style="text-align:right;white-space:nowrap;">{f"{r['credit']:,.2f}" if r['credit'] else ''}</td>
+			<td style="text-align:right;white-space:nowrap;">{r['balance']:,.2f}</td>
+		</tr>"""
+		for r in rows
+	)
+	html = f"""<!doctype html><html><head><meta charset="utf-8"><style>
+		body {{ font-family: Arial, Helvetica, sans-serif; font-size: 9px; color: #111827; margin: 14px; }}
+		h2 {{ margin: 0 0 2px; font-size: 14px; }}
+		.meta {{ color: #4b5563; font-size: 9px; margin-bottom: 10px; }}
+		table {{ width: 100%; border-collapse: collapse; }}
+		th, td {{ border: 1px solid #d1d5db; padding: 4px 5px; vertical-align: top; text-align: left; }}
+		th {{ background: #f3f4f6; font-weight: 700; font-size: 8.5px; }}
+		.totals td {{ background: #f9fafb; font-weight: 700; }}
+	</style></head><body>
+		<h2>{escape(account)}</h2>
+		<div class="meta">{escape(company)} &nbsp;|&nbsp; Period: {escape(period)} &nbsp;|&nbsp; Opening: ₹{opening:,.2f} &nbsp;|&nbsp; Closing: ₹{closing:,.2f} &nbsp;|&nbsp; Entries: {len(rows)}</div>
+		<table>
+			<thead><tr>
+				<th>Date</th><th>Voucher</th><th>Against</th><th>Narration</th>
+				<th style="text-align:right;">Debit</th><th style="text-align:right;">Credit</th><th style="text-align:right;">Balance</th>
+			</tr></thead>
+			<tbody>
+				{tr_html or '<tr><td colspan="7" style="text-align:center;color:#6b7280;">No entries in selected period.</td></tr>'}
+				<tr class="totals">
+					<td colspan="4" style="text-align:right;">Totals / Closing Balance</td>
+					<td style="text-align:right;">{tot_dr:,.2f}</td>
+					<td style="text-align:right;">{tot_cr:,.2f}</td>
+					<td style="text-align:right;">{closing:,.2f}</td>
+				</tr>
+			</tbody>
+		</table>
+	</body></html>"""
+	pdf_bytes = get_pdf(html, options={"orientation": "Landscape", "page-size": "A4", "margin-top": "8mm", "margin-bottom": "8mm", "margin-left": "8mm", "margin-right": "8mm"})
+	safe_acc = "".join(c if c.isalnum() else "_" for c in account)[:40]
+	frappe.local.response.filename = f"statement_{safe_acc}_{today()}.pdf"
+	frappe.local.response.filecontent = pdf_bytes
+	frappe.local.response.type = "download"
 
 
 @frappe.whitelist()

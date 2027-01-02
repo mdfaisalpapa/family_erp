@@ -1073,6 +1073,16 @@
     });
   };
 
+  window.exportCurrentAccountPdfUI = function () {
+    const acct = (window._acctStmtState && window._acctStmtState.accountName) || '';
+    if (!acct) { toast('Open an account statement first.', 'info'); return; }
+    downloadPortalCsv('export_account_statement_pdf', {
+      account: acct,
+      from_date: document.getElementById('aqd-from-date')?.value || '',
+      to_date: document.getElementById('aqd-to-date')?.value || '',
+    });
+  };
+
   window.openUploadStatementModal = function () {
     let modal = document.getElementById('upload-stmt-modal');
     if (!modal) {
